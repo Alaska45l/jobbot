@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% from "notice_action.html" import notice_action %}
+{% block title %}{{ notice.role or "Aviso" }}{% endblock %}
+{% block main %}
+<a class="breadcrumb" href="{{ '/descartados' if notice.discarded else '/presenciales' if notice.physical_only else '/' }}">← {{ 'Descartados' if notice.discarded else 'Entregas presenciales' if notice.physical_only else 'Bandeja de avisos' }}</a>
+<div class="detail-lead">
+  <h1>{{ notice.role or "Puesto por confirmar" }}</h1>
+  <div class="row detail-meta">
+    <span class="status" data-status="{{ 'descartado' if notice.discarded else notice.status or 'revision' }}">
+      {{ 'Descartado' if notice.discarded else notice.status|capitalize if notice.status else 'Por revisar' }}
+    </span>
+    {% if notice.employer %}<span>{{ notice.employer }}</span>{% endif %}
+    {% if notice.published %}<time class="quiet">{{ notice.published|date }}</time>{% endif %}
+    {{ notice_action(notice, csrf) }}
+  </div>
+  {% if notice.reason %}<p class="message quiet">{{ notice.reason }}</p>{% endif %}
+  {% if notice.detail %}<p class="message">{{ notice.detail }}</p>{% endif %}
+  {% if error and not can_edit and not notice.discarded %}<p class="message error" role="alert">{{ error }}</p>{% endif %}
+</div>
+<div class="detail-grid">
+  <div>
+    <section class="panel">
+      <h2 class="panel-title">Datos del aviso</h2>
+      <dl class="facts">
+        {% if notice.profile %}<dt>Perfil detectado</dt><dd>{{ profiles[notice.profile].title }}</dd>{% endif %}
+        {% if notice.address or notice.delivery_address %}<dt>Dirección</dt><dd>{{ notice.delivery_address or notice.address }}</dd>{% endif %}
+        {% if notice.email %}<dt>Correo detectado</dt><dd>{{ notice.email }}</dd>{% endif %}
+        {% if notice.email_hint %}<dt>Correo por verificar</dt><dd><code>{{ notice.email_hint }}</code></dd>{% endif %}
+        {% if notice.phone %}
+          <dt>Teléfono</dt><dd>{% if whatsapp_link or notice.physical_only %}{{ notice.phone }}{% else %}<a href="tel:{{ notice.phone }}">{{ notice.phone }}</a>{% endif %}</dd>
+        {% endif %}
+        {% if notice.subject %}<dt>Asunto indicado</dt><dd>{{ notice.subject }}</dd>{% endif %}
+      </dl>
+      {% if notice.evidence %}<p class="muted-box quiet preserve">{{ notice.evidence }}</p>{% endif %}
+      {% if notice.email_hint %}<p class="message quiet">Compará la arroba y el resto de la dirección con el aviso original antes de usarla.</p>{% endif %}
+      <div class="actions">
+        {% if notice.source_url %}<a href="{{ notice.source_url }}" target="_blank" rel="noopener noreferrer">Publicación original ↗</a>{% endif %}
+        {% if notice.image_url %}<a href="{{ notice.image_url }}" target="_blank" rel="noopener noreferrer">Imagen original ↗</a>{% endif %}
+        {% if notice.source_url and notice.maps_url and not notice.physical_only %}
+          <a href="{{ notice.maps_url }}" target="_blank" rel="noopener noreferrer">Ver en Google Maps ↗</a>
+        {% endif %}
+      </div>
+      <details><summary>Texto extraído</summary><p class="preserve scroll">{{ notice.text or "Sin texto extraído." }}</p></details>
+    </section>
+    {% if notice.queued_recipient and notice.status not in ('borrador', 'obsoleto') %}
+      <section class="panel">
+        <h2 class="panel-title">Postulación registrada</h2>
+        <dl class="facts">
+          <dt>Destinatario</dt><dd>{{ notice.queued_recipient }}</dd>
+          <dt>Asunto</dt><dd>{{ notice.queued_subject }}</dd>
+          {% if notice.queued_profile in profiles %}<dt>Perfil utilizado</dt><dd>{{ profiles[notice.queued_profile].title }}</dd>{% endif %}
+        </dl>
+      </section>
+    {% endif %}
+  </div>
+  <div>
+    {% if notice.source_url and notice.physical_only and not notice.discarded %}
+      <section class="panel">
+        <h2 class="panel-title">CV para entregar</h2>
+        <p class="system"><strong>{{ profiles[selected_profile].title }}</strong></p>
+        {% if not notice.profile %}{% include "profile_picker.html" %}{% endif %}
+        <p>{{ notice.delivery_address or 'Verificá en el aviso dónde se entrega el CV.' }}</p>
+        <div class="actions">
+          <a href="/avisos/{{ notice.id }}/cv?perfil={{ selected_profile }}" target="_blank" rel="noopener">Abrir CV para imprimir ↗</a>
+          {% if notice.maps_url %}<a href="{{ notice.maps_url }}" target="_blank" rel="noopener noreferrer">Ver en Google Maps ↗</a>{% endif %}
+        </div>
+      </section>
+    {% elif whatsapp_link %}
+      <section class="panel">
+        <h2 class="panel-title">WhatsApp</h2>
+        <p class="system"><strong>{{ profiles[selected_profile].title }}</strong>{{ notice.phone }}</p>
+        {% if not notice.profile %}{% include "profile_picker.html" %}{% endif %}
+        <label>Mensaje sugerido <textarea class="whatsapp-draft" rows="4" readonly>{{ whatsapp_body }}</textarea></label>
+        <p class="quiet">Revisá el mensaje y adjuntá el PDF en el chat.</p>
+        <div class="actions">
+          <a href="{{ whatsapp_link }}" target="_blank" rel="noopener noreferrer">Abrir WhatsApp con el mensaje ↗</a>
+          <a href="/avisos/{{ notice.id }}/cv?perfil={{ selected_profile }}&amp;descargar=true">Descargar CV para adjuntar</a>
+        </div>
+      </section>
+    {% endif %}
+    {% if can_edit %}
+      {% if whatsapp_link or notice.physical_only %}
+        <details class="panel email-alternative"{% if error %} open{% endif %}>
+          <summary>Preparar correo</summary>
+      {% else %}
+        <section class="panel">
+          <h2 class="panel-title">Preparar correo</h2>
+      {% endif %}
+      <p class="system"><strong>{{ profiles[selected_profile].title }}</strong>{{ name }}{% if email %} · {{ email }}{% endif %}</p>
+      {% if not notice.profile and not whatsapp_link and not notice.physical_only %}{% include "profile_picker.html" %}{% endif %}
+      {% if keywords %}
+        <div class="message"><small>Coincidencias con tu CV</small>
+          <ul class="keywords">{% for keyword in keywords %}<li>{{ keyword }}</li>{% endfor %}</ul>
+        </div>
+      {% endif %}
+      {% if stale %}<p class="muted-box">El borrador anterior usa otro CV. Generá una vista previa con el perfil detectado.</p>{% endif %}
+      {% if not smtp_ready %}<p class="muted-box quiet">Configurá SMTP para enviar los correos confirmados.</p>{% endif %}
+      {% if error %}<p class="message error" role="alert">{{ error }}</p>{% endif %}
+      <form action="/avisos/{{ notice.id }}/preparar" method="post">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="profile" value="{{ selected_profile }}">
+        <label>Destinatario <input required type="email" name="recipient" maxlength="254" value="{{ values.recipient or '' }}"></label>
+        <label>Asunto <input required name="subject" maxlength="160" value="{{ values.subject or '' }}"></label>
+        <label>Mensaje <textarea required name="body" maxlength="10000">{{ values.body or '' }}</textarea></label>
+        <label>Nombre del PDF <input required name="filename" maxlength="128" value="{{ values.filename or '' }}"></label>
+        <div class="actions">
+          <button type="submit">Previsualizar correo</button>
+          {% if saved %}<a href="/avisos/{{ notice.id }}/previa/{{ saved.token }}">Vista previa guardada</a>{% endif %}
+        </div>
+      </form>
+      {% if whatsapp_link or notice.physical_only %}</details>{% else %}</section>{% endif %}
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,444 @@
+"""Persistencia y transiciones atómicas del flujo CIT."""
+
+from __future__ import annotations
+
+import os
+import secrets
+import sqlite3
+from dataclasses import astuple, dataclass
+from pathlib import Path
+from time import time, time_ns
+
+from jobbot.cit.extract import Notice, read_channels
+from jobbot.cit.source import Post
+from jobbot.db.manager import get_connection
+
+HOUR = 3600
+DAY = 24 * HOUR
+AUTO_MAX_AGE = 2 * DAY
+DEDUPE_AGE = 30 * DAY
+PREVIEW_AGE = DAY
+SMTP_ATTEMPT_TIMEOUT = 15 * 60
+
+
+def now_us() -> int:
+    return time_ns() // 1000
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS cit_cursor (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    updated INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS cit_posts (
+    id TEXT PRIMARY KEY,
+    url TEXT NOT NULL,
+    published INTEGER NOT NULL,
+    updated INTEGER NOT NULL,
+    ready INTEGER NOT NULL CHECK (ready IN (0, 1))
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS cit_notices (
+    id INTEGER PRIMARY KEY,
+    fingerprint TEXT NOT NULL UNIQUE,
+    text TEXT NOT NULL,
+    role TEXT NOT NULL,
+    employer TEXT NOT NULL,
+    profile TEXT NOT NULL,
+    email TEXT NOT NULL,
+    phone TEXT NOT NULL,
+    whatsapp INTEGER NOT NULL,
+    address TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    actionable INTEGER NOT NULL,
+    physical_only INTEGER NOT NULL DEFAULT 0 CHECK (physical_only IN (0, 1)),
+    discarded INTEGER NOT NULL DEFAULT 0 CHECK (discarded IN (0, 1)),
+    email_hint TEXT NOT NULL DEFAULT '',
+    historical INTEGER NOT NULL,
+    discovered INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS cit_post_notices (
+    post_id TEXT NOT NULL REFERENCES cit_posts(id),
+    notice_id INTEGER NOT NULL REFERENCES cit_notices(id),
+    image_url TEXT NOT NULL,
+    PRIMARY KEY (post_id, notice_id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS cit_post_notices_notice ON cit_post_notices(notice_id);
+
+CREATE TABLE IF NOT EXISTS cit_outbox (
+    notice_id INTEGER PRIMARY KEY REFERENCES cit_notices(id),
+    token TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL CHECK (status IN (
+        'borrador', 'pendiente', 'enviando', 'aceptado', 'rechazado', 'incierto', 'obsoleto'
+    )),
+    mode TEXT NOT NULL CHECK (mode IN ('manual', 'auto')),
+    created INTEGER NOT NULL,
+    next_attempt INTEGER NOT NULL,
+    dedupe_key TEXT NOT NULL,
+    recipient TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    profile TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    body TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    pdf BLOB,
+    message_id TEXT NOT NULL UNIQUE,
+    detail TEXT NOT NULL DEFAULT '',
+    attempts INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX IF NOT EXISTS cit_outbox_dispatch ON cit_outbox(status, next_attempt);
+CREATE INDEX IF NOT EXISTS cit_outbox_dedupe ON cit_outbox(dedupe_key, status, created);
+
+CREATE TABLE IF NOT EXISTS cit_attempts (
+    id INTEGER PRIMARY KEY,
+    notice_id INTEGER NOT NULL REFERENCES cit_notices(id),
+    token TEXT NOT NULL,
+    started INTEGER NOT NULL,
+    outcome TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT ''
+) STRICT;
+CREATE INDEX IF NOT EXISTS cit_attempts_started ON cit_attempts(started);
+"""
+
+_ACTIVE_POST = """
+    SELECT 1 FROM cit_post_notices pn JOIN cit_posts p ON p.id = pn.post_id
+    WHERE pn.notice_id = n.id AND p.ready = 1
+"""
+_LATEST_POST = """
+    SELECT MAX(p.published) FROM cit_post_notices pn JOIN cit_posts p ON p.id = pn.post_id
+    WHERE pn.notice_id = n.id AND p.ready = 1
+"""
+_NOTICE = f"""
+    SELECT n.*, o.status, o.detail, o.recipient AS queued_recipient, o.subject AS queued_subject, o.profile AS queued_profile,
+           ({_LATEST_POST}) AS published,
+           (SELECT p.url FROM cit_post_notices pn JOIN cit_posts p ON p.id = pn.post_id
+            WHERE pn.notice_id = n.id AND p.ready = 1 ORDER BY p.published DESC, p.id LIMIT 1) AS source_url,
+           (SELECT pn.image_url FROM cit_post_notices pn JOIN cit_posts p ON p.id = pn.post_id
+            WHERE pn.notice_id = n.id AND p.ready = 1 ORDER BY p.published DESC, p.id LIMIT 1) AS image_url
+    FROM cit_notices n LEFT JOIN cit_outbox o ON o.notice_id = n.id
+"""
+
+
+class Conflict(ValueError):
+    """El aviso o borrador cambió desde que se abrió."""
+
+
+@dataclass(frozen=True, slots=True)
+class Draft:
+    recipient: str
+    sender: str
+    profile: str
+    subject: str
+    body: str
+    filename: str
+    pdf: bytes
+    message_id: str
+    dedupe_key: str
+
+
+class Store:
+    def __init__(self, path: Path):
+        self.path = path
+
+    def connect(self):
+        return get_connection(self.path)
+
+    def init(self) -> None:
+        descriptor = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
+        os.close(descriptor)
+        with self.connect() as conn:
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + "\nCOMMIT;")
+            conn.execute("BEGIN IMMEDIATE")
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(cit_notices)")}
+            if "physical_only" not in columns:
+                conn.execute("""
+                    ALTER TABLE cit_notices ADD COLUMN physical_only INTEGER NOT NULL DEFAULT 0
+                        CHECK (physical_only IN (0, 1))
+                """)
+                rows = conn.execute("SELECT id, text FROM cit_notices WHERE reason != 'Publicidad'")
+                physical = [(row["id"],) for row in rows if read_channels(row["text"]).physical_only]
+                conn.executemany("UPDATE cit_notices SET physical_only = 1 WHERE id = ?", physical)
+            if "discarded" not in columns:
+                conn.execute("ALTER TABLE cit_notices ADD COLUMN discarded INTEGER NOT NULL DEFAULT 0 CHECK (discarded IN (0, 1))")
+            if "email_hint" not in columns:
+                conn.execute("ALTER TABLE cit_notices ADD COLUMN email_hint TEXT NOT NULL DEFAULT ''")
+
+    def cursor(self) -> int | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT updated FROM cit_cursor WHERE id = 1").fetchone()
+            return row["updated"] if row else None
+
+    def advance(self, updated: int) -> None:
+        with self.connect() as conn:
+            conn.execute("""
+                INSERT INTO cit_cursor VALUES (1, ?)
+                ON CONFLICT(id) DO UPDATE SET updated = MAX(updated, excluded.updated)
+            """, (updated,))
+
+    def begin_post(self, post: Post) -> bool:
+        with self.connect() as conn:
+            result = conn.execute("""
+                INSERT INTO cit_posts (id, url, published, updated, ready) VALUES (?, ?, ?, ?, 0)
+                ON CONFLICT(id) DO UPDATE SET
+                    url = excluded.url, published = excluded.published, updated = excluded.updated, ready = 0
+                WHERE cit_posts.updated < excluded.updated
+                   OR (cit_posts.updated = excluded.updated AND cit_posts.ready = 0)
+            """, (post.source_id, post.url, post.published, post.updated))
+            return result.rowcount == 1
+
+    def known(self, fingerprint: str) -> int | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT id FROM cit_notices WHERE fingerprint = ?", (fingerprint,)).fetchone()
+            return row["id"] if row else None
+
+    def save_notice(self, fingerprint: str, notice: Notice, historical: bool) -> int:
+        with self.connect() as conn:
+            conn.execute("""
+                INSERT INTO cit_notices (
+                    fingerprint, text, role, employer, profile, email, phone, whatsapp,
+                    address, subject, evidence, reason, actionable, physical_only, email_hint, historical, discovered
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(fingerprint) DO NOTHING
+            """, (fingerprint, *astuple(notice), historical, now_us()))
+            return conn.execute("SELECT id FROM cit_notices WHERE fingerprint = ?", (fingerprint,)).fetchone()["id"]
+
+    def finish_post(self, post: Post, notices: dict[int, str]) -> None:
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            result = conn.execute("""
+                UPDATE cit_posts SET ready = 1 WHERE id = ? AND updated = ? AND ready = 0
+            """, (post.source_id, post.updated))
+            if result.rowcount != 1:
+                return
+            conn.execute("DELETE FROM cit_post_notices WHERE post_id = ?", (post.source_id,))
+            conn.executemany("INSERT INTO cit_post_notices VALUES (?, ?, ?)", (
+                (post.source_id, notice, url) for notice, url in notices.items()
+            ))
+            conn.execute(f"""
+                UPDATE cit_outbox SET status = 'obsoleto', detail = 'El aviso original fue reemplazado', pdf = NULL
+                WHERE status IN ('borrador', 'pendiente') AND EXISTS (
+                    SELECT 1 FROM cit_notices n WHERE n.id = cit_outbox.notice_id
+                    AND NOT EXISTS ({_ACTIVE_POST})
+                    AND NOT EXISTS (
+                        SELECT 1 FROM cit_post_notices pn JOIN cit_posts p ON p.id = pn.post_id
+                        WHERE pn.notice_id = n.id AND p.ready = 0
+                    )
+                )
+            """)
+
+    def get_notice(self, notice_id: int) -> sqlite3.Row | None:
+        with self.connect() as conn:
+            return conn.execute(f"{_NOTICE} WHERE n.id = ?", (notice_id,)).fetchone()
+
+    def list_notices(self, page: int, *, physical_only: bool | None = None, discarded: bool = False) -> list[sqlite3.Row]:
+        with self.connect() as conn:
+            return conn.execute(f"""
+                {_NOTICE}
+                WHERE n.reason != 'Publicidad' AND n.discarded = ?
+                  AND (n.discarded = 1 OR EXISTS ({_ACTIVE_POST}) OR o.status IS NOT NULL)
+                  AND (? IS NULL OR n.physical_only = ?)
+                ORDER BY n.discovered DESC, n.id DESC LIMIT 51 OFFSET ?
+            """, (discarded, physical_only, physical_only, (page - 1) * 50)).fetchall()
+
+    def status_counts(self) -> sqlite3.Row:
+        with self.connect() as conn:
+            return conn.execute(f"""
+                SELECT COUNT(*) AS total,
+                       COUNT(*) FILTER (WHERE o.status IS NULL OR o.status IN ('borrador', 'obsoleto', 'rechazado', 'incierto')) AS review,
+                       COUNT(*) FILTER (WHERE o.status IN ('pendiente', 'enviando')) AS queued,
+                       COUNT(*) FILTER (WHERE o.status = 'aceptado') AS accepted,
+                       COUNT(*) FILTER (WHERE n.physical_only = 1) AS physical
+                FROM cit_notices n LEFT JOIN cit_outbox o ON o.notice_id = n.id
+                WHERE n.reason != 'Publicidad' AND n.discarded = 0 AND (EXISTS ({_ACTIVE_POST}) OR o.status IS NOT NULL)
+            """).fetchone()
+
+    def set_discarded(self, notice_id: int, discarded: bool) -> None:
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("""
+                SELECT n.discarded, o.status FROM cit_notices n
+                LEFT JOIN cit_outbox o ON o.notice_id = n.id
+                WHERE n.id = ? AND n.reason != 'Publicidad'
+            """, (notice_id,)).fetchone()
+            if row is None:
+                raise Conflict("El aviso dejó de estar disponible.")
+            if row["discarded"] == discarded:
+                return
+            if discarded and row["status"] == "enviando":
+                raise Conflict("El envío está en curso. Volvé a intentar cuando termine.")
+            conn.execute("UPDATE cit_notices SET discarded = ?, actionable = 0 WHERE id = ?", (discarded, notice_id))
+            if discarded:
+                conn.execute("""
+                    UPDATE cit_outbox SET status = 'obsoleto', pdf = NULL, detail = 'El aviso fue descartado'
+                    WHERE notice_id = ? AND status IN ('borrador', 'pendiente')
+                """, (notice_id,))
+
+    def defer_profile(self, notice_id: int) -> None:
+        with self.connect() as conn:
+            conn.execute("""
+                UPDATE cit_notices SET actionable = 0, reason = 'Perfil de la vacante pendiente de confirmar'
+                WHERE id = ? AND NOT EXISTS (SELECT 1 FROM cit_outbox WHERE notice_id = ?)
+            """, (notice_id, notice_id))
+
+    def auto_candidates(self, profiles: frozenset[str], limit: int) -> list[sqlite3.Row]:
+        cutoff = (int(time()) - AUTO_MAX_AGE) * 1_000_000
+        if not profiles:
+            return []
+        placeholders = ", ".join("?" for _ in profiles)
+        with self.connect() as conn:
+            pending = conn.execute("""
+                SELECT COUNT(*) FROM cit_outbox WHERE mode = 'auto' AND status IN ('pendiente', 'enviando')
+            """).fetchone()[0]
+            return conn.execute(f"""
+                {_NOTICE}
+                WHERE n.actionable = 1 AND n.discarded = 0 AND n.physical_only = 0 AND n.historical = 0 AND o.notice_id IS NULL
+                  AND n.profile IN ({placeholders}) AND ({_LATEST_POST}) >= ?
+                ORDER BY n.discovered, n.id LIMIT ?
+            """, (*sorted(profiles), cutoff, max(0, limit - pending))).fetchall()
+
+    def _check_duplicate(self, conn: sqlite3.Connection, notice_id: int, key: str) -> None:
+        if not key:
+            return
+        duplicate = conn.execute("""
+            SELECT 1 FROM cit_outbox
+            WHERE notice_id != ? AND dedupe_key = ?
+                AND (status IN ('pendiente', 'enviando', 'incierto')
+                     OR (status = 'aceptado' AND created >= ?))
+        """, (notice_id, key, int(time()) - DEDUPE_AGE)).fetchone()
+        if duplicate:
+            raise Conflict("Ya hay una postulación para el mismo puesto, correo y referencia.")
+
+    def save_draft(self, notice_id: int, draft: Draft, *, automatic: bool = False) -> str:
+        token = secrets.token_urlsafe(24)
+        now = int(time())
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            available = conn.execute(f"""
+                SELECT n.actionable, n.physical_only, n.historical, n.profile, ({_LATEST_POST}) AS published, o.status
+                FROM cit_notices n LEFT JOIN cit_outbox o ON o.notice_id = n.id
+                WHERE n.id = ? AND n.reason != 'Publicidad' AND n.discarded = 0
+            """, (notice_id,)).fetchone()
+            if not available or not available["published"]:
+                raise Conflict("El aviso dejó de estar disponible.")
+            if automatic:
+                eligible = (
+                    available["status"] is None and available["actionable"] and not available["historical"]
+                    and not available["physical_only"]
+                    and available["profile"] == draft.profile
+                    and available["published"] >= (now - AUTO_MAX_AGE) * 1_000_000
+                )
+            else:
+                eligible = available["status"] in (None, "borrador", "rechazado", "obsoleto")
+            if not eligible:
+                raise Conflict("El aviso ya tiene una postulación en curso o pasó a revisión.")
+
+            if automatic:
+                try:
+                    self._check_duplicate(conn, notice_id, draft.dedupe_key)
+                except Conflict as exc:
+                    conn.execute("UPDATE cit_notices SET actionable = 0, reason = ? WHERE id = ?", (str(exc), notice_id))
+                    return ""
+            conn.execute("DELETE FROM cit_outbox WHERE notice_id = ?", (notice_id,))
+            conn.execute("""
+                INSERT INTO cit_outbox (
+                    notice_id, token, status, mode, created, next_attempt, recipient, sender,
+                    profile, subject, body, filename, pdf, message_id, dedupe_key
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                notice_id, token, "pendiente" if automatic else "borrador",
+                "auto" if automatic else "manual", now, now, *astuple(draft)
+            ))
+        return token
+
+    def preview(self, notice_id: int, token: str | None = None) -> sqlite3.Row | None:
+        with self.connect() as conn:
+            return conn.execute("""
+                SELECT * FROM cit_outbox WHERE notice_id = ? AND (? IS NULL OR token = ?)
+                    AND status = 'borrador' AND created >= ?
+            """, (notice_id, token, token, int(time()) - PREVIEW_AGE)).fetchone()
+
+    def confirm(self, notice_id: int, token: str) -> None:
+        now = int(time())
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            draft = conn.execute(f"""
+                SELECT o.* FROM cit_outbox o JOIN cit_notices n ON n.id = o.notice_id
+                WHERE n.id = ? AND o.token = ? AND o.status = 'borrador'
+                  AND o.created >= ? AND n.discarded = 0 AND EXISTS ({_ACTIVE_POST})
+            """, (notice_id, token, now - PREVIEW_AGE)).fetchone()
+            if not draft:
+                raise Conflict("El borrador cambió, venció o ya fue confirmado.")
+            self._check_duplicate(conn, notice_id, draft["dedupe_key"])
+            conn.execute("""
+                UPDATE cit_outbox SET status = 'pendiente', created = ?, next_attempt = ?
+                WHERE notice_id = ?
+            """, (now, now, notice_id))
+
+    def claim(self, profiles: frozenset[str], *, daily_limit: int, interval: int) -> sqlite3.Row | None:
+        now = int(time())
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("""
+                UPDATE cit_outbox SET status = 'incierto', pdf = NULL, detail = 'El proceso se interrumpió durante el envío'
+                WHERE status = 'enviando' AND next_attempt < ?
+            """, (now - SMTP_ATTEMPT_TIMEOUT,))
+            conn.execute("""
+                UPDATE cit_attempts SET outcome = 'incierto', detail = 'Proceso interrumpido'
+                WHERE outcome = 'enviando' AND started < ?
+            """, (now - SMTP_ATTEMPT_TIMEOUT,))
+            conn.execute("""
+                UPDATE cit_outbox SET status = 'obsoleto', pdf = NULL, detail = 'La vista previa venció'
+                WHERE status = 'borrador' AND created < ?
+            """, (now - PREVIEW_AGE,))
+            conn.execute(f"""
+                UPDATE cit_outbox SET status = 'obsoleto', pdf = NULL, detail = 'Venció el plazo de envío automático'
+                WHERE status = 'pendiente' AND mode = 'auto' AND EXISTS (
+                    SELECT 1 FROM cit_notices n WHERE n.id = cit_outbox.notice_id AND ({_LATEST_POST}) < ?
+                )
+            """, ((now - AUTO_MAX_AGE) * 1_000_000,))
+            stats = conn.execute("""
+                SELECT COUNT(*) AS total, MAX(started) AS latest FROM cit_attempts WHERE started >= ?
+            """, (now - DAY,)).fetchone()
+            if stats["total"] >= daily_limit or (stats["latest"] and stats["latest"] > now - interval):
+                return None
+            if conn.execute("SELECT 1 FROM cit_outbox WHERE status = 'enviando' LIMIT 1").fetchone():
+                return None
+            placeholders = ", ".join("?" for _ in profiles) or "NULL"
+            row = conn.execute(f"""
+                SELECT o.* FROM cit_outbox o JOIN cit_notices n ON n.id = o.notice_id
+                WHERE o.status = 'pendiente' AND o.next_attempt <= ? AND n.discarded = 0 AND EXISTS ({_ACTIVE_POST})
+                  AND (o.mode = 'manual' OR (n.physical_only = 0 AND o.profile IN ({placeholders})))
+                ORDER BY (o.mode = 'auto'), o.created, o.notice_id LIMIT 1
+            """, (now, *sorted(profiles))).fetchone()
+            if row is None:
+                return None
+            conn.execute("""
+                UPDATE cit_outbox SET status = 'enviando', attempts = attempts + 1, next_attempt = ? WHERE notice_id = ?
+            """, (now, row["notice_id"]))
+            result = conn.execute("""
+                INSERT INTO cit_attempts (notice_id, token, started, outcome) VALUES (?, ?, ?, 'enviando')
+            """, (row["notice_id"], row["token"], now))
+            return conn.execute("""
+                SELECT o.*, ? AS attempt_id FROM cit_outbox o WHERE notice_id = ?
+            """, (result.lastrowid, row["notice_id"])).fetchone()
+
+    def finish_attempt(self, row: sqlite3.Row, outcome: str, detail: str) -> None:
+        retrying = outcome == "temporal" and row["attempts"] < 3
+        status = "pendiente" if retrying else ("rechazado" if outcome == "temporal" else outcome)
+        next_attempt = int(time()) + 60 * 2 ** row["attempts"] if retrying else 0
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("""
+                UPDATE cit_attempts SET outcome = ?, detail = ?
+                WHERE id = ? AND outcome IN ('enviando', 'incierto')
+            """, (outcome, detail, row["attempt_id"]))
+            conn.execute("""
+                UPDATE cit_outbox SET status = ?, detail = ?, next_attempt = ?,
+                    pdf = CASE WHEN ? = 'pendiente' THEN pdf ELSE NULL END
+                WHERE notice_id = ? AND token = ? AND status IN ('enviando', 'incierto')
+            """, (status, detail, next_attempt, status, row["notice_id"], row["token"]))

@@ -20,13 +20,11 @@ src/jobbot/core/__init__.py
 src/jobbot/core/orchestrator.py
 src/jobbot/cv/__init__.py
 src/jobbot/cv/builder.py
+src/jobbot/cv/courses.py
+src/jobbot/cv/preview.py
 src/jobbot/cv/profiles.py
-src/jobbot/cv/templates/cv_admin_it.typ
-src/jobbot/cv/templates/cv_backoffice.typ
-src/jobbot/cv/templates/cv_ciencia.typ
-src/jobbot/cv/templates/cv_hybrid.typ
-src/jobbot/cv/templates/cv_it_qa.typ
-src/jobbot/cv/templates/cv_tech.typ
+src/jobbot/cv/routing.py
+src/jobbot/cv/templates/cv.typ
 src/jobbot/db/__init__.py
 src/jobbot/db/manager.py
 src/jobbot/db/models.py

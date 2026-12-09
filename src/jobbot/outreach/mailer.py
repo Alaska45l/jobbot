@@ -23,6 +23,7 @@ load_dotenv()
 
 from jobbot.config import SENDER_NAME, SMTP_JITTER_MIN_S, SMTP_JITTER_MAX_S
 from jobbot.cv.builder import compilar_cv_dinamico, CVCompilationError
+from jobbot.cv.profiles import get_profile
 from jobbot.db.manager import (
     esta_en_cooldown,
     get_asuntos_usados_by_empresa,
@@ -86,85 +87,6 @@ def _make_message_id(smtp_user: str, smtp_host: str) -> str:
     if len(parts) >= 2:
         return make_msgid(domain=".".join(parts[-2:]))
     return make_msgid(domain="jobbot.local")
-
-
-def _derivar_keywords(perfil_cv: str, rubro: Optional[str]) -> list[str]:
-    """
-    Infiere las keywords relevantes para el CV dinámico a partir del perfil
-    de CV y el rubro de la empresa, sin requerir datos adicionales en la DB.
-
-    La lógica es intencional e independiente del módulo de scoring:
-    mailer.py conoce el perfil final y el rubro
-    detectado — con eso alcanza para personalizar el CV en forma útil.
-
-    Args:
-        perfil_cv: Código de CV actual o legacy
-        rubro:     Sector detectado durante el scraping (puede ser None).
-
-    Returns:
-        Lista de keywords ordenadas por relevancia para ese rubro.
-    """
-    base_tech = [
-        "Go/Fiber", "PostgreSQL", "SvelteKit", "TypeScript",
-        "Rust/Tauri", "Linux", "Pentesting", "APIs REST",
-    ]
-    base_admin = [
-        "Facturación AFIP", "POS Morphi", "Control de stock",
-        "Microsoft 365", "Excel avanzado", "Soporte IT",
-        "Windows Server/GPO", "Gestión documental",
-    ]
-    base_hybrid = [
-        "Operaciones IT", "Python automation", "Soporte técnico",
-        "Redes TCP/IP", "Linux/Windows", "Hardening",
-        "Documentación", "Mejora de procesos",
-    ]
-
-    if perfil_cv in ("CV_Tech", "CV_IT_QA"):
-        keywords = base_tech
-    elif perfil_cv in ("CV_Hybrid", "CV_Ciencia"):
-        keywords = base_hybrid
-    else:
-        keywords = base_admin
-
-    # Enriquecimiento por rubro — sobrescribe la base con keywords más específicas
-    if rubro:
-        r = rubro.lower()
-        if any(t in r for t in ("software", "sistemas", "saas", "devops", "dev", "qa")):
-            keywords = [
-                "Go/Fiber", "PostgreSQL", "SvelteKit", "APIs REST",
-                "Linux", "CI/CD", "Pentesting", "Cloudflare",
-            ]
-        elif any(t in r for t in ("clínica", "salud", "médico", "laboratorio", "sanatorio")):
-            keywords = [
-                "Historia clínica digital", "Gestión de turnos",
-                "Microsoft 365", "Soporte IT", "Facturación a obras sociales",
-                "Administración sanitaria", "Atención al paciente",
-            ]
-        elif any(t in r for t in ("contable", "estudio", "auditoría", "impositivo")):
-            keywords = [
-                "AFIP / ARCA", "Factura electrónica", "Tango Gestión",
-                "Excel avanzado", "Soporte IT", "Gestión documental",
-                "Liquidación de sueldos",
-            ]
-        elif any(t in r for t in ("inmobiliaria", "propiedades", "real estate")):
-            keywords = [
-                "CRM inmobiliario", "Gestión documental", "Microsoft 365",
-                "Atención al cliente", "Administración de contratos",
-                "Soporte IT",
-            ]
-        elif any(t in r for t in ("logística", "transporte", "distribuidora")):
-            keywords = [
-                "Operaciones IT", "Excel avanzado", "Soporte técnico",
-                "Automatización Python", "Tracking de envíos", "Redes TCP/IP",
-            ]
-        elif any(t in r for t in ("manufactura", "industrial", "planta", "consultora")):
-            keywords = [
-                "Infraestructura IT", "Automatización de procesos",
-                "Documentación técnica", "Soporte a usuarios",
-                "Linux/Windows", "Stock e inventario", "Python",
-            ]
-
-    return keywords
 
 
 def _seleccionar_indice_template(
@@ -241,7 +163,7 @@ async def _preparar_adjunto_dinamico(
     Raises:
         CVCompilationError: Si la compilación falla (propagada hacia arriba).
     """
-    keywords = _derivar_keywords(perfil_cv, rubro)
+    keywords = [rubro] if rubro else []
 
     logger.debug(
         "Preparando adjunto dinámico | empresa='%s' | perfil=%s | keywords=%s",
@@ -278,6 +200,21 @@ def _render_template(template: str, **kwargs: str) -> str:
         return template
 
 
+def construir_mime(
+    remitente: str, destinatario: str, asunto: str, cuerpo: str,
+    pdf: bytes, filename: str, message_id: str,
+) -> EmailMessage:
+    msg = EmailMessage()
+    msg["From"] = remitente
+    msg["To"] = destinatario
+    msg["Subject"] = asunto
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = message_id
+    msg.set_content(cuerpo, charset="utf-8")
+    msg.add_attachment(pdf, maintype="application", subtype="pdf", filename=filename)
+    return msg
+
+
 async def _construir_email(
     config: ConfigSMTP,
     destinatario: str,
@@ -305,8 +242,9 @@ async def _construir_email(
     firma = FIRMA_TEMPLATE.format(
         nombre_remitente=config.sender_name,
         email_remitente=config.user,
-        github_user=config.github_user,
     )
+    if get_profile(perfil_cv).show_portfolio:
+        firma += f"\nWeb: {config.github_user}.github.io/"
 
     asuntos = asuntos_para_perfil(perfil_cv)
     template_idx = _seleccionar_indice_template(
@@ -327,23 +265,13 @@ async def _construir_email(
         **variables_perfil,
     )
 
-    msg = EmailMessage()
-    msg["From"]       = f"{config.sender_name} <{config.user}>"
-    msg["To"]         = destinatario
-    msg["Subject"]    = asunto
-    msg["Date"]       = formatdate(localtime=True)
-    msg["Message-ID"] = _make_message_id(config.user, config.host)
-    msg.set_content(cuerpo, charset="utf-8")
-
     # Compilar y adjuntar el CV dinámico
     pdf_bytes, filename = await _preparar_adjunto_dinamico(
         nombre_empresa, perfil_cv, rubro, config.sender_name,
     )
-    msg.add_attachment(
-        pdf_bytes,
-        maintype="application",
-        subtype="pdf",
-        filename=filename,
+    msg = construir_mime(
+        f"{config.sender_name} <{config.user}>", destinatario, asunto, cuerpo,
+        pdf_bytes, filename, _make_message_id(config.user, config.host),
     )
 
     logger.debug(

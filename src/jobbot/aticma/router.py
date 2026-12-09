@@ -6,10 +6,6 @@ nombre y keywords scrapeadas, usando reglas de coincidencia por palabra clave.
 Python: 3.11+
 Dependencias: stdlib únicamente (re, logging)
 
-Mapeo de perfiles de CV:
-  - cv_1.md → CV_IT_QA      (desarrollo, QA, cloud, seguridad, IA, etc.)
-  - cv_2.md → CV_BackOffice (e-commerce, CRM, marketing, gestión, etc.)
-  - cv_3.md → CV_Ciencia    (biotech, green tech, industria 4.0, agro, etc.)
 """
 
 from __future__ import annotations
@@ -17,6 +13,9 @@ from __future__ import annotations
 import logging
 import re
 from typing import Final
+
+from jobbot.cv.profiles import DEFAULT_PROFILE, get_profile
+from jobbot.cv.routing import clasificar_puesto
 
 logger = logging.getLogger("jobbot.aticma")
 
@@ -165,14 +164,6 @@ ROUTING_RULES: Final[dict[str, list[str]]] = {
 # Peso extra que reciben las scraped_keywords en el scoring.
 _SCRAPED_WEIGHT: Final[int] = 3
 
-# Mapeo de perfil de CV a puesto objetivo sugerido.
-_PUESTO_OBJETIVO: Final[dict[str, str]] = {
-    "CV_IT_QA": "QA Tester / Soporte IT / Desarrolladora Jr",
-    "CV_BackOffice": "Back Office / Operaciones E-commerce / Soporte de Gestión",
-    "CV_Ciencia": "Control de Calidad / Auxiliar de Laboratorio / Documentación Técnica",
-}
-
-
 # ---------------------------------------------------------------------------
 # Helpers internos
 # ---------------------------------------------------------------------------
@@ -216,6 +207,7 @@ def route_company_to_cv(
     descripcion: str,
     nombre: str,
     scraped_keywords: list[str] | None = None,
+    scraped_job_profile: str | None = None,
 ) -> str:
     """
     Determina el perfil de CV más adecuado para una empresa.
@@ -227,13 +219,14 @@ def route_company_to_cv(
         descripcion: Descripción de la empresa (del campo ATICMA o scraping).
         nombre: Nombre de la empresa.
         scraped_keywords: Keywords extraídas del sitio web (peso extra).
+        scraped_job_profile: Perfil de un puesto explícito detectado en el sitio.
 
-    Returns:
-        Código de perfil: 'CV_IT_QA', 'CV_BackOffice' o 'CV_Ciencia'.
-        Fallback: 'CV_IT_QA' (perfil técnico genérico más amplio).
+    Las vacantes explícitas tienen prioridad sobre las señales del sector.
     """
-    # Texto base para búsqueda (nombre + descripción)
     texto_base = f"{nombre} {descripcion}"
+    puesto = scraped_job_profile or clasificar_puesto(texto_base)
+    if puesto:
+        return puesto
 
     # Calcular score por perfil
     scores: dict[str, int] = {}
@@ -254,7 +247,7 @@ def route_company_to_cv(
     # CV_Hybrid (más nicho) > CV_Admin_IT > CV_Tech (fallback)
     priority_order = ["CV_Ciencia", "CV_BackOffice", "CV_IT_QA"]
 
-    best_perfil = "CV_IT_QA"  # fallback
+    best_perfil = DEFAULT_PROFILE
     best_score = 0
 
     for perfil in priority_order:
@@ -272,16 +265,8 @@ def route_company_to_cv(
 
 
 def derive_puesto_objetivo(perfil_cv: str) -> str:
-    """
-    Retorna un título de puesto objetivo adecuado según el perfil de CV.
-
-    Args:
-        perfil_cv: Código de perfil ('CV_Tech', 'CV_Admin_IT', 'CV_Hybrid').
-
-    Returns:
-        String con el puesto objetivo sugerido.
-    """
-    return _PUESTO_OBJETIVO.get(perfil_cv, _PUESTO_OBJETIVO["CV_IT_QA"])
+    """Retorna el título del perfil, incluso para códigos históricos."""
+    return get_profile(perfil_cv).title
 
 
 # ---------------------------------------------------------------------------

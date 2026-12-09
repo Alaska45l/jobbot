@@ -1,0 +1,8 @@
+{% macro notice_action(item, csrf) %}
+{% if item.status != 'enviando' %}
+  <form class="notice-action" method="post" action="/avisos/{{ item.id }}/{{ 'restaurar' if item.discarded else 'descartar' }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="secondary compact" type="submit">{{ 'Restaurar' if item.discarded else 'Descartar' }}</button>
+  </form>
+{% endif %}
+{% endmacro %}

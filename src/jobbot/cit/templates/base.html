@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{% block title %}Vacantes del CIT{% endblock %} · JobBot</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --surface: #18181b; --background: #141416; --line: #3f3f46;
+      --ink: #d4d4d8; --quiet: #a1a1aa;
+      --orange: #ff6b35; --yellow: #ffcc00; --blue: #67b0ff; --red: #ff7169;
+    }
+    * {box-sizing:border-box}
+    body {
+      margin:0; min-width:0; color:var(--ink); background:var(--background);
+      font:14px/1.55 "IBM Plex Mono","JetBrains Mono",ui-monospace,"Cascadia Mono",Consolas,monospace;
+    }
+    h1,h2,h3,p {margin:0}
+    a {color:var(--ink); text-underline-offset:3px}
+    a:hover {color:var(--orange)}
+    :focus-visible {outline:2px solid var(--yellow); outline-offset:3px}
+    .shell {width:min(1440px,calc(100% - 3rem)); margin-inline:auto}
+    .toolbar {
+      min-height:3.65rem; border:1px solid var(--line); margin-top:1.5rem; padding:.8rem 1rem;
+      display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:.7rem 1.5rem;
+      background:var(--surface);
+    }
+    .brand {font-weight:700; letter-spacing:.08em; text-decoration:none}
+    .brand span {color:var(--orange)}
+    .station {color:var(--quiet); font-size:.8rem; text-transform:uppercase; letter-spacing:.1em}
+    .sections {display:flex; gap:.4rem 1rem; flex-wrap:wrap; margin:1rem 0 0; border-bottom:1px solid var(--line)}
+    .sections a {padding:.52rem .7rem; text-decoration:none; color:var(--quiet); border-bottom:2px solid transparent}
+    .sections a:hover,.sections a[aria-current="page"] {color:var(--ink); border-bottom-color:var(--orange)}
+    main.shell {padding-block:2.2rem 3rem}
+    h1 {font-size:clamp(1.65rem,4vw,2.75rem); line-height:1.15; letter-spacing:-.055em; font-weight:700; overflow-wrap:anywhere}
+    h2 {font-size:1rem}
+    p {overflow-wrap:anywhere}
+    .lead {display:flex; align-items:end; flex-wrap:wrap; justify-content:space-between; gap:.6rem 1.25rem; margin-bottom:2.15rem}
+    .lead p {color:var(--quiet)}
+    .dashboard,.detail-grid {display:grid; gap:1.5rem; align-items:start; grid-template-columns:minmax(0,1fr) minmax(235px,290px)}
+    .detail-grid {grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr)}
+    .panel {position:relative; min-width:0; border:1px solid var(--line); padding:1.2rem 1rem 1rem; margin-bottom:1.15rem}
+    .panel-title {
+      position:absolute; top:0; left:.8rem; max-width:calc(100% - 1.6rem); padding:0 .5rem;
+      transform:translateY(-50%); color:var(--quiet); background:var(--background);
+      letter-spacing:.075em; text-transform:uppercase; font-size:.78rem; font-weight:500;
+    }
+    .inbox {padding:0}
+    .table-head,.ticket {display:grid; grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) minmax(8.5rem,.55fr); gap:.55rem 1rem}
+    .table-head {padding:1.35rem 1rem .65rem; color:var(--quiet); font-size:.72rem; text-transform:uppercase; letter-spacing:.1em}
+    .ticket {position:relative; padding:.75rem 1rem .8rem; border-top:1px solid var(--line)}
+    .ticket:hover,.ticket:focus-within {background:var(--surface); box-shadow:inset 2px 0 var(--orange)}
+    .ticket h3 {font-size:.95rem; min-width:0}
+    .ticket h3 a {text-decoration:none; overflow-wrap:anywhere}
+    .ticket h3 a::after {content:""; position:absolute; inset:0}
+    .physical-ticket h3 a::after {content:none}
+    .physical-ticket .actions {margin-top:.27rem; font-size:.77rem}
+    .ticket small,.ticket .reason {display:block; color:var(--quiet); font-size:.75rem; font-weight:400}
+    .ticket .reason {margin-top:.2rem}
+    .ticket-profile {min-width:0; font-size:.82rem; overflow-wrap:anywhere}
+    .ticket-state time {display:block; color:var(--quiet); font-size:.73rem; margin-top:.26rem}
+    .status {font-size:.76rem; font-weight:600; color:var(--quiet)}
+    .status::before {content:"■"; margin-right:.47rem; font-size:.7em; vertical-align:.12em}
+    .status[data-status="revision"],.status[data-status="incierto"] {color:var(--yellow)}
+    .status[data-status="pendiente"],.status[data-status="enviando"],.accent {color:var(--orange)}
+    .status[data-status="aceptado"],.accepted {color:var(--blue)}
+    .status[data-status="rechazado"],.error {color:var(--red)}
+    .metrics,.facts {margin:0}
+    .metrics div {display:flex; justify-content:space-between; gap:.8rem; padding:.43rem 0; border-bottom:1px solid var(--line)}
+    .metrics div:last-child {border-bottom:0}
+    .metrics dd {font-weight:700; font-variant-numeric:tabular-nums}
+    dt {color:var(--quiet)}
+    dd {margin:0; overflow-wrap:anywhere}
+    .facts {display:grid; grid-template-columns:minmax(7rem,max-content) minmax(0,1fr); gap:.35rem 1rem}
+    .facts dt,.facts dd {font-size:.85rem}
+    .system {margin-top:.35rem; color:var(--quiet)}
+    .system strong {display:block; color:var(--orange); margin-bottom:.3rem; font-weight:600}
+    .actions,.row {display:flex; gap:.6rem 1rem; align-items:center; flex-wrap:wrap}
+    .actions {margin-top:1rem}
+    .pages {padding:.8rem 1rem; border-top:1px solid var(--line); justify-content:space-between; font-size:.8rem}
+    .empty {padding:1.5rem 1rem; color:var(--quiet)}
+    .quiet,small {color:var(--quiet)}
+    .breadcrumb {display:inline-block; margin-bottom:1rem; font-size:.83rem}
+    .detail-lead {margin-bottom:1.7rem}
+    .detail-meta {margin-top:.55rem}
+    .message {margin:.85rem 0 0}
+    .muted-box {margin-top:.9rem; padding:.6rem .7rem; border-left:2px solid var(--line); background:var(--surface)}
+    label {display:block; font-weight:600; margin:.82rem 0; font-size:.85rem}
+    input,textarea,select,button {font:inherit; color:var(--ink)}
+    input:not([type="hidden"]),textarea,select {
+      width:100%; min-width:0; padding:.6rem .7rem; margin-top:.24rem;
+      border:1px solid var(--line); border-radius:0; background:var(--surface);
+    }
+    textarea {min-height:13rem; resize:vertical}
+    .whatsapp-draft {min-height:8rem}
+    .email-alternative {padding-top:1rem}
+    .email-alternative summary {font-weight:600; color:var(--ink)}
+    button {background:var(--orange); color:var(--background); border:1px solid var(--orange); border-radius:0; padding:.52rem .8rem; cursor:pointer; font-weight:700}
+    button:hover {background:#ff895d}
+    .secondary {background:transparent; color:var(--ink); border-color:var(--line)}
+    .secondary:hover {background:var(--surface); border-color:var(--ink)}
+    .notice-action {position:relative; z-index:1}
+    .ticket .notice-action {margin-top:.45rem}
+    .compact {padding:.2rem .55rem; font-size:.76rem}
+    .profile-picker {display:grid; grid-template-columns:minmax(0,1fr) auto; gap:0 .65rem; align-items:end}
+    .profile-picker label {margin-bottom:.5rem}
+    .profile-picker button {margin-bottom:.5rem}
+    .keywords {display:flex; gap:.36rem; flex-wrap:wrap; padding:0; margin:.55rem 0 0; list-style:none}
+    .keywords li {border:1px solid var(--line); padding:.09rem .35rem; font-size:.76rem}
+    .preserve {white-space:pre-wrap; overflow-wrap:anywhere}
+    .scroll {max-height:23rem; overflow:auto; margin-top:.65rem}
+    details {margin-top:1rem; border-top:1px solid var(--line); padding-top:.75rem}
+    summary {cursor:pointer; color:var(--quiet)}
+    .preview-panel {max-width:57rem}
+    .preview-copy {margin-top:1rem; padding:1rem; border:1px solid var(--line); background:var(--surface)}
+    @media (max-width:860px) {
+      .dashboard,.detail-grid {grid-template-columns:minmax(0,1fr)}
+      .dashboard aside {grid-row:1; display:grid; grid-template-columns:1fr 1fr; gap:1rem}
+      .panel {margin-bottom:.65rem}
+    }
+    @media (max-width:560px) {
+      .shell {width:calc(100% - 1.25rem)}
+      .toolbar {margin-top:.65rem}
+      main.shell {padding-top:1.6rem}
+      .dashboard aside {grid-template-columns:1fr}
+      .table-head {display:none}
+      .ticket {grid-template-columns:minmax(0,1fr) auto; gap:.28rem .55rem; padding:.65rem .7rem}
+      .ticket:first-of-type {border-top:0; padding-top:1.1rem}
+      .ticket h3 {grid-column:1/-1}
+      .ticket-state {text-align:right}
+      .ticket-state time {margin-top:0}
+      .profile-picker {grid-template-columns:minmax(0,1fr)}
+      .profile-picker button {justify-self:start}
+      .facts {grid-template-columns:minmax(5.25rem,max-content) minmax(0,1fr); gap:.35rem .65rem}
+    }
+  </style>
+</head>
+<body>
+<header class="shell toolbar">
+  <a class="brand" href="/">JOB-BOT <span>//</span> CIT</a>
+  <span class="station">Mar del Plata</span>
+</header>
+<nav class="shell sections" aria-label="Secciones de Postulaciones">
+  <a href="/"{% if section == 'avisos' %} aria-current="page"{% endif %}>Avisos</a>
+  <a href="/presenciales"{% if section == 'presenciales' %} aria-current="page"{% endif %}>Entregas presenciales</a>
+  <a href="/descartados"{% if section == 'descartados' %} aria-current="page"{% endif %}>Descartados</a>
+</nav>
+<main class="shell">{% block main %}{% endblock %}</main>
+</body>
+</html>

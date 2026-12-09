@@ -7,11 +7,14 @@ Dependencias: stdlib únicamente (sqlite3, logging, contextlib, typing)
 """
 
 import sqlite3
+import re
 import logging
 import contextlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
+
+from jobbot.cv.profiles import PROFILES, PROFILE_ALIASES
 
 logging.basicConfig(
     level=logging.INFO,
@@ -23,19 +26,19 @@ logger = logging.getLogger("jobbot.db_manager")
 DB_PATH = Path(__file__).resolve().parents[3] / "jobbot.db"
 COOLDOWN_DAYS: int = 90
 
+_PROFILE_LITERALS = ", ".join(f"'{code}'" for code in (*PROFILES, *PROFILE_ALIASES))
+_PROFILE_CHECK = re.compile(r"CHECK\s*\(\s*perfil_cv\s+IN\s*\(([^)]*)\)\s*\)", re.IGNORECASE)
+
 _DDL_STATEMENTS: tuple[str, ...] = (
     "PRAGMA foreign_keys = ON;",
 
-    """
+    f"""
     CREATE TABLE IF NOT EXISTS empresas (
         id             INTEGER PRIMARY KEY AUTOINCREMENT,
         nombre         TEXT    NOT NULL,
         dominio        TEXT    NOT NULL UNIQUE,
         rubro          TEXT,
-        perfil_cv      TEXT    CHECK(perfil_cv IN (
-            'CV_Tech', 'CV_Admin_IT', 'CV_Hybrid',
-            'CV_IT_QA', 'CV_BackOffice', 'CV_Ciencia'
-        )),
+        perfil_cv      TEXT    CHECK(perfil_cv IN ({_PROFILE_LITERALS})),
         score          INTEGER NOT NULL DEFAULT 0,
         fecha_scraping TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
     ) STRICT;
@@ -107,6 +110,38 @@ def get_connection(db_path: Path = DB_PATH):
             conn.close()
 
 
+def _ampliar_perfiles_cv(conn: sqlite3.Connection) -> None:
+    """Amplía el CHECK existente sin reconstruir tablas ni perder relaciones."""
+    sql = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'empresas'"
+    ).fetchone()[0]
+    check = _PROFILE_CHECK.search(sql)
+    if not check:
+        return
+    presentes = set(re.findall(r"'([^']+)'", check[1]))
+    nuevos = (PROFILES.keys() | PROFILE_ALIASES.keys()) - presentes
+    if not nuevos:
+        return
+
+    # El cambio afecta solo a la restricción. Incrementar schema_version
+    # obliga a SQLite a releerla antes de validar la migración.
+    valores = ", ".join([check[1].strip(), *(f"'{code}'" for code in sorted(nuevos))])
+    schema_sql = sql[:check.start(1)] + valores + sql[check.end(1):]
+    version = conn.execute("PRAGMA schema_version").fetchone()[0]
+    conn.execute("PRAGMA writable_schema = ON")
+    try:
+        conn.execute(
+            "UPDATE sqlite_master SET sql = ? WHERE type = 'table' AND name = 'empresas'",
+            (schema_sql,),
+        )
+        conn.execute(f"PRAGMA schema_version = {version + 1}")
+    finally:
+        conn.execute("PRAGMA writable_schema = OFF")
+
+    if conn.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+        raise sqlite3.DatabaseError("Falló la validación de perfiles de CV en SQLite")
+
+
 def init_db(db_path: Path = DB_PATH) -> None:
     """
     Crea las tablas e índices si no existen y configura los PRAGMAs
@@ -115,32 +150,11 @@ def init_db(db_path: Path = DB_PATH) -> None:
     with get_connection(db_path) as conn:
         conn.execute("PRAGMA journal_mode = WAL;")
         conn.execute("PRAGMA synchronous = NORMAL;")
-        conn.execute("PRAGMA cache_size = -8000;") 
+        conn.execute("PRAGMA cache_size = -8000;")
+        conn.execute("BEGIN IMMEDIATE")
         for statement in _DDL_STATEMENTS:
             conn.execute(statement)
-        # --- Migration: widen perfil_cv CHECK to include all profiles ---
-        try:
-            conn.execute("PRAGMA writable_schema = ON;")
-            # Migrate from any previous CHECK to the full set
-            for old_check in (
-                "perfil_cv IN ('CV_Tech', 'CV_Admin_IT')",
-                "perfil_cv IN ('CV_Tech', 'CV_Admin_IT', 'CV_Hybrid')",
-            ):
-                new_check = (
-                    "perfil_cv IN ("
-                    "'CV_Tech', 'CV_Admin_IT', 'CV_Hybrid', "
-                    "'CV_IT_QA', 'CV_BackOffice', 'CV_Ciencia')"
-                )
-                conn.execute(
-                    "UPDATE sqlite_master SET sql = REPLACE(sql, ?, ?) "
-                    "WHERE type = 'table' AND name = 'empresas';",
-                    (old_check, new_check),
-                )
-            conn.execute("PRAGMA writable_schema = OFF;")
-            conn.execute("PRAGMA integrity_check;")
-            logger.info("Migration: perfil_cv CHECK constraint widened for ATICMA profiles.")
-        except sqlite3.Error as exc:
-            logger.warning("Migration perfil_cv skipped (may already be applied): %s", exc)
+        _ampliar_perfiles_cv(conn)
 
         # --- Migration: add ATICMA columns ---
         _aticma_columns = (

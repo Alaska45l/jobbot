@@ -1,0 +1,270 @@
+"""Orquestación del feed, las postulaciones automáticas y la cola local."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import sqlite3
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from urllib.error import HTTPError
+
+from dotenv import load_dotenv
+
+from jobbot.cit.application import prepare_draft, review_notice, send, sender_address, suggested_filename, suggested_message
+from jobbot.cit.extract import Notice, extract_notice
+from jobbot.cit.ocr import ImageUnreadable, Line, check_ocr, read_image
+from jobbot.cit.source import FEED, Post, download, read_page
+from jobbot.cit.store import DAY, Conflict, Store, now_us
+from jobbot.cv.builder import CVCompilationError
+from jobbot.cv.profiles import PROFILES
+from jobbot.db.manager import DB_PATH
+from jobbot.outreach.mailer import ConfigSMTP
+
+logger = logging.getLogger("jobbot.cit")
+SCAN_LIMIT = 100
+POLL_INTERVAL = 300
+SEND_INTERVAL = 60
+DAILY_LIMIT = 12
+
+
+def profiles_from_env(automatic: bool) -> frozenset[str]:
+    if not automatic:
+        return frozenset()
+    profiles = frozenset(value.strip() for value in os.getenv("CIT_AUTO_PROFILES", "").split(",") if value.strip())
+    if not profiles or profiles - PROFILES.keys():
+        raise EnvironmentError("CIT_AUTO_PROFILES debe contener códigos de CV válidos separados por comas.")
+    return profiles
+
+
+def _save_asset(store: Store, fingerprint: str, notice: Notice, historical: bool) -> int | None:
+    if notice.reason == "Publicidad":
+        return None
+    return store.save_notice(fingerprint, notice, historical)
+
+
+def _process_image(store: Store, url: str, historical: bool) -> int | None:
+    try:
+        data = download(url, image=True)
+    except HTTPError as exc:
+        if exc.code not in (404, 410):
+            raise
+        fingerprint = sha256(f"unavailable:{url}".encode()).hexdigest()
+        return _save_asset(store, fingerprint, Notice("", reason=f"Imagen original no disponible ({exc.code})"), historical)
+    except ValueError as exc:
+        fingerprint = sha256(f"invalid:{url}".encode()).hexdigest()
+        return _save_asset(store, fingerprint, Notice("", reason=str(exc)), historical)
+    fingerprint = sha256(data).hexdigest()
+    existing = store.known(fingerprint)
+    if existing is not None:
+        return existing
+    try:
+        first, second = read_image(data)
+        notice = extract_notice(first, second)
+    except ImageUnreadable as exc:
+        notice = Notice("", reason=str(exc))
+    return _save_asset(store, fingerprint, notice, historical)
+
+
+def _process_post(store: Store, post: Post, historical: bool, stop: Event | None = None) -> None:
+    if not store.begin_post(post):
+        return
+    if post.advertisement:
+        store.finish_post(post, {})
+        return
+
+    assets = {}
+    for url in post.images:
+        if stop is not None and stop.is_set():
+            return
+        notice_id = _process_image(store, url, historical)
+        if notice_id is not None:
+            assets.setdefault(notice_id, url)
+    # Un pie con instrucciones propias puede representar un aviso distinto.
+    # Cada imagen conserva sus instrucciones para evitar cruzar empleadores.
+    if post.text or not post.images:
+        text = post.text or post.title
+        lines = tuple(Line(line.strip()) for line in text.splitlines() if line.strip())
+        notice = extract_notice(lines)
+        if (not post.images or notice.actionable) and notice.reason != "Publicidad":
+            digest = sha256(f"text:{text}".encode()).hexdigest()
+            notice_id = store.save_notice(digest, notice, historical)
+            assets[notice_id] = ""
+    store.finish_post(post, assets)
+
+
+def sync(store: Store, stop: Event | None = None) -> int:
+    """Revisa el solapamiento de actualizaciones y confirma el cursor tras la última página."""
+    cursor = store.cursor()
+    floor = (cursor if cursor is not None else now_us() - 6 * DAY * 1_000_000) - DAY * 1_000_000
+    newest = cursor or floor
+    url = FEED
+    pages = set()
+    posts: dict[str, Post] = {}
+    for _ in range(SCAN_LIMIT):
+        if stop is not None and stop.is_set():
+            return 0
+        if url in pages:
+            raise ValueError("La paginación del feed CIT contiene un ciclo")
+        pages.add(url)
+        entries, next_url = read_page(url)
+        if any(a.updated < b.updated for a, b in zip(entries, entries[1:])):
+            raise ValueError("El feed CIT dejó de ordenar por fecha de actualización")
+        for post in entries:
+            if post.updated >= floor and (post.source_id not in posts or post.updated > posts[post.source_id].updated):
+                posts[post.source_id] = post
+                newest = max(newest, post.updated)
+        if not next_url or not entries or entries[-1].updated < floor:
+            break
+        url = next_url
+    else:
+        raise RuntimeError("El feed CIT excedió el límite de paginación antes de alcanzar el cursor")
+
+    failures = []
+    for post in sorted(posts.values(), key=lambda item: item.updated):
+        if stop is not None and stop.is_set():
+            return 0
+        try:
+            _process_post(store, post, historical=cursor is None, stop=stop)
+        except (OSError, RuntimeError, ValueError) as exc:
+            failures.append(post.url)
+            logger.warning("Error procesando una entrada CIT (%s): %s", post.url, type(exc).__name__)
+    if failures:
+        raise RuntimeError(f"{len(failures)} entradas CIT pendientes de reintento")
+    if stop is not None and stop.is_set():
+        return 0
+    if posts or cursor is not None:
+        store.advance(newest)
+    return len(posts)
+
+
+async def sync_async(store: Store) -> int:
+    stop = Event()
+    try:
+        return await asyncio.to_thread(sync, store, stop)
+    finally:
+        stop.set()
+
+
+async def queue_automatic(store: Store, profiles: frozenset[str]) -> int:
+    if not profiles:
+        return 0
+    config = ConfigSMTP.from_env()
+    sender = sender_address(config.user)
+    jobs = await asyncio.to_thread(store.auto_candidates, profiles, DAILY_LIMIT)
+    queued = 0
+    for notice in jobs:
+        if review_notice(notice)["profile"] != notice["profile"]:
+            await asyncio.to_thread(store.defer_profile, notice["id"])
+            continue
+        subject, body = suggested_message(notice, notice["profile"], config.sender_name, sender)
+        try:
+            draft = await prepare_draft(
+                notice, name=config.sender_name, sender=sender, recipient=notice["email"],
+                profile=notice["profile"], subject=subject, body=body,
+                filename=suggested_filename(config.sender_name),
+            )
+            token = await asyncio.to_thread(store.save_draft, notice["id"], draft, automatic=True)
+            queued += bool(token)
+        except Conflict:
+            continue
+        except (CVCompilationError, OSError, ValueError) as exc:
+            logger.warning("Aviso CIT %d pendiente de generar el PDF: %s", notice["id"], type(exc).__name__)
+    return queued
+
+
+async def dispatch_once(store: Store, profiles: frozenset[str]) -> bool:
+    # La configuración se comprueba antes de reclamar la fila.
+    config = ConfigSMTP.from_env()
+    sender_address(config.user)
+    row = await asyncio.to_thread(store.claim, profiles, daily_limit=DAILY_LIMIT, interval=SEND_INTERVAL)
+    if row is None:
+        return False
+    notice = await asyncio.to_thread(store.get_notice, row["notice_id"])
+    profile = review_notice(notice)["profile"] if notice else ""
+    if not notice or notice["discarded"] or not notice["source_url"] or (profile and profile != row["profile"]) or (not profile and row["mode"] == "auto"):
+        await asyncio.to_thread(
+            store.finish_attempt, row, "rechazado", "Revisá el aviso y generá el CV con el perfil correspondiente.",
+        )
+        return True
+    try:
+        outcome, detail = await asyncio.to_thread(send, config, row)
+    except Exception:
+        # El resultado de una excepción fuera del transporte es incierto.
+        logger.exception("Excepción durante el envío CIT del aviso %d", row["notice_id"])
+        outcome, detail = "incierto", "El envío se interrumpió antes de confirmar su resultado"
+    await asyncio.to_thread(store.finish_attempt, row, outcome, detail)
+    logger.info("Aviso CIT %d, envío %s", row["notice_id"], outcome)
+    return True
+
+
+async def collect_forever(store: Store, profiles: frozenset[str], auto_ready: asyncio.Event) -> None:
+    while True:
+        auto_ready.clear()
+        try:
+            await asyncio.to_thread(check_ocr)
+            total = await sync_async(store)
+            queued = await queue_automatic(store, profiles)
+            auto_ready.set()
+            logger.info("CIT: %d entradas revisadas, %d postulaciones automáticas en cola", total, queued)
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+            logger.warning("Sincronización CIT pendiente: %s", exc)
+        await asyncio.sleep(POLL_INTERVAL)
+
+
+async def dispatch_forever(store: Store, profiles: frozenset[str], auto_ready: asyncio.Event) -> None:
+    previous_error = None
+    while True:
+        try:
+            if os.getenv("SMTP_HOST") and os.getenv("SMTP_USER") and os.getenv("SMTP_PASS"):
+                await dispatch_once(store, profiles if auto_ready.is_set() else frozenset())
+            previous_error = None
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            if str(exc) != previous_error:
+                logger.warning("No se pudo procesar la cola CIT: %s", exc)
+                previous_error = str(exc)
+        await asyncio.sleep(5)
+
+
+async def _once(store: Store, profiles: frozenset[str]) -> None:
+    await asyncio.to_thread(check_ocr)
+    total = await sync_async(store)
+    queued = await queue_automatic(store, profiles)
+    print(f"CIT: {total} entradas revisadas, {queued} postulaciones automáticas en cola.")
+    if profiles:
+        await dispatch_once(store, profiles)
+
+
+def run_cit(args) -> None:
+    load_dotenv()
+    profiles = profiles_from_env(args.cit_auto)
+    if args.dry_run:
+        with TemporaryDirectory(prefix="jobbot-cit-") as directory:
+            store = Store(Path(directory) / "preview.sqlite")
+            store.init()
+            asyncio.run(_once(store, frozenset()))
+            page = store.list_notices(1)
+            for notice in page[:50]:
+                print(f"  {notice['role'] or 'Puesto sin confirmar'} · {notice['reason'] or 'Con instrucciones de postulación'}")
+            if len(page) > 50:
+                print("  Se muestran los últimos 50 avisos de la simulación.")
+        return
+
+    database = os.getenv("CIT_DB_PATH")
+    store = Store(Path(database).expanduser() if database else DB_PATH.with_name("jobbot-cit.db"))
+    store.init()
+    if args.cit_sync:
+        asyncio.run(_once(store, profiles))
+        return
+
+    import uvicorn
+
+    from jobbot.cit.web import create_app
+
+    uvicorn.run(
+        create_app(store, profiles, port=args.cit_port), host="127.0.0.1",
+        port=args.cit_port, proxy_headers=False, access_log=False,
+    )

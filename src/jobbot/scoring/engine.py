@@ -12,6 +12,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Final
 
+from jobbot.cv.routing import clasificar_puesto
 from jobbot.utils.phone import extraer_numeros_whatsapp
 
 logger = logging.getLogger("jobbot.scoring")
@@ -405,7 +406,12 @@ def analizar_empresa(
     }
     perfil_key = _seleccionar_perfil(keyword_matches)
     perfil_data = RUBRO_WEIGHTS[perfil_key]
-    perfil_cv: str = str(perfil_data["cv"])
+    perfil_cv = (
+        clasificar_puesto(texto_plano, texto_semantico, solo_vacantes=True)
+        or clasificar_puesto(texto_semantico, texto_plano)
+        or clasificar_puesto(texto_plano)
+        or str(perfil_data["cv"])
+    )
     score += int(perfil_data["score_bonus"])  # type: ignore[arg-type]
 
     logger.info(

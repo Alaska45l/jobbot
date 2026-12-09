@@ -13,6 +13,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import Final
 
+from jobbot.cv.routing import clasificar_puesto
+
 logger = logging.getLogger("jobbot.extractor")
 
 # ---------------------------------------------------------------------------
@@ -88,7 +90,7 @@ SERVICE_PATTERNS: Final[tuple[str, ...]] = (
 
 # Patrones que indican vacantes
 JOB_INDICATORS: Final[tuple[str, ...]] = (
-    "buscamos", "sumate", "únete", "postulate", "postulá",
+    "buscamos", "se busca", "incorporamos", "sumate", "únete", "postulate", "postulá",
     "estamos buscando", "oportunidad laboral", "vacante",
     "búsqueda activa", "estamos contratando", "we are hiring",
     "join us", "join our team", "work with us",
@@ -111,6 +113,7 @@ class CompanyProfile:
     has_openings: bool = False
     job_keywords: list[str] = field(default_factory=list)
     raw_about: str = ""
+    job_profile: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -270,6 +273,7 @@ def analyze_company_html(html: str, nombre_empresa: str = "") -> CompanyProfile:
         has_openings=has_openings,
         job_keywords=job_keywords,
         raw_about=description,
+        job_profile=clasificar_puesto(_strip_html(html), nombre_empresa) if has_openings else None,
     )
 
     logger.info(

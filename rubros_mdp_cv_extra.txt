@@ -1,0 +1,447 @@
+# ============================================================
+# RUBROS EXTRA — MAR DEL PLATA / GENERAL PUEYRREDON
+# Enfocados en los perfiles de CV del proyecto:
+#   - CV_IT_QA: soporte IT, QA, desarrollo junior, sistemas.
+#   - CV_BackOffice: back office, e-commerce, POS, datos, operaciones.
+#   - CV_Ciencia: control de calidad, laboratorio, trazabilidad, procesos.
+#
+# Uso sugerido:
+#   jobbot --dork --rubros-file rubros_mdp_cv_extra.txt --limite-dork 30
+#
+# Nota: son términos nuevos para complementar rubros.txt. El dorker ya
+# agrega la zona "Mar del Plata", así que las líneas evitan repetirla.
+# ============================================================
+
+
+# ============================================================
+# BLOQUE 1 — IT / QA / SOPORTE / SISTEMAS PARA PYMES
+# Perfil principal: CV_IT_QA
+# ============================================================
+
+QA tester empresa
+testing software
+control de calidad software
+soporte IT pymes
+mesa de ayuda informática
+help desk empresas
+soporte técnico corporativo
+mantenimiento informático empresas
+servicio técnico informático empresas
+administración de redes empresas
+infraestructura informática pymes
+seguridad informática pymes
+consultoría ciberseguridad
+monitoreo servidores
+soporte Linux empresas
+soporte Windows Server
+migración a la nube
+Cloudflare empresas
+implementación sistemas de gestión
+implementación ERP
+soporte ERP
+soporte Tango Gestión
+soporte Bejerman
+soporte Odoo
+partner Odoo
+software para comercios
+sistemas para gastronomía
+sistemas POS restaurantes
+facturación electrónica soporte
+integración Mercado Pago
+automatización Python empresas
+automatización de reportes
+desarrollo de APIs
+integración de sistemas
+desarrollo Svelte
+desarrollo TypeScript
+desarrollo Go
+desarrollador junior
+soporte técnico ecommerce
+auditoría web técnica
+testing funcional web
+documentación técnica software
+onboarding usuarios software
+
+
+# ============================================================
+# BLOQUE 2 — BACK OFFICE / E-COMMERCE / OPERACIONES DIGITALES
+# Perfil principal: CV_BackOffice
+# ============================================================
+
+back office ecommerce
+operaciones ecommerce
+administración ecommerce
+carga de productos ecommerce
+catálogo digital productos
+gestión de tienda online
+tienda online mayorista
+ventas online empresas
+marketplace local
+seller Mercado Libre
+gestión Mercado Libre empresas
+atención al cliente ecommerce
+soporte postventa ecommerce
+CRM ventas
+CRM inmobiliario
+CRM concesionaria
+CRM hotelero
+gestión de pedidos online
+control de stock ecommerce
+inventario digital
+reportes de ventas
+facturación AFIP empresas
+facturación electrónica empresas
+administración de proveedores
+compras y abastecimiento
+control documental administrativo
+gestión documental empresas
+digitalización de archivos
+operador de datos
+data entry empresas
+asistente administrativo sistemas
+administración comercial
+coordinación operativa
+seguimiento de pedidos
+depósito y expedición
+preparación de pedidos
+gestión de reclamos clientes
+soporte de gestión
+Excel avanzado empresas
+tableros de control operativos
+procesos administrativos pymes
+mejora de procesos administrativos
+
+
+# ============================================================
+# BLOQUE 3 — CIENCIA / LABORATORIO / CONTROL DE CALIDAD
+# Perfil principal: CV_Ciencia
+# ============================================================
+
+laboratorio control de calidad
+control de calidad alimentos
+control de calidad industrial
+laboratorio bromatológico
+laboratorio de análisis de alimentos
+laboratorio ambiental
+análisis de agua
+análisis microbiológico
+análisis fisicoquímico
+calidad y procesos
+aseguramiento de calidad
+auxiliar de laboratorio
+asistente de laboratorio
+documentación técnica calidad
+trazabilidad alimentos
+BPM alimentos
+HACCP alimentos
+inocuidad alimentaria
+normas ISO calidad
+control de procesos industriales
+registro de no conformidades
+auditoría interna calidad
+calibración de instrumentos
+metrología industrial
+higiene y seguridad alimentaria
+consultora higiene y seguridad
+salud ocupacional empresas
+bioseguridad laboratorio
+laboratorio farmacéutico
+farmacia magistral
+control de calidad cosmética
+producción cosmética
+laboratorio veterinario
+laboratorio agropecuario
+control calidad hortícola
+semillas laboratorio
+vivero tecnificado
+biotecnología empresas
+greentech empresa
+economía circular empresa
+
+
+# ============================================================
+# BLOQUE 4 — PUERTO / PESCA / FRÍO / COMERCIO EXTERIOR
+# Perfiles: CV_Ciencia + CV_BackOffice + CV_IT_QA
+# ============================================================
+
+calidad pesquera
+control de calidad pesquera
+trazabilidad pesquera
+documentación pesquera
+planta procesadora calidad
+planta frigorífica calidad
+cámara frigorífica
+logística frigorífica
+cadena de frío
+depósito frigorífico
+exportadora pescado documentación
+exportadora alimentos documentación
+comercio exterior pesquero
+despachante de aduana puerto
+documentación de exportación
+operaciones portuarias administrativas
+administración puerto
+servicios a buques sistemas
+proveedor naval administración
+repuestos navales
+mantenimiento naval documentación
+sistemas trazabilidad alimentos
+software trazabilidad pesquera
+stock insumos pesqueros
+control de mermas alimentos
+control documental SENASA
+habilitación SENASA alimentos
+
+
+# ============================================================
+# BLOQUE 5 — SALUD PRIVADA / TURNOS / ADMINISTRACIÓN SANITARIA
+# Perfiles: CV_BackOffice + CV_Ciencia + CV_IT_QA
+# ============================================================
+
+administración sanitaria
+autorizaciones obra social
+facturación obras sociales
+auditoría administrativa salud
+gestión de turnos médicos
+turnos online clínica
+historia clínica digital
+soporte sistemas médicos
+mesa de ayuda salud
+recepción centro médico
+back office salud
+documentación clínica
+archivo historias clínicas
+centro médico administración
+diagnóstico por imágenes administración
+laboratorio análisis clínicos administración
+laboratorio análisis clínicos sistemas
+clínica odontológica administración
+centro oftalmológico administración
+centro kinesiología administración
+centro rehabilitación administración
+empresa insumos médicos logística
+distribuidora insumos médicos
+farmacia administración
+farmacia sistemas
+telemedicina empresa
+software médico soporte
+
+
+# ============================================================
+# BLOQUE 6 — HOTELERÍA / GASTRONOMÍA / TURISMO CON SISTEMAS
+# Perfil principal: CV_BackOffice
+# ============================================================
+
+administración hotelera
+reservas hoteleras
+central de reservas
+software hotelero
+PMS hotelero
+channel manager hotel
+revenue management hotelero
+back office hotel
+compras hotelería
+stock hotelería
+proveedores hotelería
+eventos corporativos administración
+catering empresas administración
+cadena gastronómica administración
+grupo gastronómico
+restaurante con delivery
+delivery propio restaurante
+dark kitchen
+administración gastronómica
+control de stock gastronomía
+sistema POS gastronomía
+carga de productos menú digital
+menú digital restaurante
+heladería industrial
+panificadora industrial
+pastelería producción
+fábrica de pastas
+elaboradora de alimentos
+rotisería producción
+control de mermas gastronomía
+compras gastronómicas
+
+
+# ============================================================
+# BLOQUE 7 — RETAIL / DISTRIBUCIÓN / MAYORISTAS CON OPERACIÓN DIGITAL
+# Perfiles: CV_BackOffice + CV_IT_QA
+# ============================================================
+
+distribuidora con ecommerce
+mayorista con tienda online
+venta mayorista online
+distribuidora sistema de gestión
+autoservicio mayorista administración
+supermercado administración
+supermercado sistemas
+retail sistemas POS
+retail back office
+ferretería industrial administración
+ferretería ecommerce
+corralón sistema de gestión
+materiales construcción ecommerce
+repuestos automotor ecommerce
+autopartes mayorista
+concesionaria administración comercial
+concesionaria CRM
+service automotor administración
+repuestos motocicletas
+electrodomésticos servicio técnico
+servicio técnico electrónica
+tienda informática administración
+tienda celulares servicio técnico
+distribuidora bebidas stock
+distribuidora alimentos stock
+productos congelados administración
+
+
+# ============================================================
+# BLOQUE 8 — INMOBILIARIAS / ALQUILER TEMPORARIO / PROPERTY MANAGEMENT
+# Perfil principal: CV_BackOffice
+# ============================================================
+
+alquiler temporario administración
+property management
+administración alquiler temporario
+reservas alquiler temporario
+back office inmobiliario
+documentación inmobiliaria
+contratos alquiler administración
+administración de propiedades digital
+tasaciones CRM
+captación propiedades
+portal inmobiliario
+inmobiliaria con CRM
+inmobiliaria administración comercial
+administración consorcios sistemas
+expensas administración
+sistema administración consorcios
+atención propietarios inquilinos
+
+
+# ============================================================
+# BLOQUE 9 — EDUCACIÓN / CAPACITACIÓN / SOPORTE ACADÉMICO
+# Perfiles: CV_IT_QA + CV_BackOffice + CV_Ciencia
+# ============================================================
+
+instituto capacitación IT
+academia programación
+escuela robótica
+soporte campus virtual
+plataforma educativa soporte
+administración académica
+secretaría académica sistemas
+instituto terciario administración
+capacitación empresas software
+capacitadora Excel avanzado
+capacitadora Office empresas
+e-learning empresa
+edtech empresa
+centro de formación laboral
+centro formación profesional administración
+taller de ciencia educativa
+divulgación científica
+laboratorio educativo
+instituto salud administración
+
+
+# ============================================================
+# BLOQUE 10 — AGRO / HORTICULTURA / BATÁN / ZONA PRODUCTIVA
+# Perfiles: CV_Ciencia + CV_BackOffice + CV_IT_QA
+# ============================================================
+
+horticultura control calidad
+empaque hortícola
+lavadero verduras
+producción hortícola administración
+trazabilidad hortícola
+agroinsumos administración
+distribuidora agroinsumos
+software agropecuario soporte
+AgTech empresa
+riego tecnificado
+vivero mayorista administración
+producción plantines
+laboratorio suelos
+análisis suelos
+control calidad semillas
+frigorífico avícola administración
+producción avícola calidad
+granja administración
+alimentos balanceados administración
+veterinaria sistemas
+distribuidora veterinaria
+
+
+# ============================================================
+# BLOQUE 11 — ENERGÍA / TELECOM / SEGURIDAD ELECTRÓNICA / IoT
+# Perfil principal: CV_IT_QA
+# ============================================================
+
+instalador fibra óptica empresas
+proveedor internet soporte técnico
+ISP soporte técnico
+telecomunicaciones soporte
+redes empresariales
+cableado estructurado
+CCTV empresas
+alarmas monitoreo
+monitoreo cámaras seguridad
+control de acceso empresas
+domótica e IoT empresas
+IoT empresas
+sensores industriales
+automatización industrial
+tableros eléctricos automatización
+energía solar administración
+empresa solar soporte técnico
+mantenimiento energía renovable
+software monitoreo energía
+SCADA soporte
+telemetría empresas
+
+
+# ============================================================
+# BLOQUE 12 — COMBOS LONG TAIL POR PERFIL CV
+# Alta especificidad para encontrar páginas de RRHH/contacto.
+# ============================================================
+
+empresa busca QA tester
+empresa busca soporte técnico
+empresa busca mesa de ayuda
+empresa busca desarrollador junior
+empresa busca back office
+empresa busca administrativo ecommerce
+empresa busca operador de datos
+empresa busca control de calidad
+empresa busca auxiliar laboratorio
+empresa busca documentación técnica
+empresa con área de sistemas
+empresa con soporte interno
+empresa con sistema de gestión
+empresa con tienda online
+empresa con Mercado Libre
+empresa con laboratorio propio
+empresa con control de calidad
+empresa con trazabilidad
+empresa con facturación electrónica
+empresa con gestión de stock
+empresa con procesos documentados
+empresa con turnos online
+empresa con CRM
+empresa con e-commerce
+empresa con operaciones digitales
+empresa con calidad alimentaria
+trabaja con nosotros QA
+trabaja con nosotros soporte IT
+trabaja con nosotros back office
+trabaja con nosotros ecommerce
+trabaja con nosotros laboratorio
+trabaja con nosotros calidad
+RRHH soporte IT
+RRHH back office
+RRHH control calidad
+RRHH laboratorio

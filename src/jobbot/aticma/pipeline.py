@@ -209,6 +209,7 @@ async def fase_scrape(
                     descripcion=desc_aticma,
                     nombre=nombre,
                     scraped_keywords=profile.technologies + profile.services,
+                    scraped_job_profile=profile.job_profile,
                 )
 
                 keywords_json = json.dumps(

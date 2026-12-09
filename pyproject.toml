@@ -18,7 +18,17 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+cit = [
+    "defusedxml>=0.7,<1",
+    "email-validator>=2,<3",
+    "fastapi>=0.115,<1",
+    "Jinja2>=3.1,<4",
+    "phonenumbers>=8,<10",
+    "Pillow>=10,<14",
+    "uvicorn>=0.32,<1",
+]
 dev = [
+    "httpx>=0.27,<1",
     "pytest",
 ]
 
@@ -29,7 +39,7 @@ jobbot = "jobbot.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-jobbot = ["utils/stealth.min.js", "cv/templates/*.typ"]
+jobbot = ["utils/stealth.min.js", "cv/templates/*.typ", "cit/templates/*.html"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

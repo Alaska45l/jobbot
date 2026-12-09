@@ -28,7 +28,7 @@ JobBot operates as an orchestrator around six runtime responsibilities:
 | Scraping | [src/jobbot/scraper/engine.py](src/jobbot/scraper/engine.py) | Launches Playwright Chromium with isolated contexts, randomized user agents, Argentine locale/timezone, resource blocking, priority paths, and a `robots.txt` gate. |
 | Scoring | [src/jobbot/scoring/engine.py](src/jobbot/scoring/engine.py) | Scores RRHH emails, general emails, WhatsApp numbers, SSL presence, form-only sites, sector keywords, and negative signals such as news/blog/e-commerce patterns. |
 | Persistence | [src/jobbot/db/manager.py](src/jobbot/db/manager.py) | Stores companies, contacts, scores, CV profiles, and campaign history in SQLite with WAL mode, `STRICT` tables, foreign keys, and cooldown-aware queries. |
-| CV generation | [src/jobbot/cv/builder.py](src/jobbot/cv/builder.py) | Renders a per-company Typst template into a PDF attachment, injecting company name, selected profile, target keywords, and profile-specific content. |
+| CV generation | [src/jobbot/cv/builder.py](src/jobbot/cv/builder.py) | Renders the selected profile into a PDF attachment with a shared Typst layout. |
 | Outreach | [src/jobbot/outreach/mailer.py](src/jobbot/outreach/mailer.py), [src/jobbot/outreach/wa_sender.py](src/jobbot/outreach/wa_sender.py) | Sends through SMTP with async jitter and cooldowns, or through WhatsApp Web with a persistent browser profile, QR login flow, daily cap, and delivery records. |
 
 ## Why It Exists
@@ -80,15 +80,22 @@ The CLI accepts `--concurrencia` from 1 to 10, but the orchestrator caps effecti
 
 ## CV Routing
 
-JobBot currently supports the ATICMA-oriented CV set in [src/jobbot/cv/profiles.py](src/jobbot/cv/profiles.py):
+JobBot uses explicit job signals before falling back to company-sector rules. [The profile catalog](src/jobbot/cv/profiles.py) controls section order, contact links, and the content for the shared [Typst layout](src/jobbot/cv/templates/cv.typ).
 
-| Profile | Intended fit | Template |
-| --- | --- | --- |
-| `CV_IT_QA` | QA, support, junior development, infrastructure, security, cloud, IoT, and software teams. | `src/jobbot/cv/templates/cv_it_qa.typ` |
-| `CV_BackOffice` | E-commerce, CRM, logistics, business operations, documentation, marketing operations, and process support. | `src/jobbot/cv/templates/cv_backoffice.typ` |
-| `CV_Ciencia` | Biotech, green tech, quality control, laboratory work, agro, industrial, and scientific documentation. | `src/jobbot/cv/templates/cv_ciencia.typ` |
+| Area | Profile codes |
+| --- | --- |
+| Hospitality and retail | `CV_Camarera`, `CV_Barista`, `CV_Caja_Reposicion`, `CV_Atencion_Cliente` |
+| Reception | `CV_FrontOffice`, `CV_Recepcion_Sanitaria`, `CV_Recepcion_Hotelera` |
+| Operations and quality | `CV_BackOffice`, `CV_Ciencia` |
+| Technology | `CV_IT_QA` (manual QA), `CV_Soporte_IT`, `CV_FullStack` |
 
-The database still accepts legacy labels (`CV_Tech`, `CV_Admin_IT`, `CV_Hybrid`) for compatibility. Outreach templates normalize those labels to the current profiles before choosing subjects and body text.
+Stored profile codes such as `CV_Tech`, `CV_Admin_IT`, `CV_Hybrid`, and `CV_Manga_Anime` remain valid aliases. Suggested courses are recorded in [the course catalog](src/jobbot/cv/courses.py).
+
+To regenerate all PDFs in `cvs/preview/` with the same compiler used for attachments:
+
+```bash
+python -m jobbot.cv.preview
+```
 
 ## Repository Layout
 
@@ -229,6 +236,28 @@ Run the continuous daemon:
 jobbot --auto --concurrencia 2
 ```
 
+## Bolsa de Trabajo CIT Mar del Plata
+
+El CIT se consulta por el feed Atom de su blog. Instalá el extra de Python, Typst y Tesseract con los modelos `spa` y `eng`. En Arch, los paquetes de OCR son `tesseract`, `tesseract-data-spa` y `tesseract-data-eng`. Si ya contás con los modelos por separado, podés usar `TESSDATA_PREFIX` para indicar el directorio.
+
+```bash
+pip install -e '.[cit]'
+jobbot --cit-sync --dry-run
+jobbot --cit-serve
+```
+
+Abrí [la bandeja local](http://127.0.0.1:8765). El servidor vuelve a consultar el feed cada cinco minutos. `--cit-sync` sincroniza una vez. `--dry-run` usa una base temporal y muestra los motivos de revisión. La primera sincronización persistente importa la última semana para revisión manual.
+
+La pestaña **Entregas presenciales** reúne los avisos que solo piden llevar el CV. Ahí podés abrir el PDF correspondiente al puesto para imprimirlo y consultar la dirección en Google Maps cuando el texto permite identificarla. Los avisos que también aceptan un canal remoto aparecen en **Avisos**.
+
+Cuando se detecta un número apto para WhatsApp, la ficha prepara un mensaje informal con los datos del puesto y un enlace al chat con el texto precargado. El PDF se descarga para adjuntarlo en el chat. El formulario de correo permite editar destinatario, asunto y cuerpo, abrir el PDF y confirmar el envío por el SMTP de `.env`. Si el puesto es ambiguo, Atención al Cliente queda como sugerencia y podés elegir otro perfil.
+
+**Descartar** quita el aviso de las bandejas activas y cancela su envío pendiente, si lo hay. Podés devolverlo desde **Descartados** para revisarlo manualmente. Si el OCR deforma la arroba, el bot intenta una lectura ampliada de esa línea y muestra el correo recuperado como sugerencia para cotejar con el original.
+
+Después de revisar la precisión con avisos reales, configurá `CIT_AUTO_PROFILES` con los perfiles que querés habilitar y ejecutá `jobbot --cit-serve --cit-auto`. El envío automático requiere una vacante reciente con un puesto y correo de postulación inequívocos. Los casos por OCR necesitan coincidencia de puesto, correo y referencia en ambas pasadas. La cola espera al menos un minuto entre intentos del CIT y admite hasta 12 intentos en 24 horas. Un fallo durante `DATA` queda para revisión cuando el servidor pudo haber aceptado el correo.
+
+La bandeja guarda sus datos en `jobbot-cit.db`. `CIT_DB_PATH` permite elegir otra ubicación local. El OCR procesa las imágenes en memoria y guarda el texto y el enlace al original.
+
 ## Database Model
 
 SQLite is initialized by [src/jobbot/db/manager.py](src/jobbot/db/manager.py). The main tables are:
@@ -266,7 +295,7 @@ Run the test suite:
 python -m pytest -q
 ```
 
-The current tests cover deterministic scoring, dork query construction, database validation, outreach template behavior, and Typst marker formatting. They do not run live DuckDuckGo, live SMTP, live WhatsApp, or real browser scraping against external companies.
+The current tests cover deterministic scoring, dork query construction, database validation, outreach template behavior, Typst compilation, PDF layout and embedded links. The PDF checks require the Typst and Poppler command-line tools. They do not run live DuckDuckGo, live SMTP, live WhatsApp, or real browser scraping against external companies.
 
 ## Troubleshooting
 

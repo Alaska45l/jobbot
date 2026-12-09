@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% from "notice_action.html" import notice_action %}
+{% block title %}{{ 'Descartados' if archived else 'Entregas presenciales' if physical else 'Vacantes del CIT' }}{% endblock %}
+{% block main %}
+<div class="lead">
+  <h1>{{ 'Descartados' if archived else 'Entregas presenciales' if physical else 'Vacantes del CIT' }}</h1>
+  {% if not physical and not archived %}<p><span class="accent">■</span> {% if automatic %}Envío automático · {{ automatic|length }} perfiles{% else %}Confirmación manual{% endif %}</p>{% endif %}
+</div>
+<div{% if not archived %} class="dashboard"{% endif %}>
+  <section class="panel inbox" aria-labelledby="inbox-title">
+    <h2 class="panel-title" id="inbox-title">{{ 'CV y dirección' if physical else 'Bandeja de avisos' }}</h2>
+    {% if notices %}
+      <div class="table-head" aria-hidden="true">
+        <span>Puesto</span><span>{{ 'Dirección' if physical else 'Perfil de CV' }}</span><span>{{ 'CV para entregar' if physical else 'Estado / fecha' }}</span>
+      </div>
+      {% for item in notices %}
+        <article class="ticket{% if physical %} physical-ticket{% endif %}">
+          <h3><a href="/avisos/{{ item.id }}">{{ item.role or "Puesto por confirmar" }}</a>
+            {% if item.employer %}<small>{{ item.employer }}</small>{% endif %}
+            {% if physical and item.published %}<small><time>{{ item.published|date }}</time></small>{% endif %}
+          </h3>
+          {% if physical %}
+          <div class="ticket-profile">
+            {{ item.delivery_address or 'Dirección por confirmar' }}
+            {% if item.source_url and item.maps_url %}
+              <div class="actions"><a href="{{ item.maps_url }}" target="_blank" rel="noopener noreferrer">Ver en Google Maps ↗</a></div>
+            {% endif %}
+          </div>
+          <div class="ticket-profile">
+            {{ profiles[item.profile or fallback_profile].title }}
+            {% if not item.profile %}<small>Perfil sugerido</small>{% endif %}
+            {% if item.source_url %}
+              <div class="actions"><a href="/avisos/{{ item.id }}/cv" target="_blank" rel="noopener">Ver PDF ↗</a></div>
+            {% endif %}
+            {{ notice_action(item, csrf) }}
+          </div>
+          {% else %}
+          <div class="ticket-profile">
+            {% if item.profile %}{{ profiles[item.profile].title }}{% else %}<span class="quiet">Sin perfil detectado</span>{% endif %}
+            {% if item.email_hint %}<small class="reason">Correo por verificar</small>
+            {% elif item.reason %}<small class="reason">{{ item.reason }}</small>{% endif %}
+          </div>
+          <div class="ticket-state">
+            <span class="status" data-status="{{ 'descartado' if item.discarded else item.status or 'revision' }}">
+              {{ 'Descartado' if item.discarded else item.status|capitalize if item.status else 'Por revisar' }}
+            </span>
+            {% if item.published %}<time>{{ item.published|date }}</time>{% endif %}
+            {{ notice_action(item, csrf) }}
+          </div>
+          {% endif %}
+        </article>
+      {% endfor %}
+      {% if page > 1 or more %}
+        <nav class="row pages" aria-label="Páginas de avisos">
+          {% if page > 1 %}<a href="?page={{ page - 1 }}">← Anterior</a>{% else %}<span></span>{% endif %}
+          <span class="quiet">Página {{ page }}</span>
+          {% if more %}<a href="?page={{ page + 1 }}">Siguiente →</a>{% else %}<span></span>{% endif %}
+        </nav>
+      {% endif %}
+    {% else %}
+      <p class="empty">Todavía no hay avisos en esta página.{% if page > 1 %} <a href="?page=1">Volver a la primera página</a>{% endif %}</p>
+    {% endif %}
+  </section>
+  {% if not archived %}<aside aria-label="Estado operativo">
+    <section class="panel">
+      <h2 class="panel-title">Postulaciones</h2>
+      <dl class="metrics">
+        {% if not physical %}
+          <div><dt>Avisos totales</dt><dd>{{ counts.total }}</dd></div>
+          <div><dt>Para revisar</dt><dd class="status" data-status="revision">{{ counts.review }}</dd></div>
+          <div><dt>En cola</dt><dd class="accent">{{ counts.queued }}</dd></div>
+          <div><dt>Aceptadas por SMTP</dt><dd class="accepted">{{ counts.accepted }}</dd></div>
+        {% endif %}
+        <div><dt>Entregas presenciales</dt><dd>{{ counts.physical }}</dd></div>
+      </dl>
+    </section>
+    {% if automatic and not physical %}
+      <section class="panel mode">
+        <h2 class="panel-title">Perfiles habilitados</h2>
+        <ul class="keywords">
+          {% for code in automatic|sort %}<li>{{ profiles[code].title }}</li>{% endfor %}
+        </ul>
+      </section>
+    {% endif %}
+  </aside>{% endif %}
+</div>
+{% endblock %}

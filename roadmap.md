@@ -1,76 +1,16 @@
-# <img src="https://api.iconify.design/material-symbols/robot.svg?color=%23007acc" width="34" height="34" align="center"> JobBot — Product Roadmap
+# Roadmap de JobBot
 
-Este documento detalla la evolución planificada para JobBot, pasando de un script de automatización personal a una herramienta integral B2B de OSINT y generación de leads.
-<img src="https://api.iconify.design/material-symbols/check.svg?color=%23007acc" width="24" height="24" align="center"> Fase 1: MVP & Core Engine (v1.x) - Completado
+La medida de éxito es encontrar más oportunidades pertinentes con menos revisiones inútiles. Los envíos y la aceptación SMTP sirven para operar el flujo. La evaluación de efectividad debe basarse en postulaciones relevantes, respuestas y resultados voluntariamente registrados.
 
-El objetivo fundacional: crear una arquitectura asíncrona, determinista y de costo cero para búsqueda laboral.
+| Prioridad | Pendiente | Justificación y criterio de cierre |
+| --- | --- | --- |
+| P1 | Revisar intentos ambiguos y registrar resultados reales | Exponer un historial local con resolución fundada de cada intento y estado posterior. Probar reconciliación de una respuesta, un rechazo y un intento cuyo proveedor confirma que nunca aceptó el DATA. |
+| P1 | Correlacionar CIT y catálogo | Identificar la misma búsqueda publicada en ambos recorridos sin bloquear avisos legítimamente distintos que compartan empresa o buzón. Validar con duplicados y avisos cercanos etiquetados. |
+| P1 | Política de retención de datos locales | Retirar EML expirados y PDFs del histórico luego de un período elegible, conservando resultados y restricciones de idempotencia. Validar en una copia de datos con revisiones activas. |
+| P2 | Medir precisión y cobertura en Mar del Plata | Armar un corpus anonimizado de texto de primera fuente, fechando localidad, estado, puesto y canal. Separar casos de ajuste y evaluación, estimar tasa de abstención y comparar fuentes por precisión y cobertura. |
+| P2 | Priorizar portales de empleo de primera fuente | Registrar fecha de vigencia, canal pedido por el aviso y enlace legítimo a ATS. Empezar por enlaces oficiales observados, evaluar costos y ganancia sobre ATICMA y CIT antes de sumar dependencias. |
+| P2 | Sincronización de directorios y correcciones de identidad | Incorporar una segunda fuente local con un contrato de entrada simple. Dar tratamiento explícito a empresas sin sitio y colisiones de nombre, y poder corregir dominios históricos salvando los vínculos. |
+| P2 | Exportación y seguimiento local | Exportar resultados revisados en CSV, con opción de omitir destinatarios. Medir respuestas por perfil, fuente y canal usando una muestra suficiente y una ventana común. |
+| P3 | Inspección de PDF y rendimiento continuo | Añadir muestras de composición de CV verificadas con dos extractores y medir bytes, CPU y latencia en corpus versionado. Evaluar una variante sin foto con lectores ATS concretos. |
 
-    [x] Motor de OSINT: Scraping asíncrono sobre buscadores sin depender de APIs pagas.
-
-    [x] Stealth Scraping: Implementación de Playwright con Chromium compartido y contextos aislados.
-
-    [x] Lead Scoring Local: Algoritmo léxico para puntuar empresas y clasificar contactos (RRHH vs. General).
-
-    [x] Base de Datos Resiliente: SQLite en modo WAL con claves foráneas para gestión de cooldowns anti-spam.
-
-    [x] Mailer Engine: Envío automatizado con rotación de plantillas, adjuntos dinámicos y jitter (tiempos de espera aleatorios para cuidar la reputación del remitente).
-
-    [x] Terminal UI (TUI): Dashboard en vivo con Rich, patrón snapshot y ventana deslizante para monitoreo sin cuellos de botella.
-
-<img src="https://api.iconify.design/material-symbols/rocket.svg?color=%23007acc" width="24" height="24" align="center"> Fase 2: Hyper-Personalization & Omni-Channel (v2.0) - En desarrollo
-
-Expansión de las vías de contacto y automatización de la creación de perfiles.
-
-    [x] Módulo de WhatsApp (wa_sender.py):
-
-        Incorporar expresiones regulares (_RE_WHATSAPP) en el Lead Scoring para cazar números locales.
-
-        Usar un user_data_dir en Playwright para mantener una sesión de WhatsApp Web persistente.
-
-        Envío de mensajes automatizados con rate limiting estricto para evitar baneos de Meta.
-
-    [x] Generador de CVs Dinámico:
-
-        Reemplazar los PDFs estáticos por plantillas HTML/CSS (Jinja2).
-
-        Inyectar las keywords específicas encontradas durante el scraping de la empresa directamente en el currículum.
-
-        Renderizar a PDF en milisegundos con typ o pdfkit antes de adjuntarlo.
-
-    [x] Mascota Interactiva en la TUI:
-
-        Agregar un panel en la interfaz gráfica de la terminal con ASCII Art dinámico (estilo Claude Code).
-
-        La mascota reaccionará al EstadoBot: durmiendo durante el rate limit, alerta durante el Dorking, o celebrando al encontrar un correo directo de RRHH.
-
-    [ ] Módulo "Peces Gordos" (Bypass de ATS):
-
-        Lista de dominios pre-cargados de las empresas corporativas más grandes de la región (que suelen usar plataformas tercerizadas de empleo).
-
-        Scraping directo e intensivo a sus portales ignorando las exclusiones habituales de buscadores.
-
-    [ ] Geospatial OSINT (Alternativa a Google Maps):
-
-        Integración con la Overpass API (OpenStreetMap) (100% gratuita y Open Source).
-
-        Extracción masiva de comercios por polígono geográfico y etiqueta (ej: clínicas, estudios contables) como semilla inicial, esquivando las restricciones y bloqueos de Google.
-
-<img src="https://api.iconify.design/material-symbols/chart-data.svg?color=%23007acc" width="24" height="24" align="center"> Fase 3: Pro Release & GUI (v3.0) - Futuro
-
-Conversión del proyecto en un software Desktop comercializable para agencias de reclutamiento y ventas B2B.
-
-    [ ] Interfaz Gráfica de Usuario (GUI):
-
-        Migración de la terminal a una aplicación de escritorio nativa utilizando CustomTkinter o PySide6.
-
-        Formularios amigables para cargar variables (ciudad, rubros, archivos CV base).
-
-    [ ] Modo "Agencia":
-
-        Soporte para múltiples cuentas SMTP y rotación de remitentes.
-
-        Tablero de analíticas integrado (Tasa de respuesta, correos rebotados, rubros más exitosos).
-
-    [ ] Empaquetado y Distribución:
-
-        Compilación de ejecutables standalone (.exe para Windows y binarios de Linux) usando PyInstaller o Nuitka para que usuarios sin conocimientos de Python puedan instalarlo con un clic.
+[Hallazgos de auditoría](docs/AUDIT_REPORT.md) · [Arquitectura resultante](docs/ARCHITECTURE.md) · [Resultados reproducibles](docs/VALIDATION_REPORT.md)

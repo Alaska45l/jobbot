@@ -4,20 +4,16 @@ Teenage Engineering / Dieter Rams aesthetic: Minimalist Retro-Futurism.
 "Less, but better."
 
 Python: 3.11+
-Dependencias: rich, qrcode, shutil (stdlib)
+Dependencias: rich, shutil (stdlib)
 """
 from __future__ import annotations
 
 import shutil
 import time
 from enum import Enum, auto
-from functools import lru_cache
-from typing import Optional
-
-import qrcode
 
 from rich import box
-from rich.console import Console
+from rich.console import Group
 from rich.layout import Layout
 from rich.live import Live
 from rich.panel import Panel
@@ -185,9 +181,9 @@ class JobMascot:
             BotState.IDLE:     ("■ STANDBY",      P.s_chassis),
             BotState.DORKING:  ("▶ OSINT / DORK", P.s_orange),
             BotState.SCRAPING: ("▶ SCRAPING",      P.s_orange),
-            BotState.MAILING:  ("▷ SMTP DISPATCH", P.s_yellow),
-            BotState.WA:       ("▷ WA DISPATCH",   P.s_yellow),
-            BotState.SUCCESS:  ("● CONFIRMED",     P.s_blue),
+            BotState.MAILING:  ("▷ SMTP REVIEW",   P.s_yellow),
+            BotState.WA:       ("▷ WA REVIEW",    P.s_yellow),
+            BotState.SUCCESS:  ("● COMPLETE",     P.s_blue),
         }
         label, style = labels.get(state, ("■ STANDBY", P.s_chassis))
         t = Text(justify="center")
@@ -202,11 +198,15 @@ class JobMascot:
 _mascot = JobMascot()
 
 
+def _display(value: object) -> str:
+    return "".join(char for char in str(value) if char.isprintable())
+
+
 def _header(elapsed: str, phase: str) -> Panel:
     row = Text(justify="left")
     row.append("  JOB-BOT // ORCHESTRATOR", style=Style(color=P.CHROME, bold=True))
     row.append("  ·  ", style=P.s_chassis)
-    row.append(phase, style=P.s_orange)
+    row.append(_display(phase), style=P.s_orange)
 
     clock = Text(f"  ⏱  {elapsed}  ", style=P.s_matte, justify="right")
 
@@ -229,76 +229,8 @@ def _mascot_panel(state: BotState, tick: int) -> Panel:
         title_align="left",
         box=box.HEAVY,
         border_style=P.CHASSIS,
-        padding=(1, 1),
+        padding=(0, 1),
     )
-
-_STYLE_DARK  = "#000000 on #000000" 
-_STYLE_LIGHT = "#ffffff on #ffffff" 
-_STYLE_TOP   = "#000000 on #ffffff" 
-_STYLE_BOT   = "#000000 on #ffffff" 
-
-
-@lru_cache(maxsize=1)
-def _qr_panel(
-    qr_data: str,
-    terminal_cols: int | None = None,
-    terminal_rows: int | None = None,
-) -> Panel:
-    """
-    Renderiza el QR forzando el Modo Compacto (Half-Blocks) y nivel L
-    para garantizar que entre verticalmente en pantallas de notebooks.
-    Conserva los colores absolutos para ser inmune a los temas.
-
-    `terminal_cols` y `terminal_rows` participan en la clave de cache para
-    regenerar el panel si el usuario redimensiona la terminal.
-    """
-    qr = qrcode.QRCode(
-        version=None,
-        error_correction=qrcode.constants.ERROR_CORRECT_L,
-        box_size=1,
-        border=1, 
-    )
-    qr.add_data(qr_data)
-    qr.make(fit=True)
-    matrix = qr.modules
-
-    matrix_height = len(matrix)
-    matrix_width = len(matrix[0]) if matrix_height > 0 else 0
-
-    texto_qr = Text(justify="center")
-
-    for r in range(0, matrix_height, 2):
-        for c in range(matrix_width):
-            top = matrix[r][c]
-            bot = matrix[r + 1][c] if r + 1 < matrix_height else False
-
-            if top and bot:
-                # Arriba negro, abajo negro
-                texto_qr.append("█", style="#000000 on #000000")
-            elif not top and not bot:
-                # Arriba blanco, abajo blanco
-                texto_qr.append("█", style="#FFFFFF on #FFFFFF")
-            elif top and not bot:
-                # Arriba negro, abajo blanco
-                texto_qr.append("▀", style="#000000 on #FFFFFF")
-            else: 
-                # Arriba blanco, abajo negro
-                texto_qr.append("▄", style="#000000 on #FFFFFF")
-        texto_qr.append("\n")
-
-    if texto_qr.plain.endswith("\n"):
-        texto_qr.right_crop(1)
-
-    return Panel(
-        texto_qr,
-        title="[bold yellow] 🔐 AUTH REQUERIDA [/]",
-        subtitle="[dim]ESCANEA CON WHATSAPP[/]",
-        border_style="bright_blue",
-        box=box.DOUBLE_EDGE,
-        padding=(0, 2),
-        expand=False,
-    )
-
 
 def _metric(label: str, value: str | int, style: Style = P.s_chrome) -> tuple:
     return (
@@ -330,35 +262,19 @@ def _telemetry_panel(metrics: dict) -> Panel:
     def blank() -> None:
         tbl.add_row(Text(""), Text(""))
 
-    section("[ OSINT ]")
-    row("SEEDS FOUND",   metrics.get("seeds_found",    "—"))
-    row("DOMAINS TOTAL", metrics.get("scraping_total", "—"))
+    section("[ HTTP_PIPELINE ]")
+    row("SITES",         metrics.get("scraping_total", "—"))
     row("PROCESSED",     metrics.get("scraping_done",  "—"))
     row("ACTIVE",        metrics.get("scraping_active","—"), P.s_orange)
-    row("SCORED OK",     metrics.get("scored_ok",      "—"), P.s_blue)
+    row("ANALYZED",      metrics.get("scraping_ok",    "—"), P.s_blue)
     blank()
 
-    section("[ EMAIL_ENGINE ]")
-    row("QUEUED",  metrics.get("mail_queued",  "—"))
-    row("SENT",    metrics.get("mail_sent",    "—"), P.s_blue)
-    row("BOUNCED", metrics.get("mail_bounced", "—"), P.s_red)
-    row("SKIPPED", metrics.get("mail_skipped", "—"), P.s_yellow)
-    row("ERRORS",  metrics.get("mail_errors",  "—"), P.s_red)
-    blank()
-
-    section("[ WA_ENGINE ]")
-    row("QUEUED",  metrics.get("wa_queued",  "—"))
-    row("SENT",    metrics.get("wa_sent",    "—"), P.s_blue)
-    row("BOUNCED", metrics.get("wa_bounced", "—"), P.s_red)
-    row("ERRORS",  metrics.get("wa_errors",  "—"), P.s_red)
-    daily_cap = metrics.get("wa_daily_cap", 30)
-    used      = metrics.get("wa_sent", 0)
-    if not isinstance(used, int):
-        used = 0
-    row(
-        "DAILY CAP", f"{used} / {daily_cap}",
-        P.s_orange if used >= daily_cap * 0.8 else P.s_chrome,
-    )
+    section("[ APPLICATIONS ]")
+    row("PREPARED",      metrics.get("mail_prepared", "—"))
+    row("SMTP ACCEPTED", metrics.get("mail_accepted", metrics.get("mail_sent", "—")), P.s_blue)
+    row("UNCERTAIN",     metrics.get("mail_uncertain", "—"), P.s_yellow)
+    row("ERRORS",        metrics.get("mail_errors", "—"), P.s_red)
+    row("WA DRAFTS",     metrics.get("wa_drafts", "—"))
 
     return Panel(
         tbl,
@@ -366,13 +282,14 @@ def _telemetry_panel(metrics: dict) -> Panel:
         title_align="left",
         box=box.HEAVY,
         border_style=P.CHASSIS,
-        padding=(1, 0),
+        padding=(0, 0),
     )
 
 
 def _syslog_panel(logs: list[str]) -> Panel:
     tape = Text(overflow="fold")
     for line in logs:
+        line = _display(line)
         upper = line.upper()
         if "ERROR" in upper or "CRITICAL" in upper:
             tape.append(line + "\n", style=P.s_red)
@@ -401,7 +318,7 @@ def generate_dashboard(
     elapsed:    str = "00:00:00",
     phase:      str = "STANDBY",
     tick:       int = 0,
-    wa_qr_data: str = "",
+    terminal_width: int | None = None,
 ) -> Layout:
     """
     Pure function — toma estado, devuelve un Layout completamente renderizado.
@@ -414,31 +331,25 @@ def generate_dashboard(
         elapsed:    Tiempo transcurrido "HH:MM:SS".
         phase:      Descripción corta de la fase actual del pipeline.
         tick:       Entero monotónicamente creciente para animaciones.
-        wa_qr_data: Payload string del QR de WhatsApp para renderizar en TUI.
+        terminal_width: Ancho del destino Rich si está disponible.
     """
     root = Layout()
 
     root.split_column(
         Layout(name="header", size=3),
         Layout(name="body"),
-        Layout(name="footer", size=8),
+        Layout(name="footer", size=6),
     )
 
-    root["body"].split_row(
-        Layout(name="mascot", minimum_size=88),
-        Layout(name="telemetry"),
-    )
+    width = terminal_width or shutil.get_terminal_size(fallback=(80, 24)).columns
+    if width >= 68:
+        root["body"].split_row(Layout(name="mascot", minimum_size=42), Layout(name="telemetry"))
+    else:
+        root["body"].split_column(Layout(name="telemetry", size=14), Layout(name="mascot"))
 
     root["header"].update(_header(elapsed, phase))
 
-    if wa_qr_data:
-        # Leer tamaño de terminal en este instante para que lru_cache invalide
-        # correctamente si el usuario redimensiona la ventana.
-        t_cols, t_rows = shutil.get_terminal_size(fallback=(80, 24))
-        root["body"]["mascot"].update(_qr_panel(wa_qr_data, t_cols, t_rows))
-    else:
-        root["body"]["mascot"].update(_mascot_panel(state, tick))
-
+    root["body"]["mascot"].update(_mascot_panel(state, tick))
     root["body"]["telemetry"].update(_telemetry_panel(metrics))
     root["footer"].update(_syslog_panel(logs[-14:]))
 
@@ -451,40 +362,116 @@ def generate_dashboard(
 
 def bot_state_from_phase(phase_str: str) -> BotState:
     p = phase_str.lower()
-    if any(k in p for k in ("dork", "duckg", "osint", "semilla")):
-        return BotState.DORKING
-    if any(k in p for k in ("scrape", "scrap", "playwright", "extray", "aticma")):
-        return BotState.SCRAPING
-    if any(k in p for k in ("smtp", "mail", "email", "correo", "dispatch")):
-        return BotState.MAILING
+    if any(k in p for k in ("finalizad", "completad", "exitoso", "success")):
+        return BotState.SUCCESS
     if any(k in p for k in ("whatsapp", "wa ", "mensaj")):
         return BotState.WA
-    if any(k in p for k in ("enviado", "confirmad", "exitoso", "success")):
-        return BotState.SUCCESS
+    if any(k in p for k in ("smtp", "mail", "email", "correo", "dispatch", "postulacion")):
+        return BotState.MAILING
+    if any(k in p for k in ("dork", "duckg", "osint", "semilla")):
+        return BotState.DORKING
+    if any(k in p for k in ("scrape", "extray", "consultando sitios")):
+        return BotState.SCRAPING
     return BotState.IDLE
 
 
 def metrics_from_estado(snap: dict) -> dict:
     return {
-        "seeds_found":      snap.get("scraping_total", "—"),
         "scraping_total":   snap.get("scraping_total", "—"),
         "scraping_done":    snap.get("scraping_procesados", "—"),
         "scraping_active":  len(snap.get("activos", [])),
-        "scored_ok":        sum(
-            1 for r in snap.get("terminados", []) if r.get("estado") == "OK"
-        ),
-        "mail_queued":      snap.get("mail_procesadas", "—"),
-        "mail_sent":        snap.get("mail_enviadas",   "—"),
-        "mail_bounced":     "—",
-        "mail_skipped":     snap.get("mail_omitidas",   "—"),
-        "mail_errors":      snap.get("mail_errores",    "—"),
-        "wa_queued":        "—",
-        "wa_sent":          "—",
-        "wa_bounced":       "—",
-        "wa_errors":        "—",
-        "wa_daily_cap":     30,
-        "wa_qr_data":       snap.get("wa_qr_data", ""),
+        "scraping_ok":      snap.get("scraping_exitosos", "—"),
+        "mail_prepared":    snap.get("mail_preparadas", "—"),
+        "mail_accepted":    snap.get("mail_enviadas", "—"),
+        "mail_uncertain":   snap.get("mail_inciertas", "—"),
+        "mail_errors":      snap.get("mail_errores", "—"),
+        "wa_drafts":        snap.get("wa_preparados", "—"),
     }
+
+
+def outreach_report(result: dict, *, mode: str = "mail") -> Group:
+    """Renderiza candidatas y próximos pasos tras cerrar Rich Live."""
+    items = []
+    if stats := result.get("importacion"):
+        items.append(Text(
+            f"ATICMA · {stats['imported']} fichas procesadas, {stats['skipped']} omitidas, "
+            f"{stats['contacts']} filas con correo válido y {stats['invalid_fields']} campos ignorados."
+        ))
+    if scraping := result.get("scraping"):
+        labels = ("ok", "inaccesible", "bloqueado", "invalido")
+        parts = " · ".join(f"{label} {scraping.get(label, 0)}" for label in labels)
+        items.append(Text(f"Consultas web · {parts}"))
+
+    if candidates := result.get("candidatas"):
+        table = Table("ID", "Empresa", "Perfil", "Contacto", "Puntaje", title="Postulaciones para revisar")
+        for candidate in candidates:
+            table.add_row(
+                Text(str(candidate["empresa_id"])),
+                Text(_display(candidate["nombre"])),
+                Text(_display(candidate["perfil"])),
+                Text(_display(candidate["tipo"])),
+                Text(_display(candidate.get("score", "—"))),
+            )
+        items.extend((table, Text(f"Prepará una postulación con jobbot --{mode} --empresa ID")))
+
+    if review := result.get("revision"):
+        items.extend((
+            Text(f"Borrador para revisar en {_display(review['ruta'])}"),
+            Text(
+                f"Para enviar el borrador revisado, ejecutá jobbot --{mode} "
+                f"--empresa {review['empresa_id']} --enviar --confirmar {review['token']}"
+            ),
+        ))
+    if links := result.get("revisiones"):
+        for link in links:
+            items.append(Text(
+                f"{link['empresa_id']} · {_display(link['nombre'])}\n{_display(link['url'])}"
+            ))
+        items.append(Text("Abrí el enlace en WhatsApp para revisar el mensaje antes de enviarlo."))
+
+    if evidence := result.get("evidencia"):
+        signals = evidence.get("evidencia", evidence)
+        dimensions = {
+            "calidad_contacto": "contacto",
+            "localidad": "localidad",
+            "actividad": "actividad",
+            "oportunidad": "oportunidad",
+            "compatibilidad": "compatibilidad",
+        }
+        scores = signals.get("dimensiones", {}) if isinstance(signals, dict) else {}
+        parts = [
+            f"{label} {scores[key]:+d}" for key, label in dimensions.items()
+            if isinstance(scores, dict) and isinstance(scores.get(key), int)
+        ]
+        if parts:
+            total = evidence.get("score_total", "—")
+            items.append(Text(f"Evidencia · puntaje {_display(total)} · " + " · ".join(parts)))
+        penalties = evidence.get("penalty_matches")
+        if isinstance(penalties, dict):
+            parts = [f"{_display(label)} {points:+d}" for label, points in penalties.items() if isinstance(points, int)]
+            if parts:
+                items.append(Text("Penalizaciones · " + " · ".join(parts)))
+        sources = signals.get("fuentes") if isinstance(signals, dict) else None
+        if isinstance(sources, list):
+            for url in sources[:3]:
+                if isinstance(url, str):
+                    items.append(Text(f"Fuente · {_display(url)}"))
+
+    labels = {
+        "preparadas": "preparadas",
+        "aceptadas": "aceptadas por SMTP",
+        "omitidas": "omitidas",
+        "inciertas": "con resultado incierto",
+        "errores": "con error",
+    }
+    summary = ", ".join(f"{result[key]} {label}" for key, label in labels.items() if result.get(key))
+    if summary:
+        items.append(Text(summary))
+    if detail := result.get("detalle"):
+        items.append(Text(_display(detail)))
+    if not any(result.get(key) for key in (*labels, "candidatas", "revision", "revisiones", "detalle")):
+        items.append(Text("No se encontraron postulaciones con los filtros elegidos."))
+    return Group(*items)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -505,12 +492,9 @@ if __name__ == "__main__":
     ]
 
     DEMO_METRICS = {
-        "seeds_found": 48, "scraping_total": 48, "scraping_done": 31,
-        "scraping_active": 3, "scored_ok": 19,
-        "mail_queued": 12, "mail_sent": 7, "mail_bounced": 1,
-        "mail_skipped": 3, "mail_errors": 1,
-        "wa_queued": 5, "wa_sent": 2, "wa_bounced": 0,
-        "wa_errors": 0, "wa_daily_cap": 30,
+        "scraping_total": 48, "scraping_done": 31, "scraping_active": 3, "scraping_ok": 19,
+        "mail_prepared": 12, "mail_accepted": 7, "mail_uncertain": 1, "mail_errors": 1,
+        "wa_drafts": 5,
     }
 
     STATES = [

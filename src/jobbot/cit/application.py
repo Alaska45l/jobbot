@@ -3,11 +3,8 @@
 from __future__ import annotations
 
 import re
-import smtplib
 import sqlite3
-import ssl
 from collections.abc import Mapping
-from contextlib import suppress
 from email.headerregistry import Address
 from email.policy import SMTP
 from email.utils import make_msgid, parseaddr
@@ -17,10 +14,10 @@ from jobbot.cit.extract import delivery_address, detect_role, email_suggestion, 
 from jobbot.cit.ocr import Line
 from jobbot.cit.store import Draft
 from jobbot.cv.builder import compilar_cv_dinamico
-from jobbot.cv.profiles import CONTACT, PROFILES
+from jobbot.cv.profiles import CONTACT, PROFILES, perfil_configurado
 from jobbot.cv.routing import palabras_en
 from jobbot.outreach.mailer import ConfigSMTP, construir_mime
-from jobbot.outreach.templates import FIRMA_TEMPLATE, variables_email_para_perfil
+from jobbot.outreach.transport import enviar_smtp
 
 MANUAL_PROFILE = "CV_Atencion_Cliente"
 
@@ -79,7 +76,8 @@ def review_notice(row: sqlite3.Row) -> dict:
 def notice_keywords(notice: Mapping | sqlite3.Row, profile: str) -> tuple[str, ...]:
     cv = PROFILES[profile]
     confirmed = "\n".join((cv.idiomas, *cv.skills, *(item for entry in cv.experience for item in entry.points)))
-    known = palabras_en(confirmed, (*cv.emphasis, *_LOCAL_TERMS.get(profile, ())))
+    terms = tuple(dict.fromkeys((*cv.emphasis, *_LOCAL_TERMS.get(profile, ()))))
+    known = palabras_en(confirmed, terms)
     return tuple(
         phrase for phrase in known
         if palabras_en(notice["text"], (phrase, *_KEYWORD_ALIASES.get(phrase, ())))
@@ -95,10 +93,8 @@ async def compile_application_cv(notice: Mapping | sqlite3.Row, profile: str) ->
 
 
 def suggested_message(notice: Mapping | sqlite3.Row, profile: str, name: str, sender: str) -> tuple[str, str]:
-    experience = variables_email_para_perfil(profile, None)["fortaleza_perfil"]
     keywords = notice_keywords(notice, profile)[:2]
-    if keywords:
-        experience = f"Puedo aportar en {' y '.join(keywords)}."
+    matches = f" En mi CV incluyo {' y '.join(keywords)}." if keywords else ""
     role = notice["role"] if notice["profile"] == profile else ""
     subject = notice["subject"] or (f"Postulación - {role}" if role else "Postulación - Bolsa de Trabajo CIT")
     greeting = f"Hola, equipo de {notice['employer']}:" if notice["employer"] else "Hola:"
@@ -106,10 +102,9 @@ def suggested_message(notice: Mapping | sqlite3.Row, profile: str, name: str, se
         f"Me postulo para el puesto de {role}, publicado en la Bolsa de Trabajo CIT."
         if role else "Me interesa la vacante publicada en la Bolsa de Trabajo CIT."
     )
-    signature = FIRMA_TEMPLATE.format(nombre_remitente=name, email_remitente=sender)
     body = (
-        f"{greeting}\n\n{opening} Vivo en Mar del Plata. {experience}\n\n"
-        f"Adjunto mi CV y quedo a disposición para conversar sobre la búsqueda.\n\n{signature}"
+        f"{greeting}\n\n{opening}{matches}\n\n"
+        f"Adjunto mi CV y quedo a disposición para conversar sobre la búsqueda.\n\n{name}\n{sender}"
     )
     return subject, body
 
@@ -117,9 +112,7 @@ def suggested_message(notice: Mapping | sqlite3.Row, profile: str, name: str, se
 def suggested_whatsapp(notice: Mapping, profile: str, name: str) -> str:
     role = notice["role"] if notice["profile"] == profile else ""
     opening = f"Vi el aviso del CIT para el puesto de {role} y me interesa." if role else "Vi el aviso de trabajo en el CIT y me interesa."
-    keywords = notice_keywords(notice, profile)[:2]
-    experience = f" Tengo experiencia en {' y '.join(keywords)}." if keywords else ""
-    return f"¡Hola! ¿Cómo va? Soy {name}. {opening}{experience}\n\nTe dejo mi CV. ¡Gracias!"
+    return f"¡Hola! ¿Cómo va? Soy {name}. {opening}\n\nTe dejo mi CV. ¡Gracias!"
 
 
 def whatsapp_url(phone: str, body: str) -> str:
@@ -160,6 +153,8 @@ async def prepare_draft(
 ) -> Draft:
     if profile not in PROFILES:
         raise ValueError("Elegí un perfil de CV del catálogo.")
+    if not perfil_configurado(profile):
+        raise ValueError("Configurá los datos privados de ese perfil para preparar una postulación.")
     address = normalize_email(recipient.strip())
     sender = normalize_email(sender)
     header = str(Address(display_name=_single_line(name, "Remitente", 120), addr_spec=sender))
@@ -181,57 +176,12 @@ async def prepare_draft(
     return Draft(address, header, profile, subject, body, filename, pdf, make_msgid(domain=sender.split("@")[-1]), key)
 
 
-def _smtp_result(code: int, stage: str) -> tuple[str, str]:
-    outcome = "temporal" if 400 <= code < 500 else "rechazado"
-    return outcome, f"SMTP {code} en {stage}"
-
-
 def send(config: ConfigSMTP, row: sqlite3.Row) -> tuple[str, str]:
     if parseaddr(row["sender"])[1] != normalize_email(config.user):
         return "rechazado", "El remitente del borrador no coincide con SMTP_USER"
     message = construir_mime(
         row["sender"], row["recipient"], row["subject"], row["body"],
-        row["pdf"], row["filename"], row["message_id"],
+        row["pdf"], row["filename"], row["message_id"], created=row["created"],
     )
-    # Serializar antes de abrir SMTP para limitar las causas de resultado incierto.
     payload = message.as_bytes(policy=SMTP.clone(cte_type="7bit"))
-    context = ssl.create_default_context()
-    smtp = None
-    stage = "conexión"
-    try:
-        if config.port == 465:
-            smtp = smtplib.SMTP_SSL(config.host, config.port, timeout=20, context=context)
-        else:
-            smtp = smtplib.SMTP(config.host, config.port, timeout=20)
-            stage = "TLS"
-            smtp.starttls(context=context)
-        stage = "autenticación"
-        smtp.login(config.user, config.password)
-        stage = "remitente"
-        code, _ = smtp.mail(config.user)
-        if code != 250:
-            return _smtp_result(code, stage)
-        stage = "destinatario"
-        code, _ = smtp.rcpt(row["recipient"])
-        if code not in (250, 251):
-            return _smtp_result(code, stage)
-        stage = "DATA"
-        code, _ = smtp.data(payload)
-        if code == 250:
-            return "aceptado", "El servidor SMTP aceptó el mensaje"
-        return _smtp_result(code, stage)
-    except smtplib.SMTPResponseException as exc:
-        return _smtp_result(exc.smtp_code, stage)
-    except (ssl.SSLError, smtplib.SMTPNotSupportedError):
-        if stage == "DATA":
-            return "incierto", "La conexión TLS falló durante DATA"
-        return "rechazado", f"El servidor requiere revisar la configuración de {stage}"
-    except (OSError, smtplib.SMTPException):
-        if stage == "DATA":
-            return "incierto", "La conexión se interrumpió durante DATA"
-        return "temporal", f"La conexión se interrumpió durante {stage}"
-    finally:
-        if smtp is not None:
-            # Una desconexión posterior a una respuesta DATA no cambia su resultado.
-            with suppress(OSError):
-                smtp.close()
+    return enviar_smtp(config, normalize_email(row["recipient"]), payload)

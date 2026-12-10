@@ -112,9 +112,13 @@ def test_classifies_headlines_separately_from_requirements(text, profile):
     assert extract_notice(_lines(text)).profile == profile
 
 
-def test_only_qualified_notice_keywords_personalize_the_mail():
+def test_only_qualified_notice_keywords_personalize_the_mail(monkeypatch):
     from jobbot.cit.application import notice_keywords, suggested_message
+    from jobbot.cv.profiles import PROFILES
 
+    profile = PROFILES["CV_Barista"]
+    skills = ("calibración del molino",)
+    monkeypatch.setitem(PROFILES, profile.code, replace(profile, skills=skills, emphasis=skills))
     notice = asdict(extract_notice(_lines(f"{FLYER}\nCalibración del molino y licencia de conducir")))
     assert notice_keywords(notice, "CV_Barista") == ("calibración del molino",)
     subject, body = suggested_message(notice, "CV_Barista", "Prueba", SENDER)
@@ -410,10 +414,19 @@ def test_smtp_exact_message_and_ambiguous_data_response(store, monkeypatch):
 
 def test_automatic_dispatch_uses_each_notices_profile_and_keywords(store, monkeypatch):
     from jobbot.cit import application
+    from jobbot.cv import profiles
 
     config = ConfigSMTP("smtp.example.com", 587, SENDER, "test", "Prueba", "")
     monkeypatch.setattr(service.ConfigSMTP, "from_env", lambda: config)
     monkeypatch.setattr(service, "SEND_INTERVAL", 0)
+    monkeypatch.setattr(profiles, "CANDIDATE_CONFIGURED", True)
+    monkeypatch.setattr(profiles, "perfil_configurado", lambda code: code in BARISTA | {"CV_Caja_Reposicion"})
+    monkeypatch.setattr(application, "perfil_configurado", profiles.perfil_configurado)
+    for code, skills in {
+        "CV_Barista": ("calibración del molino",),
+        "CV_Caja_Reposicion": ("control de stock", "reposición"),
+    }.items():
+        monkeypatch.setitem(profiles.PROFILES, code, replace(profiles.PROFILES[code], skills=skills, emphasis=skills))
     compiled = []
     sent = []
 
@@ -454,7 +467,9 @@ def test_local_bandeja_preserves_preview_and_requires_same_origin(store, monkeyp
     pytest.importorskip("fastapi")
 
     from jobbot.cit import application
+    from jobbot.cit import web
     from jobbot.cit.web import create_app
+    from jobbot.cv import profiles
 
     async def compile_pdf(*args, **kwargs):
         assert kwargs["perfil_cv"] == "CV_Barista"
@@ -463,8 +478,13 @@ def test_local_bandeja_preserves_preview_and_requires_same_origin(store, monkeyp
         return b"%PDF-manual"
 
     monkeypatch.setattr(application, "compilar_cv_dinamico", compile_pdf)
+    monkeypatch.setattr(application, "perfil_configurado", lambda code: code == "CV_Barista")
+    monkeypatch.setattr(web, "perfil_configurado", application.perfil_configurado)
+    profile = profiles.PROFILES["CV_Barista"]
+    skills = ("calibración del molino",)
+    monkeypatch.setitem(profiles.PROFILES, profile.code, replace(profile, skills=skills, emphasis=skills))
     monkeypatch.setenv("SMTP_USER", SENDER)
-    notice = _ingest(store, _post(text="Buscamos Barista\nCalibración del molino\nDejar CV personalmente"))
+    notice = _ingest(store, _post(text=f"Buscamos Barista\nCalibración del molino\nEnviar CV a {RECIPIENT}"))
     with store.connect() as conn:
         conn.execute("UPDATE cit_notices SET profile = '', role = '' WHERE id = ?", (notice,))
     old_token = store.save_draft(notice, replace(_draft(), profile="CV_Atencion_Cliente"))
@@ -538,7 +558,7 @@ def test_bandeja_builds_whatsapp_draft_and_maps_links_for_delivery(store, monkey
             assert urlsplit(chat).path == "/5492235550123"
             text, = parse_qs(urlsplit(chat).query)["text"]
             assert text.startswith("¡Hola! ¿Cómo va? Soy Prueba.")
-            assert "Barista" in text and "calibración del molino" in text
+            assert "Barista" in text and "Tengo experiencia" not in text
             assert "Te dejo mi CV" in text and "@" not in text
             pdf = await browser.get(f"/avisos/{whatsapp}/cv?descargar=true")
             assert pdf.headers["content-disposition"] == 'attachment; filename="CV_Barista.pdf"'

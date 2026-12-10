@@ -1,0 +1,6 @@
+# Pisos de seguridad verificados para dependencias transitivas de DDGS/HTTPX/CIT.
+anyio>=4.14.2
+brotli>=1.2.1
+certifi>=2026.10.18
+h2>=4.4.1
+hpack>=4.2.0

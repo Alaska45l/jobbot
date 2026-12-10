@@ -7,28 +7,12 @@ from jobbot.cv.profiles import PROFILES, get_profile
 
 ASUNTOS_POR_PERFIL = {
     code: (
-        f"Postulación - {profile.title} - Mar del Plata",
+        f"Postulación - {profile.title}",
         f"{{nombre_empresa}} - Postulación para {profile.title}",
     )
     for code, profile in PROFILES.items()
 }
 ASUNTOS = tuple(asunto for asuntos in ASUNTOS_POR_PERFIL.values() for asunto in asuntos)
-
-_APORTES = {
-    "CV_Camarera": "atención de salón y coordinación de pedidos",
-    "CV_Barista": "preparación de café, servicio de barra y atención de mostrador",
-    "CV_Caja_Reposicion": "manejo de caja, reposición y control de mercadería",
-    "CV_Atencion_Cliente": "atención al público, cobros y seguimiento de pedidos",
-    "CV_FrontOffice": "atención de consultas, organización de agendas y apoyo administrativo",
-    "CV_Recepcion_Sanitaria": "atención al público y organización de turnos y documentación",
-    "CV_Recepcion_Hotelera": "atención en temporada y comunicación en inglés",
-    "CV_BackOffice": "seguimiento de pedidos, control de stock y revisión de reportes",
-    "CV_Ciencia": "control de insumos, registro de datos y detección de inconsistencias",
-    "CV_IT_QA": "pruebas funcionales, reproducción de errores y documentación de incidencias",
-    "CV_Soporte_IT": "soporte a usuarios, diagnóstico de equipos y resolución de incidencias",
-    "CV_FullStack": "desarrollo de aplicaciones web con Go, PostgreSQL y TypeScript",
-}
-
 
 CUERPOS: tuple[str, ...] = (
     """\
@@ -36,7 +20,7 @@ Estimado equipo de {nombre_empresa}:
 
 {linea_encaje}
 
-Soy {nombre_remitente}, vivo en Mar del Plata. {detalle_perfil} \
+Soy {nombre_remitente}. {detalle_perfil} \
 {contexto_empresa}
 
 Adjunto mi CV y quedo a disposición si consideran que mi perfil puede \
@@ -47,14 +31,14 @@ encajar en el equipo.
     """\
 Buenos días,
 
-Soy {nombre_remitente}, de Mar del Plata, y les acerco mi candidatura \
+Soy {nombre_remitente} y les acerco mi candidatura \
 espontánea para {nombre_empresa}.
 
 {linea_encaje}
 
 {detalle_perfil} {fortaleza_perfil}
 
-Adjunto mi CV para que puedan evaluarlo. Quedo atenta a cualquier consulta.
+Adjunto mi CV para que puedan evaluarlo. Quedo a disposición para cualquier consulta.
 
 {firma}""",
 
@@ -88,7 +72,7 @@ Adjunto mi CV. Quedo a disposición para ampliar información.
     """\
 Estimados/as,
 
-Mi nombre es {nombre_remitente} y resido en Mar del Plata.
+Mi nombre es {nombre_remitente}.
 
 {linea_encaje}
 
@@ -109,7 +93,7 @@ Soy {nombre_remitente}. Les escribo para dejar mi postulación espontánea en \
 
 {contexto_empresa} {detalle_perfil}
 
-Adjunto mi CV para evaluación y quedo atenta.
+Adjunto mi CV y quedo a disposición para conversar.
 
 {firma}""",
 )
@@ -117,7 +101,6 @@ Adjunto mi CV para evaluación y quedo atenta.
 
 FIRMA_TEMPLATE: str = """\
 {nombre_remitente}
-Mar del Plata, Buenos Aires
 Email: {email_remitente}"""
 
 
@@ -140,19 +123,10 @@ def _limpiar_rubro(rubro: str | None) -> str:
 
 
 def contexto_empresa_para_perfil(perfil_cv: str | None, rubro: str | None) -> str:
-    perfil = normalizar_perfil_cv(perfil_cv)
-    if perfil == "CV_BackOffice":
-        aporte = "orden y seguimiento de operaciones"
-    elif perfil == "CV_Ciencia":
-        aporte = "registro y análisis de información"
-    elif perfil == "CV_IT_QA":
-        aporte = "seguimiento de errores y documentación clara"
-    else:
-        aporte = _APORTES[perfil]
     rubro_limpio = _limpiar_rubro(rubro)
     if rubro_limpio:
-        return f"Por su actividad en {rubro_limpio}, creo que puedo aportar en {aporte}."
-    return f"Me interesa aportar en {aporte}."
+        return f"Me interesa conocer sus búsquedas vinculadas con {rubro_limpio}."
+    return ""
 
 
 def variables_email_para_perfil(
@@ -163,6 +137,6 @@ def variables_email_para_perfil(
     return {
         "linea_encaje": f"Me postulo para búsquedas vinculadas con {profile.title.lower()}.",
         "detalle_perfil": profile.summary,
-        "fortaleza_perfil": f"Puedo colaborar en {_APORTES[profile.code]}.",
+        "fortaleza_perfil": "",
         "contexto_empresa": contexto_empresa_para_perfil(profile.code, rubro),
     }

@@ -10,6 +10,9 @@ import sqlite3
 import re
 import logging
 import contextlib
+import json
+import os
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
@@ -23,15 +26,16 @@ logging.basicConfig(
 )
 logger = logging.getLogger("jobbot.db_manager")
 
-DB_PATH = Path(__file__).resolve().parents[3] / "jobbot.db"
+_PROJECT_ROOT = Path(__file__).resolve().parents[3]
+DB_PATH = (_PROJECT_ROOT if (_PROJECT_ROOT / "pyproject.toml").is_file() else Path.cwd()) / "jobbot.db"
+_DB_OVERRIDE: ContextVar[Path | None] = ContextVar("jobbot_database", default=None)
 COOLDOWN_DAYS: int = 90
 
 _PROFILE_LITERALS = ", ".join(f"'{code}'" for code in (*PROFILES, *PROFILE_ALIASES))
 _PROFILE_CHECK = re.compile(r"CHECK\s*\(\s*perfil_cv\s+IN\s*\(([^)]*)\)\s*\)", re.IGNORECASE)
+_SIN_CAMBIO = object()
 
 _DDL_STATEMENTS: tuple[str, ...] = (
-    "PRAGMA foreign_keys = ON;",
-
     f"""
     CREATE TABLE IF NOT EXISTS empresas (
         id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -73,7 +77,22 @@ _DDL_STATEMENTS: tuple[str, ...] = (
 
 
 @contextlib.contextmanager
-def get_connection(db_path: Path = DB_PATH):
+def usar_base(path: Path):
+    """Limita la conexión implícita al contexto de una ejecución."""
+    token = _DB_OVERRIDE.set(path)
+    try:
+        yield
+    finally:
+        _DB_OVERRIDE.reset(token)
+
+
+def ruta_base() -> Path:
+    configured = os.getenv("JOBBOT_DB_PATH")
+    return _DB_OVERRIDE.get() or (Path(configured).expanduser().resolve() if configured else DB_PATH)
+
+
+@contextlib.contextmanager
+def get_connection(db_path: Path | None = None):
     """
     Abre y cierra una conexión SQLite de forma segura.
 
@@ -91,19 +110,19 @@ def get_connection(db_path: Path = DB_PATH):
     conn: Optional[sqlite3.Connection] = None
     try:
         conn = sqlite3.connect(
-            database=str(db_path),
+            database=str(db_path if db_path is not None else ruta_base()),
             detect_types=sqlite3.PARSE_DECLTYPES | sqlite3.PARSE_COLNAMES,
             timeout=30,
-            check_same_thread=False,
         )
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")
         yield conn
         conn.commit()
-    except sqlite3.Error as exc:
+    except BaseException as exc:
         if conn:
             conn.rollback()
-        logger.exception("Error de base de datos: %s", exc)
+        if isinstance(exc, sqlite3.Error):
+            logger.debug("Error de base de datos (%s)", type(exc).__name__)
         raise
     finally:
         if conn:
@@ -111,7 +130,7 @@ def get_connection(db_path: Path = DB_PATH):
 
 
 def _ampliar_perfiles_cv(conn: sqlite3.Connection) -> None:
-    """Amplía el CHECK existente sin reconstruir tablas ni perder relaciones."""
+    """Reconstruye la tabla con el CHECK actualizado conservando sus datos."""
     sql = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'empresas'"
     ).fetchone()[0]
@@ -123,34 +142,43 @@ def _ampliar_perfiles_cv(conn: sqlite3.Connection) -> None:
     if not nuevos:
         return
 
-    # El cambio afecta solo a la restricción. Incrementar schema_version
-    # obliga a SQLite a releerla antes de validar la migración.
     valores = ", ".join([check[1].strip(), *(f"'{code}'" for code in sorted(nuevos))])
     schema_sql = sql[:check.start(1)] + valores + sql[check.end(1):]
-    version = conn.execute("PRAGMA schema_version").fetchone()[0]
-    conn.execute("PRAGMA writable_schema = ON")
-    try:
-        conn.execute(
-            "UPDATE sqlite_master SET sql = ? WHERE type = 'table' AND name = 'empresas'",
-            (schema_sql,),
-        )
-        conn.execute(f"PRAGMA schema_version = {version + 1}")
-    finally:
-        conn.execute("PRAGMA writable_schema = OFF")
+    dependencies = conn.execute("""
+        SELECT sql FROM sqlite_master WHERE tbl_name = 'empresas'
+            AND type IN ('index', 'trigger') AND sql IS NOT NULL
+        ORDER BY type, name
+    """).fetchall()
+    columns = ", ".join(
+        '"' + row["name"].replace('"', '""') + '"'
+        for row in conn.execute("PRAGMA table_xinfo(empresas)") if row["hidden"] == 0
+    )
+    sequence = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'empresas'").fetchone()
+    conn.execute("CREATE TABLE empresas_migracion_cv " + schema_sql[schema_sql.index("("):])
+    conn.execute(f"INSERT INTO empresas_migracion_cv ({columns}) SELECT {columns} FROM empresas")
+    conn.execute("DROP TABLE empresas")
+    conn.execute("ALTER TABLE empresas_migracion_cv RENAME TO empresas")
+    if sequence:
+        conn.execute("DELETE FROM sqlite_sequence WHERE name = 'empresas'")
+        conn.execute("INSERT INTO sqlite_sequence(name, seq) VALUES ('empresas', ?)", (sequence[0],))
+    for row in dependencies:
+        conn.execute(row[0])
 
-    if conn.execute("PRAGMA quick_check").fetchone()[0] != "ok":
-        raise sqlite3.DatabaseError("Falló la validación de perfiles de CV en SQLite")
 
-
-def init_db(db_path: Path = DB_PATH) -> None:
+def init_db(db_path: Path | None = None) -> None:
     """
     Crea las tablas e índices si no existen y configura los PRAGMAs
     de rendimiento una sola vez por base de datos.
     """
+    from jobbot.db.applications import init_applications
+
+    db_path = db_path if db_path is not None else ruta_base()
+    descriptor = os.open(db_path, os.O_CREAT | os.O_RDWR, 0o600)
+    os.close(descriptor)
     with get_connection(db_path) as conn:
         conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute("PRAGMA synchronous = NORMAL;")
-        conn.execute("PRAGMA cache_size = -8000;")
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute("PRAGMA legacy_alter_table = ON")
         conn.execute("BEGIN IMMEDIATE")
         for statement in _DDL_STATEMENTS:
             conn.execute(statement)
@@ -166,13 +194,25 @@ def init_db(db_path: Path = DB_PATH) -> None:
             ("descripcion_scraped","TEXT DEFAULT ''"),
             ("tiene_vacantes",     "INTEGER DEFAULT 0"),
             ("fuente",             "TEXT DEFAULT 'dorking'"),
+            ("origen_url",         "TEXT NOT NULL DEFAULT ''"),
+            ("evidencia_scraping", "TEXT NOT NULL DEFAULT ''"),
+            ("estado_scraping",    "TEXT NOT NULL DEFAULT ''"),
+            ("ultimo_intento_scraping", "TEXT"),
         )
+        existing = {row["name"] for row in conn.execute("PRAGMA table_info(empresas)")}
         for col_name, col_def in _aticma_columns:
-            try:
+            if col_name not in existing:
                 conn.execute(f"ALTER TABLE empresas ADD COLUMN {col_name} {col_def};")
                 logger.info("Migration: columna '%s' agregada a empresas.", col_name)
-            except sqlite3.OperationalError:
-                pass  # Column already exists
+
+        legacy_campaign = {row["name"] for row in conn.execute("PRAGMA table_info(campanas_envios)")}
+        for column in ("estado", "asunto_usado"):
+            if column not in legacy_campaign:
+                conn.execute(f"ALTER TABLE campanas_envios ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+        init_applications(conn)
+
+        if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            raise sqlite3.IntegrityError("La migración encontró relaciones inválidas en SQLite")
 
     logger.info("Base de datos inicializada en: %s", db_path)
 
@@ -184,6 +224,7 @@ def upsert_empresa(
     perfil_cv: Optional[str] = None,
     score: int = 0,
     es_seed: bool = False,
+    origen_url: str | None = None,
 ) -> int:
     """
     Inserta o actualiza una empresa por dominio.
@@ -202,12 +243,15 @@ def upsert_empresa(
         "perfil_cv": perfil_cv,
         "score":     score,
         "fecha":     datetime.now(tz=timezone.utc).isoformat(),
+        "origen":    origen_url or "",
     }
 
     if es_seed:
         sql_ejecutar = """
-            INSERT OR IGNORE INTO empresas (nombre, dominio, rubro, perfil_cv, score, fecha_scraping)
-            VALUES (:nombre, :dominio, :rubro, :perfil_cv, :score, '2000-01-01T00:00:00Z');
+            INSERT INTO empresas (nombre, dominio, rubro, perfil_cv, score, fecha_scraping, origen_url)
+            VALUES (:nombre, :dominio, :rubro, :perfil_cv, :score, '2000-01-01T00:00:00Z', :origen)
+            ON CONFLICT(dominio) DO UPDATE SET origen_url = excluded.origen_url
+            WHERE empresas.origen_url = '' AND excluded.origen_url != '';
         """
     else:
         sql_ejecutar = """
@@ -274,6 +318,13 @@ def insert_contacto(
     Raises:
         ValueError: Si los parámetros son inválidos.
     """
+    with get_connection() as conn:
+        return _insert_contacto(conn, empresa_id, email_o_link, tipo, prioridad)
+
+
+def _insert_contacto(
+    conn: sqlite3.Connection, empresa_id: int, email_o_link: str, tipo: str, prioridad: int,
+) -> int | None:
     if tipo not in ("RRHH", "General", "WhatsApp"):
         raise ValueError(f"Tipo de contacto inválido: '{tipo}'.")
     if prioridad not in range(4):
@@ -282,22 +333,74 @@ def insert_contacto(
         raise ValueError("email_o_link no puede estar vacío.")
 
     sql = """
-        INSERT OR IGNORE INTO contactos (empresa_id, email_o_link, tipo, prioridad)
-        VALUES (?, ?, ?, ?);
-    """
-    with get_connection() as conn:
-        cursor = conn.execute(sql, (empresa_id, email_o_link.strip(), tipo, prioridad))
-        row_id = cursor.lastrowid if cursor.rowcount > 0 else None
-
-    if row_id:
-        logger.info(
-            "Contacto insertado | empresa_id=%d | tipo=%s | prioridad=%d",
-            empresa_id, tipo, prioridad,
+        INSERT INTO contactos (empresa_id, email_o_link, tipo, prioridad)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(email_o_link) DO UPDATE SET tipo = excluded.tipo, prioridad = excluded.prioridad
+        WHERE contactos.empresa_id = excluded.empresa_id AND (
+            excluded.prioridad < contactos.prioridad OR
+            (excluded.tipo = 'RRHH' AND contactos.tipo = 'General')
         )
-    else:
-        logger.debug("Contacto duplicado ignorado | email_o_link=%s", email_o_link)
+        RETURNING id;
+    """
+    row = conn.execute(sql, (empresa_id, email_o_link.strip(), tipo, prioridad)).fetchone()
+    return row[0] if row else None
+
+
+def persistir_scrape(
+    *, nombre: str, dominio: str, rubro: str | None = None,
+    perfil_cv: str | None = None, score: int = 0,
+    contactos: tuple[tuple[str, str, int], ...] | list[tuple[str, str, int]] = (),
+    evidencia: dict | None = None,
+) -> int:
+    """Confirma la clasificación y sus contactos en la misma transacción."""
+    fecha = datetime.now(tz=timezone.utc).isoformat()
+    payload = json.dumps(evidencia, ensure_ascii=False, sort_keys=True) if evidencia is not None else ""
+    with get_connection() as conn:
+        row_id = conn.execute("""
+            INSERT INTO empresas (
+                nombre, dominio, rubro, perfil_cv, score, fecha_scraping,
+                evidencia_scraping, estado_scraping, ultimo_intento_scraping
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'ok', ?)
+            ON CONFLICT(dominio) DO UPDATE SET
+                rubro = COALESCE(NULLIF(empresas.rubro, ''), excluded.rubro),
+                perfil_cv = excluded.perfil_cv, score = excluded.score,
+                fecha_scraping = excluded.fecha_scraping,
+                evidencia_scraping = excluded.evidencia_scraping,
+                estado_scraping = 'ok', ultimo_intento_scraping = excluded.ultimo_intento_scraping
+            RETURNING id
+        """, (nombre, dominio.strip().lower(), rubro, perfil_cv, score, fecha, payload, fecha)).fetchone()[0]
+        for valor, tipo, prioridad in contactos:
+            _insert_contacto(conn, row_id, valor, tipo, prioridad)
 
     return row_id
+
+
+def registrar_fallo_scrape(dominio: str, estado: str) -> None:
+    """Conserva el resultado anterior y registra el último intento fallido."""
+    with get_connection() as conn:
+        conn.execute("""
+            UPDATE empresas SET estado_scraping = ?, ultimo_intento_scraping = ? WHERE dominio = ?
+        """, (estado[:100], datetime.now(tz=timezone.utc).isoformat(), dominio.strip().lower()))
+
+
+def get_dominios_para_scrape(limite: int = 5000, *, forzar: bool = False) -> list[sqlite3.Row]:
+    """Prioriza semillas nuevas y empresas que llevan más tiempo sin revisarse."""
+    from jobbot.config import COOLDOWN_SCRAPING_DAYS
+
+    now = datetime.now(tz=timezone.utc)
+    cutoff = (now - timedelta(days=COOLDOWN_SCRAPING_DAYS)).isoformat()
+    retry_after = (now - timedelta(hours=1)).isoformat()
+    blocked_retry_after = (now - timedelta(days=1)).isoformat()
+    with get_connection() as conn:
+        return conn.execute("""
+            SELECT * FROM empresas WHERE COALESCE(fuente, 'dorking') != 'aticma'
+                AND dominio NOT LIKE '%.local'
+                AND (? OR (
+                    fecha_scraping <= ? AND (ultimo_intento_scraping IS NULL OR ultimo_intento_scraping <=
+                        CASE WHEN estado_scraping = 'bloqueado' THEN ? ELSE ? END)
+                ))
+            ORDER BY COALESCE(ultimo_intento_scraping, fecha_scraping), id LIMIT ?
+        """, (forzar, cutoff, blocked_retry_after, retry_after, limite)).fetchall()
 
 
 def get_contactos_by_empresa(empresa_id: int) -> list[sqlite3.Row]:
@@ -306,7 +409,7 @@ def get_contactos_by_empresa(empresa_id: int) -> list[sqlite3.Row]:
         SELECT * FROM contactos
         WHERE empresa_id = ?
           AND tipo IN ('RRHH', 'General', 'WhatsApp')
-        ORDER BY prioridad ASC;
+        ORDER BY prioridad, email_o_link, id;
     """
     with get_connection() as conn:
         return conn.execute(sql, (empresa_id,)).fetchall()
@@ -437,6 +540,13 @@ def upsert_empresa_aticma(
     telefono: str = "",
     perfil_cv: Optional[str] = None,
     score: int = 55,
+    *,
+    email: str | None = None,
+    contact_type: str = "General",
+    contact_priority: int = 2,
+    legacy_domain: str | None = None,
+    synthetic_domain: str | None = None,
+    origen_url: str | None = None,
 ) -> int:
     """
     Inserta o actualiza una empresa ATICMA.
@@ -458,34 +568,64 @@ def upsert_empresa_aticma(
         "ubi":       ubicacion,
         "tel":       telefono,
         "fuente":    "aticma",
+        "origen":    origen_url or "",
     }
 
     sql = """
         INSERT INTO empresas (
             nombre, dominio, rubro, perfil_cv, score, fecha_scraping,
-            descripcion_aticma, direccion, ubicacion, telefono, fuente
+            descripcion_aticma, direccion, ubicacion, telefono, fuente, origen_url
         )
         VALUES (
             :nombre, :dominio, :rubro, :perfil_cv, :score,
             '2000-01-01T00:00:00Z',
-            :desc, :dir, :ubi, :tel, :fuente
+            :desc, :dir, :ubi, :tel, :fuente, :origen
         )
         ON CONFLICT(dominio) DO UPDATE SET
             nombre              = excluded.nombre,
-            perfil_cv           = COALESCE(excluded.perfil_cv, empresas.perfil_cv),
-            descripcion_aticma  = excluded.descripcion_aticma,
-            direccion           = excluded.direccion,
-            ubicacion           = excluded.ubicacion,
-            telefono            = excluded.telefono,
+            perfil_cv           = CASE WHEN empresas.fecha_scraping > '2001-01-01T00:00:00Z'
+                                      THEN empresas.perfil_cv
+                                      ELSE COALESCE(excluded.perfil_cv, empresas.perfil_cv) END,
+            descripcion_aticma  = COALESCE(NULLIF(excluded.descripcion_aticma, ''), empresas.descripcion_aticma),
+            direccion           = COALESCE(NULLIF(excluded.direccion, ''), empresas.direccion),
+            ubicacion           = COALESCE(NULLIF(excluded.ubicacion, ''), empresas.ubicacion),
+            telefono            = COALESCE(NULLIF(excluded.telefono, ''), empresas.telefono),
+            origen_url          = COALESCE(NULLIF(excluded.origen_url, ''), empresas.origen_url),
             fuente              = 'aticma';
     """
 
     sql_select = "SELECT id FROM empresas WHERE dominio = ? LIMIT 1;"
 
     with get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        target = conn.execute("SELECT 1 FROM empresas WHERE dominio = ?", (dominio,)).fetchone()
+        if target is None:
+            for alias in (legacy_domain, synthetic_domain):
+                if not alias or not alias.endswith(".local") or alias == dominio:
+                    continue
+                existing = conn.execute("SELECT id, nombre FROM empresas WHERE dominio = ?", (alias,)).fetchone()
+                if not existing or existing["nombre"].strip().casefold() != nombre.strip().casefold():
+                    continue
+                if dominio.endswith(".local"):
+                    params["dominio"] = dominio = alias
+                else:
+                    conn.execute("UPDATE empresas SET dominio = ? WHERE id = ?", (dominio, existing["id"]))
+                break
+            else:
+                if dominio.endswith(".local"):
+                    known_domains = [
+                        row["dominio"] for row in conn.execute("""
+                            SELECT dominio, nombre FROM empresas
+                            WHERE fuente = 'aticma' AND dominio NOT LIKE '%.local'
+                        """) if row["nombre"].strip().casefold() == nombre.strip().casefold()
+                    ]
+                    if len(known_domains) == 1:
+                        params["dominio"] = dominio = known_domains[0]
         conn.execute(sql, params)
         row = conn.execute(sql_select, (dominio,)).fetchone()
         row_id: int = row[0] if row else 0
+        if email:
+            _insert_contacto(conn, row_id, email, contact_type, contact_priority)
 
     logger.info(
         "Empresa ATICMA upserted | nombre=%s | dominio=%s | id=%d",
@@ -499,35 +639,47 @@ def update_empresa_scraped_data(
     keywords_scraped: str = "",
     descripcion_scraped: str = "",
     tiene_vacantes: bool = False,
-    perfil_cv: Optional[str] = None,
+    perfil_cv: str | None | object = _SIN_CAMBIO,
     score: Optional[int] = None,
+    *,
+    contactos: tuple[tuple[str, str, int], ...] | list[tuple[str, str, int]] = (),
+    evidencia: dict | None = None,
 ) -> None:
     """Actualiza los datos extraídos del scraping para una empresa ATICMA."""
+    fecha = datetime.now(tz=timezone.utc).isoformat()
     parts = [
         "keywords_scraped = ?",
         "descripcion_scraped = ?",
         "tiene_vacantes = ?",
         "fecha_scraping = ?",
+        "ultimo_intento_scraping = ?",
+        "estado_scraping = 'ok'",
     ]
     values: list = [
         keywords_scraped,
         descripcion_scraped,
         int(tiene_vacantes),
-        datetime.now(tz=timezone.utc).isoformat(),
+        fecha,
+        fecha,
     ]
 
-    if perfil_cv is not None:
+    if perfil_cv is not _SIN_CAMBIO:
         parts.append("perfil_cv = ?")
         values.append(perfil_cv)
     if score is not None:
         parts.append("score = ?")
         values.append(score)
+    if evidencia is not None:
+        parts.append("evidencia_scraping = ?")
+        values.append(json.dumps(evidencia, ensure_ascii=False, sort_keys=True))
 
     values.append(empresa_id)
     sql = f"UPDATE empresas SET {', '.join(parts)} WHERE id = ?;"
 
     with get_connection() as conn:
         conn.execute(sql, values)
+        for valor, tipo, prioridad in contactos:
+            _insert_contacto(conn, empresa_id, valor, tipo, prioridad)
 
     logger.info(
         "Datos scrapeados actualizados | empresa_id=%d | vacantes=%s",
@@ -537,21 +689,33 @@ def update_empresa_scraped_data(
 
 def get_empresas_aticma_pendientes(
     limit: int = 100,
+    *,
+    after_id: int = 0,
+    force: bool = False,
 ) -> list[sqlite3.Row]:
     """
     Retorna empresas ATICMA que aún no fueron scrapeadas (fecha antigua)
     o que no tienen datos de scraping.
     """
+    from jobbot.config import COOLDOWN_SCRAPING_DAYS
+
+    now = datetime.now(tz=timezone.utc)
+    cutoff = (now - timedelta(days=COOLDOWN_SCRAPING_DAYS)).isoformat()
+    retry_after = (now - timedelta(hours=1)).isoformat()
+    blocked_retry_after = (now - timedelta(days=1)).isoformat()
     sql = """
         SELECT * FROM empresas
         WHERE fuente = 'aticma'
-          AND (fecha_scraping <= '2001-01-01T00:00:00Z'
-               OR keywords_scraped = '' OR keywords_scraped IS NULL)
-        ORDER BY nombre ASC
+          AND id > ? AND dominio NOT LIKE '%.local'
+          AND (? OR (
+              fecha_scraping <= ? AND (ultimo_intento_scraping IS NULL OR ultimo_intento_scraping <=
+                  CASE WHEN estado_scraping = 'bloqueado' THEN ? ELSE ? END)
+          ))
+        ORDER BY id
         LIMIT ?;
     """
     with get_connection() as conn:
-        return conn.execute(sql, (limit,)).fetchall()
+        return conn.execute(sql, (after_id, force, cutoff, blocked_retry_after, retry_after, limit)).fetchall()
 
 
 def get_empresas_aticma_listas_para_envio(

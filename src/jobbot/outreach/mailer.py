@@ -1,472 +1,380 @@
-"""
-mailer.py — JobBot Cold Email Engine
-Motor de envío de correos fríos con CVs dinámicos compilados con Typst.
+"""Revisión individual de postulaciones y envío del mensaje aprobado."""
 
-Python: 3.11+
-Dependencias: utils/cv_builder.py, typst CLI, stdlib (smtplib, asyncio, email…)
-"""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
-import random
 import re
-import smtplib
-from dataclasses import dataclass
+import sqlite3
+from dataclasses import dataclass, field
+from email.headerregistry import Address
 from email.message import EmailMessage
+from email.policy import SMTP
 from email.utils import formatdate, make_msgid
-from typing import Optional
+from hashlib import sha256
+from pathlib import Path
+from stat import S_ISREG
+from tempfile import NamedTemporaryFile
+from typing import TypedDict
 
-from dotenv import load_dotenv
-load_dotenv()
-
-from jobbot.config import SENDER_NAME, SMTP_JITTER_MIN_S, SMTP_JITTER_MAX_S
-from jobbot.cv.builder import compilar_cv_dinamico, CVCompilationError
-from jobbot.cv.profiles import get_profile
-from jobbot.db.manager import (
-    esta_en_cooldown,
-    get_asuntos_usados_by_empresa,
-    get_contactos_by_empresa,
-    get_empresas_listas_para_envio,
-    registrar_envio,
+from jobbot.cv import profiles as cv_profiles
+from jobbot.cv.builder import CVCompilationError, compilar_cv_dinamico
+from jobbot.db.applications import (
+    RevisionInvalida, bloqueo_postulacion, exclusion, finalizar_revision,
+    guardar_revision, reclamar_revision,
 )
-from jobbot.outreach.templates import (
-    CUERPOS,
-    FIRMA_TEMPLATE,
-    asuntos_para_perfil,
-    variables_email_para_perfil,
-)
+from jobbot.db.manager import get_asuntos_usados_by_empresa, get_connection
+from jobbot.outreach.addresses import validar_destinatario
+from jobbot.outreach.templates import asuntos_para_perfil
+from jobbot.outreach.transport import enviar_smtp
+from jobbot.utils.domain import extract_domain
 
 logger = logging.getLogger("jobbot.mailer")
 
 
-# ---------------------------------------------------------------------------
-# Configuración SMTP
-# ---------------------------------------------------------------------------
-
 @dataclass(frozen=True, slots=True)
 class ConfigSMTP:
-    host:          str
-    port:          int
-    user:          str
-    password:      str
-    sender_name:   str
-    github_user:   str
+    host: str
+    port: int
+    user: str
+    password: str = field(repr=False)
+    sender_name: str
+    github_user: str
 
     @classmethod
-    def from_env(cls) -> "ConfigSMTP":
+    def from_env(cls) -> ConfigSMTP:
         required = ("SMTP_HOST", "SMTP_USER", "SMTP_PASS")
-        missing  = [v for v in required if not os.getenv(v)]
+        missing = [name for name in required if not os.getenv(name)]
         if missing:
-            raise EnvironmentError(
-                f"Variables de entorno faltantes: {', '.join(missing)}. "
-                "Configuralas en el archivo .env antes de ejecutar el bot."
-            )
+            raise ValueError(f"Configurá las variables SMTP faltantes ({', '.join(missing)}).")
+        try:
+            port = int(os.getenv("SMTP_PORT", "587"))
+        except ValueError as exc:
+            raise ValueError("SMTP_PORT debe ser un puerto numérico.") from exc
+        if not 1 <= port <= 65_535:
+            raise ValueError("SMTP_PORT debe estar entre 1 y 65535.")
         return cls(
-            host=os.environ["SMTP_HOST"],
-            port=int(os.getenv("SMTP_PORT", "587")),
-            user=os.environ["SMTP_USER"],
-            password=os.environ["SMTP_PASS"],
-            sender_name=os.getenv("SENDER_NAME", "Alaska"),
-            github_user=os.getenv("GITHUB_USER", "tu-usuario"),
+            os.environ["SMTP_HOST"], port, validar_destinatario(os.environ["SMTP_USER"]),
+            os.environ["SMTP_PASS"], _nombre_remitente(), os.getenv("GITHUB_USER", ""),
         )
 
 
-# ---------------------------------------------------------------------------
-# Helpers internos
-# ---------------------------------------------------------------------------
-
-def _make_message_id(smtp_user: str, smtp_host: str) -> str:
-    """Genera un Message-ID válido priorizando el dominio del email del remitente."""
-    if "@" in smtp_user:
-        domain = smtp_user.split("@", 1)[1].strip()
-        if "." in domain:
-            return make_msgid(domain=domain)
-    parts = smtp_host.split(".")
-    if len(parts) >= 2:
-        return make_msgid(domain=".".join(parts[-2:]))
-    return make_msgid(domain="jobbot.local")
+def _nombre_remitente() -> str:
+    return os.getenv("SENDER_NAME") or cv_profiles.CONTACT["nombre"]
 
 
-def _seleccionar_indice_template(
-    nombre_empresa: str,
-    asuntos_usados: set[str],
-    asuntos: tuple[str, ...],
-) -> int:
-    candidatos: list[int] = []
-    for idx, asunto_template in enumerate(asuntos):
-        asunto_renderizado = _render_template(
-            asunto_template,
-            nombre_empresa=nombre_empresa,
-        )
-        if asunto_renderizado not in asuntos_usados:
-            candidatos.append(idx)
-
-    if not candidatos:
-        candidatos = list(range(len(asuntos)))
-    return random.choice(candidatos)
+def _configuracion_revision(*, dry_run: bool) -> ConfigSMTP:
+    sender = "preview@jobbot.invalid" if dry_run else os.getenv("SMTP_USER") or cv_profiles.CONTACT["email"]
+    return ConfigSMTP("", 0, validar_destinatario(sender), "", _nombre_remitente(), os.getenv("GITHUB_USER", ""))
 
 
-def _enviar_via_smtp(config: ConfigSMTP, msg: EmailMessage) -> bool:
-    """
-    Envía un email vía SMTP con TLS. Función sincrónica — se llama desde
-    asyncio.to_thread para no bloquear el event loop durante la conexión.
-    """
-    try:
-        with smtplib.SMTP(config.host, config.port, timeout=30) as smtp:
-            smtp.ehlo()
-            smtp.starttls()
-            smtp.ehlo()
-            smtp.login(config.user, config.password)
-            smtp.send_message(msg)
-        logger.info("Email enviado | to=%s | subject='%s'", msg["To"], msg["Subject"][:60])
-        return True
-
-    except smtplib.SMTPAuthenticationError:
-        logger.error("Error de autenticación SMTP | host=%s", config.host)
-    except smtplib.SMTPRecipientsRefused as exc:
-        logger.warning("Destinatario rechazado | to=%s | %s", msg["To"], exc)
-    except smtplib.SMTPException as exc:
-        logger.error("Error SMTP | %s", exc)
-    except TimeoutError:
-        logger.error("Timeout SMTP | host=%s:%d", config.host, config.port)
-    except OSError as exc:
-        logger.error("Error de red | %s", exc)
-    return False
+def excluir_destinatario(email: str) -> None:
+    exclusion(validar_destinatario(email), True)
 
 
-# ---------------------------------------------------------------------------
-# Pipeline de construcción del email — async
-# ---------------------------------------------------------------------------
-
-async def _preparar_adjunto_dinamico(
-    nombre_empresa: str,
-    perfil_cv: str,
-    rubro: Optional[str],
-    sender_name: str,
-) -> tuple[bytes, str]:
-    """
-    Compila el CV personalizado para esta empresa y devuelve los bytes
-    del PDF junto con el nombre de archivo sugerido para el adjunto.
-
-    Args:
-        nombre_empresa: Nombre de la empresa (va en la carta y en el filename).
-        perfil_cv:      Código de CV actual o legacy
-        rubro:          Sector detectado (para enriquecer keywords).
-        sender_name:    Nombre del remitente (para el filename).
-
-    Returns:
-        (pdf_bytes, filename) donde filename tiene el formato:
-        CV_Alaska_TechMDP_SRL.pdf
-
-    Raises:
-        CVCompilationError: Si la compilación falla (propagada hacia arriba).
-    """
-    keywords = [rubro] if rubro else []
-
-    logger.debug(
-        "Preparando adjunto dinámico | empresa='%s' | perfil=%s | keywords=%s",
-        nombre_empresa, perfil_cv, ", ".join(keywords),
-    )
-
-    pdf_bytes = await compilar_cv_dinamico(nombre_empresa, keywords, perfil_cv=perfil_cv)
-
-    # Nombre de archivo limpio y descriptivo
-    nombre_limpio = re.sub(r'[^\w\s-]', '', nombre_empresa).strip().replace(' ', '_')
-    filename      = f"CV_{sender_name}_{nombre_limpio}.pdf"
-
-    return pdf_bytes, filename
-
-
-def _render_template(template: str, **kwargs: str) -> str:
-    class _SafeMap(dict):
-        def __missing__(self, key: str) -> str:
-            logger.warning(
-                "Placeholder desconocido '{%s}' en plantilla de email — "
-                "posiblemente proveniente del nombre de empresa. Se preserva literal.",
-                key,
-            )
-            return "{" + key + "}"
-
-    try:
-        return template.format_map(_SafeMap(kwargs))
-    except (ValueError, AttributeError) as exc:
-        # Malformed placeholder like {!invalid} — fall back to the template as-is
-        logger.error(
-            "Error irrecuperable en plantilla | %s: %s | template='%s…'",
-            type(exc).__name__, exc, template[:60],
-        )
-        return template
+def reincorporar_destinatario(email: str) -> None:
+    exclusion(validar_destinatario(email), False)
 
 
 def construir_mime(
     remitente: str, destinatario: str, asunto: str, cuerpo: str,
-    pdf: bytes, filename: str, message_id: str,
+    pdf: bytes, filename: str, message_id: str, *, created: int | None = None,
 ) -> EmailMessage:
     msg = EmailMessage()
     msg["From"] = remitente
     msg["To"] = destinatario
     msg["Subject"] = asunto
-    msg["Date"] = formatdate(localtime=True)
+    msg["Date"] = formatdate(timeval=created, usegmt=True)
     msg["Message-ID"] = message_id
     msg.set_content(cuerpo, charset="utf-8")
     msg.add_attachment(pdf, maintype="application", subtype="pdf", filename=filename)
+    msg.set_boundary("jobbot_" + sha256(message_id.encode()).hexdigest()[:48])
     return msg
 
 
 async def _construir_email(
-    config: ConfigSMTP,
-    destinatario: str,
-    nombre_empresa: str,
-    perfil_cv: str,
-    rubro: Optional[str],
-    asuntos_usados: set[str],
+    config: ConfigSMTP, destinatario: str, nombre_empresa: str, perfil_cv: str,
+    rubro: str | None, asuntos_usados: set[str],
 ) -> tuple[EmailMessage, str]:
-    """
-    Construye el EmailMessage completo con cuerpo y CV adjunto.
-
-    Es async porque necesita await de _preparar_adjunto_dinamico(),
-    que a su vez await-ea la compilación de Typst.
-
-    Args:
-        config:         Configuración SMTP con credenciales del remitente.
-        destinatario:   Dirección de email destino.
-        nombre_empresa: Nombre de la empresa (se inyecta en asunto y cuerpo).
-        perfil_cv:      Perfil de CV para derivar keywords.
-        rubro:          Sector de la empresa (enriquece keywords).
-
-    Returns:
-        (EmailMessage listo para enviar, asunto usado para registrar en DB)
-    """
-    firma = FIRMA_TEMPLATE.format(
-        nombre_remitente=config.sender_name,
-        email_remitente=config.user,
+    """Compone la candidatura con los datos del perfil seleccionado."""
+    empresa = " ".join(nombre_empresa.split())[:120]
+    perfil = cv_profiles.get_profile(perfil_cv)
+    opciones = [template.format(nombre_empresa=empresa) for template in asuntos_para_perfil(perfil_cv)]
+    asunto = next((value for value in opciones if value not in asuntos_usados), opciones[0])
+    cuerpo = (
+        f"Hola, equipo de {empresa}:\n\n"
+        f"Soy {config.sender_name}. Me interesa presentar mi candidatura en el área de {perfil.title.lower()}.\n\n"
+        f"{perfil.summary}\n\n"
+        f"Adjunto mi CV. Gracias por considerar mi perfil.\n\n{config.sender_name}\n{config.user}"
     )
-    if get_profile(perfil_cv).show_portfolio:
-        firma += f"\nWeb: {config.github_user}.github.io/"
-
-    asuntos = asuntos_para_perfil(perfil_cv)
-    template_idx = _seleccionar_indice_template(
-        nombre_empresa,
-        asuntos_usados,
-        asuntos,
-    )
-    asunto = _render_template(
-        asuntos[template_idx],
-        nombre_empresa=nombre_empresa,
-    )
-    variables_perfil = variables_email_para_perfil(perfil_cv, rubro)
-    cuerpo = _render_template(
-        random.choice(CUERPOS),
-        nombre_remitente=config.sender_name,
-        nombre_empresa=nombre_empresa,
-        firma=firma,
-        **variables_perfil,
-    )
-
-    # Compilar y adjuntar el CV dinámico
-    pdf_bytes, filename = await _preparar_adjunto_dinamico(
-        nombre_empresa, perfil_cv, rubro, config.sender_name,
-    )
-    msg = construir_mime(
-        f"{config.sender_name} <{config.user}>", destinatario, asunto, cuerpo,
-        pdf_bytes, filename, _make_message_id(config.user, config.host),
-    )
-
-    logger.debug(
-        "Email construido | to=%s | subject='%s' | adjunto=%s (%d bytes)",
-        destinatario, asunto[:50], filename, len(pdf_bytes),
-    )
-    return msg, asunto
+    if perfil.show_portfolio and cv_profiles.CONTACT.get("portfolio"):
+        cuerpo += f"\nWeb: https://{cv_profiles.CONTACT['portfolio']}"
+    keywords = [rubro] if rubro else []
+    pdf = await compilar_cv_dinamico(empresa, keywords, perfil_cv=perfil_cv)
+    if not pdf.startswith(b"%PDF-") or len(pdf) > 5 * 1024 * 1024:
+        raise ValueError("El CV debe ser un PDF de hasta 5 MB.")
+    nombre_limpio = re.sub(r"[^\w -]", "", empresa).strip().replace(" ", "_")
+    remitente_limpio = re.sub(r"[^\w -]", "", config.sender_name).strip().replace(" ", "_")
+    filename = f"CV_{remitente_limpio}_{nombre_limpio}.pdf"
+    sender = Address(display_name=config.sender_name, addr_spec=config.user)
+    message_id = make_msgid(domain=sender.domain)
+    return construir_mime(str(sender), destinatario, asunto, cuerpo, pdf, filename, message_id), asunto
 
 
-# ---------------------------------------------------------------------------
-# Pipeline principal — ahora async
-# ---------------------------------------------------------------------------
+class Candidata(TypedDict):
+    empresa_id: int
+    nombre: str
+    dominio: str
+    perfil: str
+    tipo: str
+    fuente_url: str
+    score: int
+
+
+class Revision(TypedDict):
+    empresa_id: int
+    ruta: str
+    token: str
+
+
+class Metricas(TypedDict):
+    procesadas: int
+    preparadas: int
+    aceptadas: int
+    omitidas: int
+    errores: int
+    inciertas: int
+    candidatas: list[Candidata]
+    revision: Revision | None
+    evidencia: dict
+    detalle: str
+
+
+def _candidatas(min_score: int, limite: int, fuente: str | None, empresa_id: int | None) -> list[tuple[Candidata, sqlite3.Row]]:
+    candidatas: list[tuple[Candidata, sqlite3.Row]] = []
+    if limite <= 0:
+        return candidatas
+    with get_connection() as conn:
+        rows = conn.execute("""
+            SELECT e.*, c.id AS contacto_id, c.email_o_link FROM empresas e
+            JOIN contactos c ON c.empresa_id = e.id AND c.tipo = 'RRHH'
+            WHERE e.score >= ? AND e.estado_scraping = 'ok' AND e.evidencia_scraping != ''
+              AND (? IS NULL OR e.fuente = ?)
+              AND (? IS NULL OR e.id = ?)
+            ORDER BY e.score DESC, e.id, c.prioridad, c.email_o_link, c.id
+        """, (min_score, fuente, fuente, empresa_id, empresa_id))
+        vistos: set[int] = set()
+        for row in rows:
+            if row["id"] in vistos or row["perfil_cv"] not in (cv_profiles.PROFILES.keys() | cv_profiles.PROFILE_ALIASES.keys()):
+                continue
+            if not _perfil_coherente(_evidencia(row), row["perfil_cv"]):
+                continue
+            try:
+                destinatario = validar_destinatario(row["email_o_link"])
+                contacto_url = _verificar_contacto(row, destinatario)
+            except (ValueError, TypeError):
+                continue
+            if not contacto_url or bloqueo_postulacion(row["id"], destinatario, conn=conn):
+                continue
+            candidatas.append(({
+                "empresa_id": row["id"], "nombre": row["nombre"], "dominio": row["dominio"],
+                "perfil": row["perfil_cv"], "tipo": "RRHH", "fuente_url": contacto_url, "score": row["score"],
+            }, row))
+            vistos.add(row["id"])
+            if len(candidatas) == limite:
+                break
+    return candidatas
+
+
+def _evidencia(row: sqlite3.Row) -> dict:
+    try:
+        data = json.loads(row["evidencia_scraping"])
+    except (ValueError, TypeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _perfil_coherente(data: dict, perfil: str) -> bool:
+    rules = data.get("evidencia", data)
+    if not isinstance(rules, dict):
+        return False
+    if rules.get("vacantes"):
+        return rules.get("perfil_vacante") == cv_profiles.PROFILE_ALIASES.get(perfil, perfil)
+    return rules.get("confianza_perfil") != "sin_confirmar"
+
+
+def _detalle_empresa(empresa_id: int, min_score: int, fuente: str | None) -> tuple[dict, str]:
+    with get_connection() as conn:
+        row = conn.execute("""
+            SELECT * FROM empresas WHERE id = ? AND (? IS NULL OR fuente = ?)
+        """, (empresa_id, fuente, fuente)).fetchone()
+        if row is None:
+            return {}, "La empresa no figura en esta fuente."
+        data = _evidencia(row)
+        if row["estado_scraping"] != "ok":
+            return data, "La empresa necesita un análisis web actualizado."
+        if row["perfil_cv"] not in (cv_profiles.PROFILES.keys() | cv_profiles.PROFILE_ALIASES.keys()):
+            return data, "La evidencia aún no permite elegir un perfil."
+        if not _perfil_coherente(data, row["perfil_cv"]):
+            return data, "Las vacantes o el rubro observados no permiten confirmar el perfil sugerido."
+        if row["score"] < min_score:
+            return data, f"El puntaje {row['score']} queda por debajo del mínimo {min_score}."
+        for contact in conn.execute("""
+            SELECT email_o_link FROM contactos WHERE empresa_id = ? AND tipo = 'RRHH'
+            ORDER BY prioridad, email_o_link
+        """, (empresa_id,)):
+            try:
+                address = validar_destinatario(contact[0])
+            except ValueError:
+                continue
+            if _verificar_contacto(row, address):
+                return data, bloqueo_postulacion(empresa_id, address, conn=conn)
+    return data, "La evidencia actual carece de un correo de RRHH verificado del dominio."
+
+
+def _verificar_contacto(row: sqlite3.Row, destinatario: str) -> str:
+    contacts = _evidencia(row).get("contactos")
+    if not isinstance(contacts, list):
+        return ""
+    dominio = row["dominio"]
+    email_host = destinatario.rsplit("@", 1)[1].removeprefix("www.")
+    if email_host != dominio and not email_host.endswith("." + dominio):
+        return ""
+    for contacto in contacts:
+        if not isinstance(contacto, dict):
+            continue
+        url = contacto.get("fuente_url")
+        host = extract_domain(url) if isinstance(url, str) else ""
+        if (
+            str(contacto.get("valor", "")).casefold() == destinatario.casefold()
+            and contacto.get("tipo") == "RRHH" and contacto.get("confianza") == "verificada"
+            and isinstance(url, str) and (host == dominio or host.endswith("." + dominio))
+        ):
+            return url
+    return ""
+
+
+def _guardar_revision_local(config: ConfigSMTP, row: sqlite3.Row, msg: EmailMessage, asunto: str) -> Revision:
+    payload = msg.as_bytes(policy=SMTP.clone(cte_type="7bit"))
+    path = None
+    try:
+        with NamedTemporaryFile(prefix=f"jobbot-empresa-{row['id']}-", suffix=".eml", delete=False) as out:
+            path = Path(out.name)
+            out.write(payload)
+        token = guardar_revision(
+            empresa_id=row["id"], contacto_id=row["contacto_id"], perfil=row["perfil_cv"],
+            fecha_scraping=row["fecha_scraping"], destinatario=validar_destinatario(row["email_o_link"]),
+            remitente=config.user, asunto=asunto, message_id=str(msg["Message-ID"]), ruta_eml=str(path), eml=payload,
+        )
+    except BaseException:
+        if path is not None:
+            path.unlink(missing_ok=True)
+        raise
+    return {"empresa_id": row["id"], "ruta": str(path), "token": token}
+
+
+def _despachar_revision(config: ConfigSMTP, empresa_id: int, token: str, fuente: str | None) -> str:
+    row = reclamar_revision(empresa_id, token, config.user, fuente)
+    if not cv_profiles.perfil_configurado(row["perfil"]) or not _perfil_coherente(_evidencia(row), row["perfil"]):
+        detail = "La revisión requiere un perfil privado configurado y compatible con la evidencia actual."
+        finalizar_revision(row["id"], "rechazado", detail)
+        raise RevisionInvalida(detail)
+    path = Path(row["ruta_eml"])
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as preview:
+            info = os.fstat(preview.fileno())
+            intact = S_ISREG(info.st_mode) and info.st_size == len(row["eml"]) and preview.read(len(row["eml"]) + 1) == row["eml"]
+    except OSError:
+        intact = False
+    if not intact:
+        detail = "El archivo de revisión cambió o ya no está disponible. Prepará una revisión nueva."
+        finalizar_revision(row["id"], "rechazado", detail)
+        raise RevisionInvalida(detail)
+    try:
+        outcome, detail = enviar_smtp(config, row["destinatario"], row["eml"])
+    except Exception as exc:
+        logger.warning("Transporte SMTP interrumpido para empresa %d (%s).", empresa_id, type(exc).__name__)
+        outcome, detail = "incierto", "El transporte se interrumpió antes de confirmar el resultado."
+    finalizar_revision(row["id"], outcome, detail)
+    try:
+        # El archivo pertenece a la revisión y la cola conserva sólo sus metadatos.
+        path.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("No se pudo retirar el archivo temporal de la postulación %d.", row["id"])
+    logger.info("Postulación %d, resultado %s. %s", row["id"], outcome, detail)
+    return outcome
+
 
 async def procesar_envios_pendientes(
-    min_score: int = 55,
-    limite_empresas: int = 50,
-    dry_run: bool = False,
-) -> dict[str, int]:
-    """
-    Obtiene empresas aptas, verifica cooldown, compila CVs dinámicos,
-    construye y envía correos, y registra resultados en la DB.
-
-    CAMBIO v2.0: función async.
-    El jitter usa await asyncio.sleep() — no bloquea el event loop
-    durante las esperas de 3–8 minutos entre envíos.
-
-    Args:
-        min_score:       Score mínimo para considerar una empresa apta.
-        limite_empresas: Máximo de empresas a procesar en esta ejecución.
-        dry_run:         Si True, compila el CV pero NO envía ni registra.
-
-    Returns:
-        {'procesadas': N, 'enviadas': N, 'omitidas': N, 'errores': N}
-    """
-    config   = ConfigSMTP.from_env()
-    metricas = {"procesadas": 0, "enviadas": 0, "omitidas": 0, "errores": 0}
-
-    if dry_run:
-        logger.warning("=== MODO DRY-RUN: no se enviará ningún correo real ===")
-
-    empresas = await asyncio.to_thread(
-        get_empresas_listas_para_envio,
-        min_score=min_score, limit=limite_empresas,
-    )
-    if not empresas:
-        logger.info("No hay empresas aptas (min_score=%d).", min_score)
-        return metricas
-
-    logger.info("Empresas aptas: %d", len(empresas))
-
-    for empresa in empresas:
-        empresa_id = empresa["id"]
-        nombre     = empresa["nombre"]
-        dominio    = empresa["dominio"]
-        perfil_cv  = empresa["perfil_cv"] or "CV_IT_QA"
-        rubro      = empresa["rubro"]
-        score      = empresa["score"]
-        metricas["procesadas"] += 1
-
-        logger.info(
-            "--- Procesando | empresa='%s' | dominio=%s | score=%d | perfil=%s ---",
-            nombre, dominio, score, perfil_cv,
-        )
-
-        # Doble check de cooldown (race condition safety)
-        en_cd = await asyncio.to_thread(esta_en_cooldown, empresa_id)
-        if en_cd:
-            logger.info("En cooldown, omitiendo | empresa='%s'", nombre)
-            metricas["omitidas"] += 1
-            continue
-
-        # Selección del contacto de máxima prioridad
-        contactos = await asyncio.to_thread(get_contactos_by_empresa, empresa_id)
-        contactos_email = [
-            c for c in contactos
-            if c["tipo"] in ("RRHH", "General") and "@" in c["email_o_link"]
-        ]
-        if not contactos_email:
-            logger.info("Sin emails disponibles, omitiendo | empresa='%s'", nombre)
-            metricas["omitidas"] += 1
-            continue
-
-        contacto_obj = sorted(contactos_email, key=lambda c: c["prioridad"])[0]
-        if contacto_obj["prioridad"] > 3:
-            logger.info("Prioridad demasiado baja, omitiendo | empresa='%s'", nombre)
-            metricas["omitidas"] += 1
-            continue
-
-        destinatario = contacto_obj["email_o_link"]
-        asuntos_usados = await asyncio.to_thread(
-            get_asuntos_usados_by_empresa,
-            empresa_id,
-        )
-
-        # Construir email con CV dinámico (compilación Typst en subproceso)
-        try:
-            msg, asunto_usado = await _construir_email(
-                config, destinatario, nombre, perfil_cv, rubro, asuntos_usados,
-            )
-        except CVCompilationError as exc:
-            logger.error(
-                "Fallo de compilación Typst | empresa='%s' | %s",
-                nombre, str(exc)[:300],
-            )
-            metricas["errores"] += 1
-            continue
-        except FileNotFoundError as exc:
-            logger.error("Plantilla Typst no encontrada | %s", exc)
-            metricas["errores"] += 1
-            continue
-        except Exception as exc:
-            logger.error(
-                "Error inesperado construyendo email | empresa='%s' | %s: %s",
-                nombre, type(exc).__name__, str(exc)[:200],
-            )
-            metricas["errores"] += 1
-            continue
-
-        # Rate limiting — asyncio.sleep no bloquea el loop durante el jitter
-        if not dry_run:
-            sleep_seg = random.randint(SMTP_JITTER_MIN_S, SMTP_JITTER_MAX_S)
-            logger.info(
-                "Rate limit: %d seg (~%.1f min)…", sleep_seg, sleep_seg / 60
-            )
-            await asyncio.sleep(sleep_seg)
-
-        # Envío real o simulado
-        if dry_run:
-            logger.info(
-                "[DRY-RUN] OK | to=%s | subject='%s' | perfil=%s",
-                destinatario, asunto_usado[:60], perfil_cv,
-            )
-            metricas["enviadas"] += 1
-            continue
-
-        # _enviar_via_smtp es sync (smtplib) → to_thread para no bloquear
-        exito = await asyncio.to_thread(_enviar_via_smtp, config, msg)
-
-        if exito:
-            envio_id = await asyncio.to_thread(
-                registrar_envio,
-                empresa_id,
-                f"CV_{config.sender_name}_{nombre}.pdf",
-                asunto_usado,
-                "enviado",
-            )
-            logger.info(
-                "✓ Enviado | empresa='%s' | to=%s | envio_id=%d",
-                nombre, destinatario, envio_id,
-            )
-            metricas["enviadas"] += 1
+    min_score: int = 55, limite_empresas: int = 50, dry_run: bool = False, *,
+    fuente: str | None = None, empresa_id: int | None = None, enviar: bool = False,
+    confirmacion: str | None = None,
+) -> Metricas:
+    """Lista elegibles, prepara una revisión o transmite una confirmación individual."""
+    metrics: Metricas = {
+        "procesadas": 0, "preparadas": 0, "aceptadas": 0, "omitidas": 0, "errores": 0,
+        "inciertas": 0, "candidatas": [], "revision": None, "evidencia": {}, "detalle": "",
+    }
+    if enviar:
+        if dry_run or empresa_id is None or not confirmacion:
+            raise RevisionInvalida("El envío requiere una empresa y el código de su revisión previa.")
+        if not cv_profiles.CANDIDATE_CONFIGURED:
+            raise RevisionInvalida("Configurá un perfil privado para enviar postulaciones.")
+        config = ConfigSMTP.from_env()
+        # Reclamo, transporte y confirmación quedan en la misma unidad de trabajo.
+        # Si termina el proceso, la reserva en SQLite impide un segundo intento.
+        outcome = await asyncio.to_thread(_despachar_revision, config, empresa_id, confirmacion, fuente)
+        metrics["procesadas"] = 1
+        if outcome == "aceptado":
+            metrics["aceptadas"] = 1
+        elif outcome == "incierto":
+            metrics["inciertas"] = 1
         else:
-            await asyncio.to_thread(
-                registrar_envio,
-                empresa_id,
-                f"CV_{config.sender_name}_{nombre}.pdf",
-                asunto_usado,
-                "rebotado",
+            metrics["errores"] = 1
+        return metrics
+
+    try:
+        candidates = await asyncio.to_thread(_candidatas, min_score, limite_empresas, fuente, empresa_id)
+    except sqlite3.Error:
+        logger.error("No se pudo consultar la base de postulaciones.")
+        raise
+    metrics["candidatas"] = [candidate for candidate, _ in candidates]
+    metrics["procesadas"] = len(candidates)
+    if empresa_id is not None:
+        if candidates:
+            metrics["evidencia"] = _evidencia(candidates[0][1])
+        else:
+            metrics["evidencia"], metrics["detalle"] = await asyncio.to_thread(
+                _detalle_empresa, empresa_id, min_score, fuente,
             )
-            logger.warning("✗ Fallo de envío | empresa='%s' | to=%s", nombre, destinatario)
-            metricas["errores"] += 1
+    if empresa_id is None and not dry_run:
+        return metrics
+    if empresa_id is not None and not candidates:
+        metrics["omitidas"] = 1
+        logger.info("Empresa %d sin postulación elegible para revisión.", empresa_id)
+    if not candidates:
+        return metrics
 
-    logger.info(
-        "=== Campaña finalizada | procesadas=%d | enviadas=%d | "
-        "omitidas=%d | errores=%d ===",
-        metricas["procesadas"], metricas["enviadas"],
-        metricas["omitidas"],   metricas["errores"],
-    )
-    return metricas
-
-
-# ---------------------------------------------------------------------------
-# Entrypoint CLI
-# ---------------------------------------------------------------------------
-
-if __name__ == "__main__":
-    import argparse
-
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
-        datefmt="%Y-%m-%dT%H:%M:%S",
-    )
-
-    parser = argparse.ArgumentParser(description="JobBot — Motor de envío de emails")
-    parser.add_argument("--dry-run",   action="store_true")
-    parser.add_argument("--min-score", type=int, default=55)
-    parser.add_argument("--limite",    type=int, default=20)
-    args = parser.parse_args()
-
-    metricas = asyncio.run(
-        procesar_envios_pendientes(
-            min_score=args.min_score,
-            limite_empresas=args.limite,
-            dry_run=args.dry_run,
-        )
-    )
-    print(f"\nResultado: {metricas}")
+    config = _configuracion_revision(dry_run=dry_run)
+    for _, row in candidates:
+        try:
+            used = await asyncio.to_thread(get_asuntos_usados_by_empresa, row["id"])
+            msg, subject = await _construir_email(
+                config, validar_destinatario(row["email_o_link"]), row["nombre"], row["perfil_cv"],
+                row["rubro"], used,
+            )
+            if not dry_run and cv_profiles.perfil_configurado(row["perfil_cv"]):
+                metrics["revision"] = await asyncio.to_thread(_guardar_revision_local, config, row, msg, subject)
+            elif not dry_run:
+                metrics["detalle"] = "Configurá los datos privados de ese perfil para generar una revisión autorizable."
+                metrics["omitidas"] += 1
+                continue
+        except (CVCompilationError, ValueError, OSError) as exc:
+            logger.warning("No se pudo preparar la empresa %d (%s).", row["id"], type(exc).__name__)
+            metrics["errores"] += 1
+        else:
+            metrics["preparadas"] += 1
+    return metrics

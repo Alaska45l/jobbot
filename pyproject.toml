@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=69"]
+requires = ["setuptools>=84.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -9,11 +9,8 @@ description = "OSINT, scraping and outreach automation for deterministic job lea
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "aiofiles",
     "ddgs",
-    "playwright",
     "python-dotenv",
-    "qrcode",
     "rich",
 ]
 
@@ -39,7 +36,7 @@ jobbot = "jobbot.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-jobbot = ["utils/stealth.min.js", "cv/templates/*.typ", "cit/templates/*.html"]
+jobbot = ["cv/templates/*.typ", "cit/templates/*.html"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

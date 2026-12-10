@@ -1,543 +1,193 @@
-"""
-scraper.py — JobBot Async Stealth Scraper
-Módulo de scraping asíncrono con evasión antibot, navegación profunda
-y bloqueo de media para eficiencia de red.
+"""Recolección HTTP de sitios y persistencia incremental de su evidencia."""
 
-Python: 3.11+
-Dependencias: playwright, asyncio, urllib (stdlib)
-"""
 from __future__ import annotations
 
 import asyncio
+import http.client
 import logging
-import random
-import re
-import urllib.parse
-import urllib.robotparser
-from typing import Callable, Optional
-from urllib.error import URLError
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from enum import StrEnum
+from threading import Event
+from urllib.parse import urlsplit, urlunsplit
 
-from playwright.async_api import (
-    async_playwright,
-    Browser,
-    BrowserContext,
-    Page,
-    TimeoutError as PlaywrightTimeoutError,
-    Error as PlaywrightError,
+from jobbot.config import COOLDOWN_SCRAPING_DAYS
+from jobbot.db import manager as db
+from jobbot.scoring.engine import ResultadoScoring, analizar_empresa, scoring_to_dict
+from jobbot.scraper.navigation import (
+    MAX_PAGES,
+    MAX_PAGE_REQUESTS,
+    AccesoDenegado,
+    Navegacion,
+    enlaces_prioritarios,
 )
-
-from jobbot.scoring.engine import analizar_empresa, ResultadoScoring
-from jobbot.db.manager import (
-    init_db,
-    upsert_empresa,
-    insert_contacto,
-    get_empresa_by_dominio,
-    get_connection,
-)
-from jobbot.utils.browser import apply_stealth
+from jobbot.utils.domain import extract_domain, normalize_http_url, url_publicada
 
 logger = logging.getLogger("jobbot.scraper")
 
-# ---------------------------------------------------------------------------
-# Constantes
-# ---------------------------------------------------------------------------
-NAV_TIMEOUT_MS: int      = 25_000
-WAIT_LOAD_MS: int        = 4_000
-BETWEEN_PAGES_MIN: float = 1.8
-BETWEEN_PAGES_MAX: float = 4.5
-SCRAPING_COOLDOWN_DAYS: int = 7
-
-CHROMIUM_ARGS = [
-    "--disable-blink-features=AutomationControlled",
-    "--disable-infobars",
-    "--no-sandbox",
-    "--disable-dev-shm-usage",
-    "--disable-features=IsolateOrigins,site-per-process",
-    "--lang=es-AR,es;q=0.9",
-    "--disable-gpu",
-]
-
-PRIORITY_PATHS: tuple[str, ...] = (
-    "/contacto", "/contactanos", "/contact",
-    "/nosotros", "/about", "/sobre-nosotros", "/quienes-somos",
-    "/equipo", "/team", "/staff",
-    "/empresa", "/company",
-    "/recursos-humanos", "/rrhh", "/trabaja-con-nosotros", "/empleos",
-)
-
-BLOCKED_RESOURCE_TYPES: frozenset[str] = frozenset({
-    "image", "media", "font", "stylesheet",
-    "websocket", "eventsource", "manifest", "other",
-})
-
-BLOCKED_DOMAINS: frozenset[str] = frozenset({
-    "facebook.com", "instagram.com", "twitter.com", "x.com",
-    "tiktok.com", "youtube.com", "google.com", "google.com.ar",
-    "whatsapp.com", "mercadolibre.com.ar", "mercadopago.com",
-    "wikipedia.org", "computrabajo.com.ar", "zonajobs.com.ar",
-    "bumeran.com.ar", "linkedin.com", "randstad.com.ar",
-})
-
-USER_AGENTS: tuple[str, ...] = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36 Edg/123.0.0.0",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_4_1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:125.0) Gecko/20100101 Firefox/125.0",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 14.4; rv:125.0) Gecko/20100101 Firefox/125.0",
-    "Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:125.0) Gecko/20100101 Firefox/125.0",
-)
+SCRAPING_COOLDOWN = timedelta(days=COOLDOWN_SCRAPING_DAYS)
+FAILURE_COOLDOWN = timedelta(hours=1)
+BLOCKED_COOLDOWN = timedelta(days=1)
 
 
-# ---------------------------------------------------------------------------
-# Cooldown de scraping
-# ---------------------------------------------------------------------------
-
-def _esta_en_cooldown_scraping(
-    empresa_id: int,
-    cooldown_days: int = SCRAPING_COOLDOWN_DAYS,
-) -> bool:
-    from datetime import datetime, timedelta, timezone
-    cutoff = (
-        datetime.now(tz=timezone.utc) - timedelta(days=cooldown_days)
-    ).isoformat()
-
-    sql = """
-        SELECT 1 FROM empresas
-        WHERE id = ?
-          AND fecha_scraping >= ?
-        LIMIT 1;
-    """
-    with get_connection() as conn:
-        resultado = conn.execute(sql, (empresa_id, cutoff)).fetchone()
-
-    en_cooldown = resultado is not None
-    logger.debug(
-        "Cooldown scraping | empresa_id=%d | en_cooldown=%s | ventana=%d días",
-        empresa_id, en_cooldown, cooldown_days,
-    )
-    return en_cooldown
+class EstadoSitio(StrEnum):
+    OK = "ok"
+    BLOQUEADO = "bloqueado"
+    INACCESIBLE = "inaccesible"
+    INVALIDO = "invalido"
 
 
-# ---------------------------------------------------------------------------
-# Helpers de dominio
-# ---------------------------------------------------------------------------
+@dataclass(frozen=True, slots=True)
+class Sitio:
+    estado: EstadoSitio
+    paginas: tuple[tuple[str, str], ...] = ()
 
-def _normalizar_dominio(url_o_dominio: str) -> str:
-    url = url_o_dominio.strip()
-    if not url.startswith(("http://", "https://")):
-        url = "https://" + url
-    return url
-
-
-def _extraer_dominio_raiz(url: str) -> str:
-    return urllib.parse.urlparse(url).netloc.lower().lstrip("www.")
+    @property
+    def html(self) -> str:
+        return "\n".join(html for _, html in self.paginas)
 
 
-def _es_dominio_bloqueado(url: str) -> bool:
-    dominio = _extraer_dominio_raiz(url)
-    return any(dominio.endswith(b) for b in BLOCKED_DOMAINS)
-
-
-def _es_enlace_interno(url: str, dominio_base: str) -> bool:
-    netloc = urllib.parse.urlparse(url).netloc.lower().lstrip("www.")
-    return netloc == dominio_base or netloc == f"www.{dominio_base}"
-
-
-# ---------------------------------------------------------------------------
-# robots.txt
-# ---------------------------------------------------------------------------
-
-def _verificar_robots(url_base: str, user_agent: str = "*") -> bool:
-    robots_url = urllib.parse.urljoin(url_base, "/robots.txt")
-    parser = urllib.robotparser.RobotFileParser()
-    parser.set_url(robots_url)
-    try:
-        parser.read()
-        permitido = parser.can_fetch(user_agent, url_base)
-        if not permitido:
-            logger.warning("robots.txt bloquea el acceso | url=%s", url_base)
-        return permitido
-    except Exception as exc:
-        logger.debug("robots.txt no disponible, asumiendo permiso | error=%s", exc)
-        return True
-
-
-# ---------------------------------------------------------------------------
-# Contexto stealth
-# ---------------------------------------------------------------------------
-
-async def _crear_contexto_stealth(browser: Browser) -> BrowserContext:
-    """
-    Crea un contexto aislado a partir del browser compartido.
-    REFACTOR v1.2: usa apply_stealth() de utils.browser en lugar de
-    add_init_script() inline (eliminada la copia duplicada).
-    """
-    ua = random.choice(USER_AGENTS)
-
-    context = await browser.new_context(
-        user_agent=ua,
-        viewport={
-            "width": random.randint(1366, 1920), 
-            "height": random.randint(768, 1080)
-        },
-        locale="es-AR",
-        timezone_id="America/Argentina/Buenos_Aires",
-        color_scheme=random.choice(["dark", "light"]),
-        device_scale_factor=random.choice([1, 1.25, 1.5]),
-        has_touch=False,
-        is_mobile=False,
-        permissions=[],
-        java_script_enabled=True,
-        accept_downloads=False,
-        ignore_https_errors=False,
-        extra_http_headers={
-            "Accept-Language": "es-AR,es;q=0.9,en;q=0.8",
-            "Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Encoding": "gzip, deflate, br",
-            "DNT":             "1",
-        },
-    )
-
-    await apply_stealth(context)
-
-    logger.debug(
-        "Contexto stealth creado | ua=...%s", ua[-30:]
-    )
-    return context
-
-
-# ---------------------------------------------------------------------------
-# Interceptor de recursos
-# ---------------------------------------------------------------------------
-
-async def _bloquear_recursos_innecesarios(page: Page) -> None:
-    async def _interceptor(route, request):
-        if request.resource_type in BLOCKED_RESOURCE_TYPES:
-            await route.abort()
-        else:
-            await route.continue_()
-    await page.route("**/*", _interceptor)
-
-
-# ---------------------------------------------------------------------------
-# Navegación y extracción
-# ---------------------------------------------------------------------------
-
-async def _navegar_y_extraer(
-    page: Page,
-    url: str,
-    dominio_base: str,
-) -> tuple[str, list[str]]:
-    try:
-        response = await page.goto(url, wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
-        if response is None:
-            return "", []
-        if response.status in (403, 429, 500, 503):
-            logger.warning("HTTP %d recibido, saltando | url=%s", response.status, url)
-            return "", []
-
-        try:
-            await page.mouse.move(random.randint(100, 800), random.randint(100, 400))
-            await asyncio.sleep(random.uniform(0.3, 0.8))
-            
-            await page.evaluate("window.scrollBy(0, window.innerHeight / 1.5)")
-            await asyncio.sleep(random.uniform(0.5, 1.5))
-        except Exception:
-            pass
-
-        await asyncio.sleep(random.uniform(BETWEEN_PAGES_MIN, BETWEEN_PAGES_MAX))
-        html = await page.content()
-
-        hrefs: list[str] = await page.eval_on_selector_all(
-            "a[href]",
-            "elements => elements.map(el => el.href).filter(h => h && h.startsWith('http'))",
-        )
-        enlaces_internos = [
-            h for h in hrefs
-            if _es_enlace_interno(h, dominio_base) and not _es_dominio_bloqueado(h)
-        ]
-
-        logger.info(
-            "Página scrapeada | url=%s | status=%d | html=%d chars | links=%d",
-            url, response.status, len(html), len(enlaces_internos),
-        )
-        return html, enlaces_internos
-
-    except PlaywrightTimeoutError:
-        logger.error("Timeout | url=%s | %dms", url, NAV_TIMEOUT_MS)
-        return "", []
-    except PlaywrightError as exc:
-        logger.error("Error Playwright | url=%s | %s", url, str(exc)[:200])
-        return "", []
-
-
-async def _navegar_rutas_prioritarias(
-    page: Page,
-    url_base: str,
-    dominio_base: str,
-    enlaces_home: list[str],
-) -> list[tuple[str, str]]:
-    resultados: list[tuple[str, str]] = []
-    urls_visitadas: set[str] = {url_base}
-
-    candidatos_directos = {urllib.parse.urljoin(url_base, p) for p in PRIORITY_PATHS}
-    links_prioritarios = [
-        u for u in enlaces_home
-        if any(p in u.lower() for p in PRIORITY_PATHS)
-    ]
-    for u in candidatos_directos:
-        if u not in links_prioritarios:
-            links_prioritarios.append(u)
-
-    for url in links_prioritarios:
-        if url in urls_visitadas:
+def _recoger_sitio(url: str, inicio: str, stop: Event) -> Sitio:
+    if not url:
+        return Sitio(EstadoSitio.INVALIDO)
+    dominio = extract_domain(url)
+    navegacion = Navegacion(dominio, stop)
+    parts = urlsplit(url)
+    home = urlunsplit((parts.scheme, parts.netloc, "/", "", ""))
+    urls = dict.fromkeys(candidate for candidate in (inicio, url, home) if candidate)
+    pendientes = [(0, candidate) for candidate in urls if extract_domain(candidate) == dominio]
+    paginas: dict[str, str] = {}
+    visitadas: set[str] = set()
+    bloqueado = False
+    while pendientes and len(paginas) < MAX_PAGES and len(visitadas) < MAX_PAGE_REQUESTS:
+        _, actual = pendientes.pop(0)
+        if actual in visitadas:
             continue
-        urls_visitadas.add(url)
-        html, _ = await _navegar_y_extraer(page, url, dominio_base)
-        if html:
-            resultados.append((url, html))
-
-    logger.info("Navegación profunda | dominio=%s | páginas=%d", dominio_base, len(resultados))
-    return resultados
-
-
-# ---------------------------------------------------------------------------
-# scrape_dominio
-# ---------------------------------------------------------------------------
-
-async def scrape_dominio(
-    url_o_dominio: str,
-    browser: Optional[Browser] = None,
-) -> str:
-    """
-    Scrapea la home y rutas prioritarias de un dominio.
-    Retorna el HTML agregado sin ejecutar scoring ni persistir en DB.
-    """
-    url_base     = _normalizar_dominio(url_o_dominio)
-    dominio_base = _extraer_dominio_raiz(url_base)
-
-    logger.info("Iniciando scraping HTML | dominio=%s", dominio_base)
-
-    robots_ok = await asyncio.to_thread(_verificar_robots, url_base)
-    if not robots_ok:
-        logger.warning("robots.txt deniega acceso | dominio=%s", dominio_base)
-        return ""
-
-    async def _scrape_con_browser(b: Browser) -> str:
-        context = await _crear_contexto_stealth(b)
+        visitadas.add(actual)
         try:
-            page = await context.new_page()
-            await _bloquear_recursos_innecesarios(page)
+            final_url, html = navegacion.page(actual)
+        except AccesoDenegado:
+            bloqueado = True
+            if navegacion.restringido:
+                break
+            continue
+        except (OSError, http.client.HTTPException):
+            logger.debug("Solicitud fallida | dominio=%s", dominio)
+            continue
+        if not html.strip() or final_url in paginas:
+            continue
+        paginas[final_url] = html
+        pendientes.extend(enlaces_prioritarios(html, final_url, dominio))
+        pendientes.sort(key=lambda candidate: candidate[0])
+    if paginas:
+        return Sitio(EstadoSitio.OK, tuple(paginas.items()))
+    return Sitio(EstadoSitio.BLOQUEADO if bloqueado else EstadoSitio.INACCESIBLE)
 
-            html_home, enlaces_home = await _navegar_y_extraer(page, url_base, dominio_base)
-            if not html_home:
-                logger.error("No se pudo cargar la home | dominio=%s", dominio_base)
-                return ""
 
-            html_parts = [html_home]
-            for _, html_pagina in await _navegar_rutas_prioritarias(
-                page, url_base, dominio_base, enlaces_home
-            ):
-                html_parts.append(html_pagina)
-
-            return "\n".join(html_parts)
-        finally:
-            await context.close()
-
-    html_total: str = ""
+async def obtener_sitio(url_o_dominio: str, *, inicio: str | None = None) -> Sitio:
+    """Lee el sitio dentro de un presupuesto fijo sin ejecutar JavaScript."""
+    url = normalize_http_url(url_o_dominio)
+    inicio_seguro = normalize_http_url(inicio) if inicio else ""
+    stop = Event()
     try:
-        if browser is not None:
-            html_total = await _scrape_con_browser(browser)
-        else:
-            async with async_playwright() as pw:
-                own_browser = await pw.chromium.launch(
-                    headless=True, 
-                    args=CHROMIUM_ARGS,
-                    ignore_default_args=["--enable-automation"]
-                )
-                try:
-                    html_total = await _scrape_con_browser(own_browser)
-                finally:
-                    await own_browser.close()
-
-    except PlaywrightError as exc:
-        logger.exception("Error crítico Playwright | dominio=%s | %s", dominio_base, str(exc)[:300])
-        return ""
-    except Exception as exc:
-        logger.exception("Error inesperado | dominio=%s | %s", dominio_base, str(exc)[:300])
-        return ""
-
-    if not html_total.strip():
-        logger.warning("HTML total vacío | dominio=%s", dominio_base)
-        return ""
-
-    logger.info("HTML acumulado | dominio=%s | chars=%d", dominio_base, len(html_total))
-    return html_total
+        sitio = await asyncio.to_thread(_recoger_sitio, url, inicio_seguro, stop)
+    finally:
+        stop.set()
+    logger.info(
+        "Rastreo | dominio=%s | estado=%s | páginas=%d",
+        extract_domain(url), sitio.estado, len(sitio.paginas),
+    )
+    return sitio
 
 
-# ---------------------------------------------------------------------------
-# procesar_dominio
-# ---------------------------------------------------------------------------
+async def scrape_dominio(url_o_dominio: str) -> str:
+    """Compatibilidad para consumidores que solo necesitan el HTML agregado."""
+    return (await obtener_sitio(url_o_dominio)).html
+
+
+def _reciente(value: str | None, max_age: timedelta) -> bool:
+    if not value:
+        return False
+    try:
+        timestamp = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return False
+    timestamp = timestamp if timestamp.tzinfo else timestamp.replace(tzinfo=timezone.utc)
+    return timestamp >= datetime.now(timezone.utc) - max_age
+
 
 async def procesar_dominio(
     url_o_dominio: str,
-    nombre_empresa: Optional[str] = None,
-    rubro: Optional[str] = None,
+    nombre_empresa: str | None = None,
+    rubro: str | None = None,
     min_score_para_log: int = 0,
-    browser: Optional[Browser] = None,
     forzar_rescraping: bool = False,
-) -> Optional[ResultadoScoring]:
-    """
-    Pipeline completo para un dominio: robots check → stealth browser →
-    scraping profundo → scoring → persistencia en DB.
-    """
-    url_base     = _normalizar_dominio(url_o_dominio)
-    dominio_base = _extraer_dominio_raiz(url_base)
-    nombre       = nombre_empresa or dominio_base
-
-    logger.info("Iniciando procesamiento | dominio=%s", dominio_base)
-
-    empresa_existente = await asyncio.to_thread(get_empresa_by_dominio, dominio_base)
-    if empresa_existente and not forzar_rescraping:
-        en_cooldown = await asyncio.to_thread(
-            _esta_en_cooldown_scraping, empresa_existente["id"]
-        )
-        if en_cooldown:
-            logger.info("Empresa en cooldown de scraping | dominio=%s", dominio_base)
+) -> ResultadoScoring | None:
+    dominio = extract_domain(url_o_dominio)
+    if not dominio:
+        return None
+    empresa = dict(await asyncio.to_thread(db.get_empresa_by_dominio, dominio) or {})
+    if not forzar_rescraping:
+        fallo = empresa.get("estado_scraping")
+        espera = BLOCKED_COOLDOWN if fallo == EstadoSitio.BLOQUEADO else FAILURE_COOLDOWN
+        if _reciente(empresa.get("fecha_scraping"), SCRAPING_COOLDOWN):
+            return None
+        if fallo and fallo != EstadoSitio.OK and _reciente(empresa.get("ultimo_intento_scraping"), espera):
             return None
 
-    html_total = await scrape_dominio(url_o_dominio, browser=browser)
-    if not html_total.strip():
-        logger.warning("HTML total vacío | dominio=%s", dominio_base)
+    sitio = await obtener_sitio(url_o_dominio, inicio=empresa.get("origen_url"))
+    if sitio.estado != EstadoSitio.OK:
+        await asyncio.to_thread(db.registrar_fallo_scrape, dominio, sitio.estado.value)
         return None
 
-    resultado: ResultadoScoring = await asyncio.to_thread(
-        analizar_empresa, html_total, dominio_base, True,
+    paginas = tuple((url_publicada(url), html) for url, html in sitio.paginas)
+    resultado = await asyncio.to_thread(
+        analizar_empresa, sitio.html, dominio,
+        all(url.startswith("https:") for url, _ in paginas),
+        paginas=paginas,
     )
-
+    evidencia = scoring_to_dict(resultado)
+    evidencia["paginas"] = [url for url, _ in paginas]
+    await asyncio.to_thread(
+        db.persistir_scrape,
+        nombre=nombre_empresa or empresa.get("nombre") or dominio,
+        dominio=dominio,
+        rubro=rubro or empresa.get("rubro") or resultado.rubro_detectado,
+        perfil_cv=resultado.perfil_cv,
+        score=resultado.score_total,
+        contactos=tuple((c.valor, c.tipo, c.prioridad) for c in resultado.contactos),
+        evidencia=evidencia,
+    )
     if resultado.score_total >= min_score_para_log:
-        logger.info(
-            "Scoring | dominio=%s | score=%d | perfil=%s | contactos=%d | apto=%s",
-            dominio_base, resultado.score_total, resultado.perfil_cv,
-            len(resultado.contactos), resultado.apto_envio_auto,
-        )
-
-    empresa_id: int = await asyncio.to_thread(
-        upsert_empresa,
-        nombre, dominio_base,
-        rubro or resultado.rubro_detectado,
-        resultado.perfil_cv,
-        resultado.score_total,
-    )
-
-    for contacto in resultado.contactos:
-        await asyncio.to_thread(
-            insert_contacto,
-            empresa_id, contacto.valor, contacto.tipo, contacto.prioridad,
-        )
-
-    logger.info(
-        "Empresa persistida | dominio=%s | id=%d | contactos=%d",
-        dominio_base, empresa_id, len(resultado.contactos),
-    )
+        logger.info("Empresa analizada | dominio=%s | score=%d", dominio, resultado.score_total)
     return resultado
 
-
-# ---------------------------------------------------------------------------
-# procesar_lote — 1 browser, N contextos aislados
-# ---------------------------------------------------------------------------
 
 async def procesar_lote(
     dominios: list[str],
     concurrencia: int = 3,
     min_score_para_log: int = 30,
     forzar_rescraping: bool = False,
-    on_progress: Optional[Callable[[str, Optional[ResultadoScoring]], None]] = None,
-) -> dict[str, Optional[ResultadoScoring]]:
-    """
-    Procesa una lista de dominios con concurrencia controlada.
-    Lanza UN solo proceso Chromium y crea un contexto aislado por dominio.
+    on_progress: Callable[[str, ResultadoScoring | None], None] | None = None,
+) -> dict[str, ResultadoScoring | None]:
+    """Procesa un lote con un número fijo de trabajadores."""
+    if concurrencia < 1:
+        raise ValueError("La concurrencia debe ser positiva")
+    entradas = iter(dict.fromkeys(dominios))
+    resultados = dict.fromkeys(dominios)
 
-    Fixes aplicados:
-      - IndentationError corregido: on_progress al mismo nivel que resultados[].
-      - asyncio.gather result inspeccionado: excepciones logueadas, no silenciadas.
-      - Browser cerrado en try/finally: garantiza cleanup aún si gather falla.
-    """
-    semaforo  = asyncio.Semaphore(concurrencia)
-    resultados: dict[str, Optional[ResultadoScoring]] = {}
+    async def trabajador() -> None:
+        for dominio in entradas:
+            resultado = await procesar_dominio(
+                dominio, min_score_para_log=min_score_para_log,
+                forzar_rescraping=forzar_rescraping,
+            )
+            resultados[dominio] = resultado
+            if on_progress is not None:
+                on_progress(dominio, resultado)
 
-    async with async_playwright() as pw:
-        browser = await pw.chromium.launch(
-            headless=True, 
-            args=CHROMIUM_ARGS,
-            ignore_default_args=["--enable-automation"]
-        )
-        logger.info(
-            "Browser Chromium lanzado | dominios=%d | concurrencia=%d",
-            len(dominios), concurrencia,
-        )
-
-        try:
-            async def _tarea(dominio: str) -> None:
-                async with semaforo:
-                    await asyncio.sleep(random.uniform(0.5, 2.5))
-                    resultado = await procesar_dominio(
-                        dominio,
-                        min_score_para_log=min_score_para_log,
-                        browser=browser,
-                        forzar_rescraping=forzar_rescraping,
-                    )
-                    resultados[dominio] = resultado
-                    if on_progress is not None:
-                        on_progress(dominio, resultado)
-
-            tasks = [asyncio.create_task(_tarea(d)) for d in dominios]
-
-            raw_results = await asyncio.gather(*tasks, return_exceptions=True)
-
-            task_failures = 0
-            for dominio, outcome in zip(dominios, raw_results):
-                if isinstance(outcome, BaseException):
-                    task_failures += 1
-                    logger.error(
-                        "Tarea fallida | dominio=%s | %s: %s",
-                        dominio, type(outcome).__name__, str(outcome)[:200],
-                    )
-                    resultados.setdefault(dominio, None)
-                    if on_progress is not None:
-                        on_progress(dominio, None)
-
-            if task_failures:
-                logger.warning(
-                    "Lote completado con %d tareas fallidas de %d total.",
-                    task_failures, len(dominios),
-                )
-
-        finally:
-            await browser.close()
-            logger.info("Browser Chromium cerrado.")
-
-    exitosos = sum(1 for v in resultados.values() if v is not None)
-    aptos    = sum(1 for v in resultados.values() if v and v.apto_envio_auto)
-    logger.info(
-        "Lote completado | total=%d | exitosos=%d | omitidos=%d | aptos_envio=%d",
-        len(dominios), exitosos, len(dominios) - exitosos, aptos,
-    )
+    async with asyncio.TaskGroup() as grupo:
+        for _ in range(min(concurrencia, len(resultados))):
+            grupo.create_task(trabajador())
     return resultados
-
-
-if __name__ == "__main__":
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
-        datefmt="%Y-%m-%dT%H:%M:%S",
-    )
-    init_db()
-    dominios_prueba = ["https://recursoshumanos.com.ar", "https://tecnomdp.com.ar"]
-    res = asyncio.run(procesar_lote(dominios_prueba, concurrencia=2, min_score_para_log=20))
-    for dom, r in res.items():
-        if r:
-            print(f"\n{'='*60}\n  Dominio: {dom}\n  Score: {r.score_total}\n  Apto: {r.apto_envio_auto}")
-        else:
-            print(f"\n  {dom}: omitido")

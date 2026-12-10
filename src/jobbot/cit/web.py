@@ -22,7 +22,8 @@ from jobbot.cit.application import (
 from jobbot.cit.service import collect_forever, dispatch_forever
 from jobbot.cit.store import Conflict, Store
 from jobbot.cv.builder import CVCompilationError
-from jobbot.cv.profiles import PROFILES
+from jobbot.cv.profiles import CONTACT, PROFILES, perfil_configurado
+from jobbot.db.applications import esta_excluido
 
 _TEMPLATES = Path(__file__).with_name("templates")
 _ZONE = ZoneInfo("America/Argentina/Buenos_Aires")
@@ -115,7 +116,7 @@ def create_app(store: Store, profiles: frozenset[str], *, port: int, start_worke
         return values
 
     def render_notice(request: Request, notice, *, requested=None, values=None, error="", status_code=200):
-        name = os.getenv("SENDER_NAME") or "Alaska"
+        name = os.getenv("SENDER_NAME") or CONTACT["nombre"]
         mail = os.getenv("SMTP_USER")
         sender_error = ""
         try:
@@ -201,7 +202,7 @@ def create_app(store: Store, profiles: frozenset[str], *, port: int, start_worke
         try:
             sender = sender_address(os.getenv("SMTP_USER"))
             draft = await prepare_draft(
-                notice, name=os.getenv("SENDER_NAME") or "Alaska", sender=sender,
+                notice, name=os.getenv("SENDER_NAME") or CONTACT["nombre"], sender=sender,
                 recipient=values.get("recipient", ""), profile=profile,
                 subject=values.get("subject", ""), body=values.get("body", ""), filename=values.get("filename", ""),
             )
@@ -235,7 +236,12 @@ def create_app(store: Store, profiles: frozenset[str], *, port: int, start_worke
     async def confirm(request: Request, notice_id: int):
         values = await form(request)
         token = values.get("token", "")
-        await asyncio.to_thread(get_draft, notice_id, token)
+        draft = await asyncio.to_thread(get_draft, notice_id, token)
+        notice = await asyncio.to_thread(get_notice, notice_id)
+        if notice["physical_only"]:
+            raise HTTPException(409, "El aviso indica entrega presencial.")
+        if not perfil_configurado(draft["profile"]) or await asyncio.to_thread(esta_excluido, draft["recipient"]):
+            raise HTTPException(409, "Verificá los datos privados del perfil y la lista de destinatarios excluidos.")
         try:
             await asyncio.to_thread(store.confirm, notice_id, token)
         except Conflict as exc:

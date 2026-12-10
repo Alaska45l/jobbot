@@ -20,8 +20,10 @@ from jobbot.cit.ocr import ImageUnreadable, Line, check_ocr, read_image
 from jobbot.cit.source import FEED, Post, download, read_page
 from jobbot.cit.store import DAY, Conflict, Store, now_us
 from jobbot.cv.builder import CVCompilationError
+from jobbot.cv import profiles as cv_profiles
 from jobbot.cv.profiles import PROFILES
-from jobbot.db.manager import DB_PATH
+from jobbot.db.applications import esta_excluido
+from jobbot.db.manager import ruta_base
 from jobbot.outreach.mailer import ConfigSMTP
 
 logger = logging.getLogger("jobbot.cit")
@@ -150,7 +152,8 @@ async def sync_async(store: Store) -> int:
 
 
 async def queue_automatic(store: Store, profiles: frozenset[str]) -> int:
-    if not profiles:
+    profiles = frozenset(code for code in profiles if cv_profiles.perfil_configurado(code))
+    if not profiles or not cv_profiles.CANDIDATE_CONFIGURED:
         return 0
     config = ConfigSMTP.from_env()
     sender = sender_address(config.user)
@@ -159,6 +162,8 @@ async def queue_automatic(store: Store, profiles: frozenset[str]) -> int:
     for notice in jobs:
         if review_notice(notice)["profile"] != notice["profile"]:
             await asyncio.to_thread(store.defer_profile, notice["id"])
+            continue
+        if await asyncio.to_thread(esta_excluido, notice["email"]):
             continue
         subject, body = suggested_message(notice, notice["profile"], config.sender_name, sender)
         try:
@@ -177,26 +182,43 @@ async def queue_automatic(store: Store, profiles: frozenset[str]) -> int:
 
 
 async def dispatch_once(store: Store, profiles: frozenset[str]) -> bool:
-    # La configuración se comprueba antes de reclamar la fila.
+    if not cv_profiles.CANDIDATE_CONFIGURED:
+        return False
     config = ConfigSMTP.from_env()
     sender_address(config.user)
-    row = await asyncio.to_thread(store.claim, profiles, daily_limit=DAILY_LIMIT, interval=SEND_INTERVAL)
+    return await asyncio.to_thread(_dispatch_claimed, store, profiles, config)
+
+
+def _dispatch_claimed(store: Store, profiles: frozenset[str], config: ConfigSMTP) -> bool:
+    row = store.claim(profiles, daily_limit=DAILY_LIMIT, interval=SEND_INTERVAL)
     if row is None:
         return False
-    notice = await asyncio.to_thread(store.get_notice, row["notice_id"])
+    notice = store.get_notice(row["notice_id"])
     profile = review_notice(notice)["profile"] if notice else ""
-    if not notice or notice["discarded"] or not notice["source_url"] or (profile and profile != row["profile"]) or (not profile and row["mode"] == "auto"):
-        await asyncio.to_thread(
-            store.finish_attempt, row, "rechazado", "Revisá el aviso y generá el CV con el perfil correspondiente.",
-        )
+    if (
+        not notice or notice["discarded"] or not notice["source_url"] or notice["physical_only"]
+        or not cv_profiles.perfil_configurado(row["profile"]) or (profile and profile != row["profile"])
+    ):
+        store.finish_attempt(row, "rechazado", "Revisá el aviso y generá el CV con el perfil correspondiente.")
         return True
+    if esta_excluido(row["recipient"]):
+        store.finish_attempt(row, "rechazado", "El destinatario está excluido.")
+        return True
+    if row["mode"] == "auto":
+        current = extract_notice(tuple(Line(line.strip()) for line in notice["text"].splitlines() if line.strip()))
+        if (
+            not notice["actionable"] or not current.actionable or current.profile != row["profile"]
+            or current.email != row["recipient"] or (current.subject and current.subject != row["subject"])
+        ):
+            store.finish_attempt(row, "rechazado", "El canal, el perfil o la referencia requieren revisión.")
+            return True
     try:
-        outcome, detail = await asyncio.to_thread(send, config, row)
+        outcome, detail = send(config, row)
     except Exception:
         # El resultado de una excepción fuera del transporte es incierto.
         logger.exception("Excepción durante el envío CIT del aviso %d", row["notice_id"])
         outcome, detail = "incierto", "El envío se interrumpió antes de confirmar su resultado"
-    await asyncio.to_thread(store.finish_attempt, row, outcome, detail)
+    store.finish_attempt(row, outcome, detail)
     logger.info("Aviso CIT %d, envío %s", row["notice_id"], outcome)
     return True
 
@@ -254,7 +276,7 @@ def run_cit(args) -> None:
         return
 
     database = os.getenv("CIT_DB_PATH")
-    store = Store(Path(database).expanduser() if database else DB_PATH.with_name("jobbot-cit.db"))
+    store = Store(Path(database).expanduser() if database else ruta_base().with_name("jobbot-cit.db"))
     store.init()
     if args.cit_sync:
         asyncio.run(_once(store, profiles))

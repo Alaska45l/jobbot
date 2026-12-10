@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import shutil
 import tempfile
@@ -21,7 +22,7 @@ from typing import Final
 from urllib.parse import quote
 
 from jobbot.cv import profiles
-from jobbot.cv.profiles import CONTACT, DEFAULT_PROFILE, CVProfile, Entry, get_profile
+from jobbot.cv.profiles import CONTACT, DEFAULT_PROFILE, PROFILES, CVProfile, Entry, get_profile
 from jobbot.cv.routing import normalizar_senal, palabras_en
 
 logger = logging.getLogger("jobbot.cv_builder")
@@ -30,7 +31,6 @@ logger = logging.getLogger("jobbot.cv_builder")
 # Constantes
 # ---------------------------------------------------------------------------
 
-PROJECT_ROOT: Final[Path] = Path(__file__).resolve().parents[3]
 TEMPLATE_DIR: Final[Path] = Path(__file__).parent / "templates"
 TEMPLATE_PATH: Final[Path] = TEMPLATE_DIR / "cv.typ"
 
@@ -42,33 +42,12 @@ _UNREPLACED_MARKER_RE: Final[re.Pattern[str]] = re.compile(
 # Timeout máximo para que typst termine la compilación (segundos).
 _COMPILE_TIMEOUT_S: Final[float] = 30.0
 
-# Keywords de fallback si el caller no provee ninguna.
-# Cubren el perfil admin/IT más genérico para no dejar la sección vacía.
-KEYWORDS_FALLBACK: Final[list[str]] = [
-    "Soporte IT",
-    "Administración",
-    "Redes TCP/IP",
-    "Microsoft 365",
-    "Gestión documental",
-    "Atención al cliente",
-    "Python",
-    "Linux",
-]
-
-
 # ---------------------------------------------------------------------------
 # Excepción propia
 # ---------------------------------------------------------------------------
 
 class CVCompilationError(Exception):
-    """
-    Lanzada cuando la compilación del CV falla por cualquier motivo:
-    binario ausente, plantilla inexistente, error de sintaxis Typst, timeout.
-
-    El mensaje siempre incluye suficiente contexto para diagnosticar sin
-    tener que revisar los logs — incluye empresa, stderr de typst y código.
-    """
-    pass
+    """Error de configuración, compilación o validación del documento."""
 
 
 # ---------------------------------------------------------------------------
@@ -90,46 +69,10 @@ async def _verificar_typst() -> None:
     logger.debug("typst encontrado en: %s", disponible)
 
 
-def _formatear_keywords_typst(keywords: list[str]) -> str:
-    """
-    Convierte una lista Python al formato de array Typst inline.
-
-    Ejemplo:
-        ["Python", "Redes", "Soporte IT"]
-        → '"Python", "Redes", "Soporte IT"'
-
-    El resultado se inyecta en la plantilla así:
-        #let kw_list = ({{ KEYWORDS }})
-        → #let kw_list = ("Python", "Redes", "Soporte IT")
-
-    Las comillas internas de cada keyword se escapan para evitar
-    que rompan la sintaxis Typst.
-
-    Args:
-        keywords: Lista de strings a formatear.
-
-    Returns:
-        String listo para reemplazar {{ KEYWORDS }} en la plantilla.
-    """
-    return ", ".join(_typst_string(keyword) for keyword in keywords)
-
-
-def _escape_typst_text(value: str) -> str:
-    replacements = {
-        "\\": "\\\\",
-        "#": "\\#",
-        "[": "\\[",
-        "]": "\\]",
-        "$": "\\$",
-        "@": "\\@",
-    }
-    escaped = value
-    for original, replacement in replacements.items():
-        escaped = escaped.replace(original, replacement)
-    return escaped
-
-
 def _typst_string(value: str) -> str:
+    # Typst usa escapes de cadena compatibles salvo los escapes Unicode de
+    # control de JSON. El contenido se conserva como datos de texto.
+    value = "".join(char for char in value if ord(char) >= 32 or char in "\n\t\r")
     return json.dumps(value, ensure_ascii=False)
 
 
@@ -255,35 +198,42 @@ async def compilar_cv_dinamico(
     priorizar_requisitos: bool = False,
 ) -> bytes:
 
+    if perfil_cv not in PROFILES and perfil_cv not in profiles.PROFILE_ALIASES:
+        raise CVCompilationError("El código de perfil no existe. Revisá el catálogo de CV.")
     await _verificar_typst()
 
     profile = get_profile(perfil_cv)
+    is_demo = not profiles.perfil_configurado(profile.code)
     photo_path = None
-    if profile.show_photo:
-        photo_path = next((
-            path for name in ("perfil.webp", "perfil.jpg", "perfil.png")
-            if (path := PROJECT_ROOT / "cvs" / name).is_file()
-        ), None)
+    if profile.show_photo and not is_demo:
+        custom_photo = os.getenv("JOBBOT_CANDIDATE_PHOTO")
+        if custom_photo:
+            photo_path = Path(custom_photo).expanduser()
+        else:
+            photo_path = next((
+                path for name in ("perfil.webp", "perfil.jpg", "perfil.png")
+                if (path := Path("cvs") / name).is_file()
+            ), None)
 
     carnet = ""
     expires = profiles.CARNET_MANIPULACION_VENCE
     if profile.food_handling and expires and expires >= date.today():
         carnet = profiles.CARNET_MANIPULACION
 
-    kw_efectivas = keywords if priorizar_requisitos else (keywords or KEYWORDS_FALLBACK)
     priority = tuple(keywords) if priorizar_requisitos else ()
     target_label = ""
     if priorizar_requisitos and normalizar_senal(puesto_objetivo) != normalizar_senal(profile.title):
         target_label = puesto_objetivo
     email = CONTACT["email"]
     render_text = _emphasize_keywords(profile.emphasis)
-    template_raw = await asyncio.to_thread(TEMPLATE_PATH.read_text, "utf-8")
+    try:
+        template_raw = await asyncio.to_thread(TEMPLATE_PATH.read_text, "utf-8")
+    except OSError as exc:
+        raise CVCompilationError("No se pudo leer la plantilla de CV") from exc
     template_renderizado = _render_markers(
         template_raw,
         {
             "DOCUMENT_TITLE": _typst_string(f"{CONTACT['nombre']} - {profile.title}"),
-            "EMPRESA": _escape_typst_text(nombre_empresa),
-            "KEYWORDS": _formatear_keywords_typst(kw_efectivas),
             "NOMBRE": _typst_string(CONTACT["nombre"]),
             "TITULO": _typst_string(profile.title),
             "UBICACION": _typst_string(CONTACT["ubicacion"]),
@@ -297,16 +247,9 @@ async def compilar_cv_dinamico(
             "SUMMARY": render_text(profile.summary),
             "SECTIONS": _format_sections(profile, keywords, puesto_objetivo, render_text, priority),
             "PUESTO_OBJETIVO": _typst_string(target_label),
-            "PARRAFO_EMPRESA": parrafo_empresa,
+            "DEMO": "true" if is_demo else "false",
         },
     )
-
-    # Validación superficial: advertir si quedó algún marcador sin reemplazar.
-    for marker in sorted(set(_UNREPLACED_MARKER_RE.findall(template_renderizado))):
-        logger.warning(
-            "Marcador '%s' no fue reemplazado en la plantilla | empresa='%s'",
-            marker, nombre_empresa,
-        )
 
     # Compilación en directorio temporal (autodestruct al salir del bloque)
     with tempfile.TemporaryDirectory(prefix="jobbot_cv_") as tmp_dir:
@@ -315,60 +258,61 @@ async def compilar_cv_dinamico(
         pdf_out  = tmp / "cv.pdf"
 
         if photo_path:
-            await asyncio.to_thread(shutil.copy, photo_path, tmp / photo_path.name)
+            try:
+                await asyncio.to_thread(shutil.copy, photo_path, tmp / photo_path.name)
+            except OSError as exc:
+                raise CVCompilationError("No se pudo leer la foto del candidato") from exc
 
         # Escribir plantilla renderizada en el temp dir
         await asyncio.to_thread(
             typ_in.write_text, template_renderizado, "utf-8"
         )
 
-        # Lanzar typst compile como subproceso asíncrono.
-        # create_subprocess_exec (no shell=True) → sin inyección de comandos.
-        proc = await asyncio.create_subprocess_exec(
-            "typst", "compile",
-            str(typ_in),
-            str(pdf_out),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
+        launch = asyncio.create_task(asyncio.create_subprocess_exec(
+            "typst", "compile", "--root", str(tmp),
+            str(typ_in), str(pdf_out),
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        ))
+        try:
+            proc = await asyncio.shield(launch)
+        except asyncio.CancelledError:
+            try:
+                proc = await launch
+            except OSError:
+                pass
+            else:
+                await _stop_compile(proc)
+            raise
+        except OSError as exc:
+            raise CVCompilationError("No se pudo iniciar Typst") from exc
 
         try:
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(),
-                timeout=_COMPILE_TIMEOUT_S,
-            )
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.communicate()   # drenar pipes para evitar deadlock
-            raise CVCompilationError(
-                f"Timeout: typst compile superó {_COMPILE_TIMEOUT_S}s | "
-                f"empresa='{nombre_empresa}'"
-            )
-
-        # Verificar código de salida
+            await asyncio.wait_for(proc.wait(), timeout=_COMPILE_TIMEOUT_S)
+        except TimeoutError as exc:
+            await _stop_compile(proc)
+            raise CVCompilationError(f"Typst superó el límite de {_COMPILE_TIMEOUT_S:g} s") from exc
+        except asyncio.CancelledError:
+            await _stop_compile(proc)
+            raise
         if proc.returncode != 0:
-            stderr_text = stderr.decode("utf-8", errors="replace").strip()
             raise CVCompilationError(
-                f"typst compile falló (código {proc.returncode}) | "
-                f"empresa='{nombre_empresa}'\n"
-                f"stderr: {stderr_text[:600]}"
+                f"Typst terminó con código {proc.returncode}. Revisá la plantilla y la foto."
             )
+        try:
+            pdf_bytes = await asyncio.to_thread(pdf_out.read_bytes)
+        except OSError as exc:
+            raise CVCompilationError("Typst terminó sin generar un PDF legible") from exc
+        if not pdf_bytes.startswith(b"%PDF-") or len(pdf_bytes) > 5 * 1024 * 1024:
+            raise CVCompilationError("El CV generado debe ser un PDF de hasta 5 MB")
 
-        # Guardia extra: typst puede terminar con código 0 sin generar el PDF
-        # si hay warnings fatales en versiones antiguas
-        if not pdf_out.exists():
-            raise CVCompilationError(
-                f"typst compile terminó sin error pero no generó el PDF | "
-                f"empresa='{nombre_empresa}' | esperado: {pdf_out}"
-            )
-
-        # Leer bytes dentro del bloque with (antes de que el tempdir se destruya)
-        pdf_bytes: bytes = await asyncio.to_thread(pdf_out.read_bytes)
-
-    logger.info(
-        "CV compilado exitosamente | empresa='%s' | perfil=%s | size=%d bytes | keywords=[%s]",
-        nombre_empresa, profile.code,
-        len(pdf_bytes),
-        ", ".join(kw_efectivas),
-    )
+    logger.debug("CV compilado | perfil=%s | bytes=%d", profile.code, len(pdf_bytes))
     return pdf_bytes
+
+
+async def _stop_compile(process: asyncio.subprocess.Process) -> None:
+    try:
+        process.kill()
+    except ProcessLookupError:
+        pass
+    await process.wait()

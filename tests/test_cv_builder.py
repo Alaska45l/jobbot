@@ -13,17 +13,15 @@ from jobbot.cv import profiles
 from jobbot.cv.builder import (
     _emphasize_keywords,
     _format_sections,
-    _formatear_keywords_typst,
+    _typst_string,
     _render_markers,
 )
 from jobbot.cv.builder import compilar_cv_dinamico
 from jobbot.cv.profiles import CONTACT, PROFILES, PROFILE_ALIASES, Entry, get_profile
 
 
-def test_formatear_keywords_typst_escapes_quotes() -> None:
-    assert _formatear_keywords_typst(["Python", 'API "REST"']) == (
-        '"Python", "API \\"REST\\""'
-    )
+def test_typst_string_escapes_quotes() -> None:
+    assert _typst_string('API "REST"') == r'"API \"REST\""'
 
 
 def test_render_markers_replaces_only_original_markers() -> None:
@@ -74,9 +72,15 @@ def _pdf_tool(command: str, *args) -> str:
 
 @requires_pdf_tools
 @pytest.mark.parametrize("code", PROFILES)
-def test_cv_pdf_content_layout_and_links(tmp_path, code: str) -> None:
+def test_cv_pdf_content_layout_and_links(tmp_path, monkeypatch, code: str) -> None:
+    profile = replace(
+        PROFILES[code],
+        experience=(Entry("Práctica demostrativa", detail="Ejemplo sintético", points=("Atención de consultas",)),),
+        education=(Entry("Formación de ejemplo"),),
+        projects=(Entry("Proyecto de ejemplo", url="https://example.test/proyecto"),),
+    )
+    monkeypatch.setitem(PROFILES, code, profile)
     pdf = _compile_pdf(tmp_path, code)
-    profile = PROFILES[code]
     content = _pdf_tool("pdftotext", "-raw", pdf, "-")
     text = " ".join(content.split())
     assert profile.title in text
@@ -87,7 +91,7 @@ def test_cv_pdf_content_layout_and_links(tmp_path, code: str) -> None:
     assert "Página 1" not in text
     assert "{{ " not in text
     assert all(entry.name in text for entry in profile.experience)
-    assert all(course.title not in text for course in profile.suggested_courses)
+    assert "DEMOSTRACIÓN" in text
 
     info = _pdf_tool("pdfinfo", "-url", pdf)
     links = {line.split(maxsplit=2)[2] for line in info.splitlines()[1:]}
@@ -109,18 +113,6 @@ def test_cv_pdf_content_layout_and_links(tmp_path, code: str) -> None:
         and 0 < float(word.attrib["yMin"]) < float(word.attrib["yMax"]) < height
         for word in page.findall("{*}word")
     )
-
-    if code == "CV_Recepcion_Sanitaria":
-        assert "Ejercicio simulado" in text
-        assert "Dentalika" not in text
-    if code == "CV_Ciencia":
-        assert text.index("EDUCACIÓN") < text.index("EXPERIENCIA")
-        assert "Proyecto independiente" in text
-    if profile.education == (profiles.SECUNDARIO,):
-        assert "Educación secundaria completa" in text
-        assert "2015–2021" in text
-        assert not profile.show_portfolio and not profile.show_github
-
 
 @requires_pdf_tools
 def test_mailto_encodes_uri_separately_from_visible_email(tmp_path, monkeypatch) -> None:
@@ -165,3 +157,67 @@ def test_optional_responsible_report_requires_evidence_and_relevance(monkeypatch
     monkeypatch.setattr(profiles, "REPORTE_RESPONSABLE_REFERENCIA", "Constancia de recepción")
     assert profiles.REPORTE_RESPONSABLE not in _format_sections(profile, ["QA manual"], "")
     assert profiles.REPORTE_RESPONSABLE in _format_sections(profile, ["seguridad"], "")
+
+
+def test_private_profile_loader_does_not_expose_invalid_data(tmp_path):
+    import json
+
+    path = tmp_path / "candidate.json"
+    payload = {
+        "version": 1,
+        "contacto": {"nombre": "Candidata de prueba", "email": "candidata@example.test"},
+        "perfiles": [{"code": "CV_Barista", "title": "Barista", "skills": ["Café filtrado"]}],
+    }
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    path.chmod(0o600)
+    contact, catalog, expiry, reference = profiles.load_candidate(path)
+    assert contact["nombre"] == "Candidata de prueba"
+    assert tuple(catalog) == ("CV_Barista",)
+    assert catalog["CV_Barista"].skills == ("Café filtrado",)
+    assert expiry is reference is None
+
+    payload["carnet_vence"] = "dato confidencial inválido"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="Configuración del candidato inválida") as error:
+        profiles.load_candidate(path)
+    assert "dato confidencial" not in str(error.value)
+
+
+def test_typst_is_killed_and_reaped_on_cancel(monkeypatch):
+    from jobbot.cv import builder
+
+    async def run():
+        running = asyncio.Event()
+        finished = asyncio.Event()
+
+        class Process:
+            killed = False
+            reaped = False
+
+            async def wait(self):
+                running.set()
+                await finished.wait()
+                self.reaped = True
+
+            def kill(self):
+                self.killed = True
+                finished.set()
+
+        process = Process()
+
+        async def start(*args, **kwargs):
+            return process
+
+        async def verify():
+            pass
+
+        monkeypatch.setattr(builder, "_verificar_typst", verify)
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
+        task = asyncio.create_task(compilar_cv_dinamico("Prueba", [], "CV_Barista"))
+        await asyncio.wait_for(running.wait(), 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 2)
+        assert process.killed and process.reaped
+
+    asyncio.run(run())

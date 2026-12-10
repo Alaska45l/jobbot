@@ -20,3 +20,16 @@ cvs/*.pdf
 cvs/perfil.jpg
 cvs/template.typ
 CV_Prueba_Visual.pdf
+
+# Datos privados y artefactos generados
+.jobbot/
+.venv/
+*.egg-info/
+backups/*.db*
+jobbot.db-*
+cvs/perfil.webp
+cvs/perfil.png
+cvs/preview/*.pdf
+
+build/
+dist/

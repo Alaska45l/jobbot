@@ -98,6 +98,10 @@
   }
 ]
 
+#if {{ DEMO }} {
+  text(10pt, weight: "bold", fill: accent)[DEMOSTRACIÓN · No usar para postular]
+}
+
 #section[Perfil profesional][{{ SUMMARY }}]
 
 {{ SECTIONS }}

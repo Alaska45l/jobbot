@@ -1,9 +1,0 @@
-aiofiles
-ddgs
-playwright
-python-dotenv
-qrcode
-rich
-
-[dev]
-pytest

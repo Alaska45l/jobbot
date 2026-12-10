@@ -84,6 +84,9 @@ def coincidencias_puesto(texto: str, contexto: str = "", *, titulo_completo: boo
         perfiles.add("CV_Recepcion_Hotelera")
     if _SHOP.search(sector) and _SELLER.fullmatch(titulo):
         perfiles.add("CV_Atencion_Cliente")
+    specific_reception = perfiles & {"CV_Recepcion_Sanitaria", "CV_Recepcion_Hotelera"}
+    if specific_reception:
+        perfiles.discard("CV_FrontOffice")
     if "CV_FrontOffice" in perfiles:
         perfiles.remove("CV_FrontOffice")
         especialidades = set()

@@ -208,7 +208,9 @@ def route_company_to_cv(
     nombre: str,
     scraped_keywords: list[str] | None = None,
     scraped_job_profile: str | None = None,
-) -> str:
+    *,
+    perfil_por_defecto: str | None = DEFAULT_PROFILE,
+) -> str | None:
     """
     Determina el perfil de CV más adecuado para una empresa.
 
@@ -224,7 +226,7 @@ def route_company_to_cv(
     Las vacantes explícitas tienen prioridad sobre las señales del sector.
     """
     texto_base = f"{nombre} {descripcion}"
-    puesto = scraped_job_profile or clasificar_puesto(texto_base)
+    puesto = scraped_job_profile or clasificar_puesto(texto_base, solo_vacantes=True)
     if puesto:
         return puesto
 
@@ -247,7 +249,7 @@ def route_company_to_cv(
     # CV_Hybrid (más nicho) > CV_Admin_IT > CV_Tech (fallback)
     priority_order = ["CV_Ciencia", "CV_BackOffice", "CV_IT_QA"]
 
-    best_perfil = DEFAULT_PROFILE
+    best_perfil = perfil_por_defecto
     best_score = 0
 
     for perfil in priority_order:
@@ -264,7 +266,7 @@ def route_company_to_cv(
     return best_perfil
 
 
-def derive_puesto_objetivo(perfil_cv: str) -> str:
+def derive_puesto_objetivo(perfil_cv: str | None) -> str:
     """Retorna el título del perfil, incluso para códigos históricos."""
     return get_profile(perfil_cv).title
 

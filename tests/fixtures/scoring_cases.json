@@ -1,0 +1,20 @@
+[
+  ["vacante QA local","<title>Empresa Mar del Plata</title><h1>Buscamos QA Tester Junior</h1>",true,"CV_IT_QA"],
+  ["recepción hotelera","<h2>Incorporamos recepcionista para hotel</h2>",true,"CV_Recepcion_Hotelera"],
+  ["recepción sanitaria","<h1>Clínica local: buscamos recepcionista</h1>",true,"CV_Recepcion_Sanitaria"],
+  ["barista con tilde","<p>Se busca barista con experiencia en espresso</p>",true,"CV_Barista"],
+  ["mención comercial","<h1>Trabaja con nosotros</h1><p>Hacemos desarrollo web y QA para terceros.</p>",false,null],
+  ["correo RRHH únicamente","<a href='mailto:rrhh@example.com'>rrhh@example.com</a>",false,null],
+  ["servicio de búsqueda","<p>Buscamos mejorar la experiencia de atención al público y controlar la calidad.</p>",false,null],
+  ["negación","<p>No estamos buscando baristas en este momento.</p>",false,null],
+  ["postulación espontánea","<p>Enviá tu CV. Sumate a nuestra base de talentos.</p>",false,null],
+  ["contenido oculto","<script>const demo = 'Buscamos tester';</script><h1>Comercio local</h1>",false,null],
+  ["bloques independientes","<p>Buscamos.</p><p>Soporte IT para nuestros clientes.</p>",false,null],
+  ["vacantes separadas","<h2>Buscamos baristas.</h2><h2>Buscamos cajeros.</h2>",true,null],
+  ["sectores contradictorios","<p>Servicios para clínicas y hoteles.</p><h2>Buscamos recepcionista.</h2>",true,null],
+  ["cargo con sectores múltiples","<p>Servicios para clínicas y hoteles.</p><h2>Buscamos recepcionista para hotel.</h2>",true,"CV_Recepcion_Hotelera"],
+  ["vacante estructurada actual","<script type='application/ld+json'>{\"@type\":\"JobPosting\",\"title\":\"Cajera\",\"validThrough\":\"2099-01-01\"}</script><h1>Cajera</h1>",true,"CV_Caja_Reposicion"],
+  ["vacante estructurada vencida","<script type='application/ld+json'>{\"@type\":\"JobPosting\",\"title\":\"Cajera\",\"validThrough\":\"2000-01-01\"}</script><h1>Cajera</h1>",false,null],
+  ["contratación cargo no catalogado","<h2>Buscamos un operario industrial</h2>",true,null],
+  ["vacante soporte","<h1>Puesto: soporte IT para mesa de ayuda</h1>",true,"CV_Soporte_IT"]
+]

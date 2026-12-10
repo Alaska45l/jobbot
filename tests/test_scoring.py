@@ -10,7 +10,8 @@ from jobbot.scoring.engine import analizar_empresa
 
 def test_scoring_returns_result_for_empty_site() -> None:
     result = analizar_empresa("", dominio="example.com")
-    assert result.perfil_cv in {"CV_IT_QA", "CV_BackOffice", "CV_Ciencia"}
+    assert result.perfil_cv is None
+    assert result.score_total == 0
 
 
 def test_scoring_assigns_hybrid_for_mixed_ops_and_it() -> None:
@@ -78,3 +79,50 @@ def test_job_opening_takes_precedence_over_company_page_title() -> None:
     """
     assert analizar_empresa(html).perfil_cv == "CV_IT_QA"
     assert analyze_company_html(html).job_profile == "CV_IT_QA"
+
+
+def _evaluation_cases():
+    import json
+    from pathlib import Path
+
+    path = Path(__file__).with_name("fixtures") / "scoring_cases.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(("name", "html", "has_openings", "code"), _evaluation_cases(),
+                         ids=[item[0] for item in _evaluation_cases()])
+def test_scoring_evaluation_cases(name, html, has_openings, code):
+    result = analyze_company_html(html)
+    assert result.has_openings is has_openings
+    assert result.job_profile == code
+    score = analizar_empresa(html)
+    assert bool(score.evidencia["vacantes"]) is has_openings
+    assert score.evidencia["perfil_vacante"] == code
+
+
+def test_contact_quality_is_capped_and_records_source():
+    from jobbot.scoring.engine import scoring_to_dict
+
+    url = "https://www.example.com/empleos"
+    base = """<h1>Empresa de software en Mar del Plata</h1><h2>Buscamos QA tester</h2>
+    <a href="mailto:rrhh%40example.com">Selección</a>
+    <img src="rrhh@host.invalid"><script>const sample = 'cv@example.com';</script>"""
+    many = " ".join(f"persona{i}@example.com" for i in range(20))
+    first = analizar_empresa(base, "example.com", paginas=[(url, base)])
+    second = analizar_empresa(base + many, "example.com", paginas=[(url, base + many)])
+    assert first.score_total == second.score_total == 100
+    assert first.contactos[0].valor == "rrhh@example.com"
+    assert first.contactos[0].fuente_url == url
+    assert first.contactos[0].confianza == "verificada"
+    assert len(first.contactos) == 1
+    assert scoring_to_dict(first)["evidencia"]["dimensiones"]["calidad_contacto"] == 35
+
+
+def test_foreign_contact_and_footer_have_weak_evidence():
+    url = "https://example.com/contacto"
+    site = "<p>Trabajá con nosotros</p><p>rrhh@tercero.com</p>"
+    result = analizar_empresa(site, "example.com", paginas=[(url, site)])
+    assert result.contactos[0].confianza == "sin_verificar"
+    assert not result.evidencia["vacantes"]
+    assert result.evidencia["fuentes_carreras"] == [url]
+    assert not result.apto_envio_auto

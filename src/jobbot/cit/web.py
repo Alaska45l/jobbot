@@ -7,13 +7,11 @@ import os
 import secrets
 from contextlib import asynccontextmanager
 from datetime import datetime
-from pathlib import Path
 from urllib.parse import parse_qs
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
-from fastapi.templating import Jinja2Templates
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from jobbot.cit.application import (
     MANUAL_PROFILE, compile_application_cv, notice_keywords, prepare_draft,
@@ -25,7 +23,6 @@ from jobbot.cv.builder import CVCompilationError
 from jobbot.cv.profiles import CONTACT, PROFILES, perfil_configurado
 from jobbot.db.applications import esta_excluido
 
-_TEMPLATES = Path(__file__).with_name("templates")
 _ZONE = ZoneInfo("America/Argentina/Buenos_Aires")
 _EDITABLE = {None, "borrador", "rechazado", "obsoleto"}
 _MAX_FORM = 48 * 1024
@@ -52,28 +49,13 @@ def create_app(store: Store, profiles: frozenset[str], *, port: int, start_worke
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
-    views = Jinja2Templates(directory=str(_TEMPLATES))
+    from .site import local_app
+    from .search_web import install_search
+
+    app, views = local_app(port, lifespan)
     views.env.filters["date"] = _date
     csrf = secrets.token_urlsafe(32)
-    origin = f"http://127.0.0.1:{port}"
-
-    @app.middleware("http")
-    async def access(request: Request, call_next):
-        if request.headers.get("host") != f"127.0.0.1:{port}":
-            return PlainTextResponse("Abrí la bandeja en 127.0.0.1.", status_code=400)
-        if request.method == "POST" and (
-            request.headers.get("origin") != origin or request.headers.get("sec-fetch-site") == "cross-site"
-        ):
-            return PlainTextResponse("Origen del formulario inválido.", status_code=403)
-        response = await call_next(request)
-        response.headers.update({
-            "Cache-Control": "no-store",
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
-            "X-Content-Type-Options": "nosniff",
-            "Referrer-Policy": "same-origin",
-        })
-        return response
+    install_search(app, views)
 
     def view(request: Request, template: str, *, status_code: int = 200, **context):
         return views.TemplateResponse(

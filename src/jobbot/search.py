@@ -1,0 +1,432 @@
+"""Consulta local compartida. No inicializa bases, perfiles ni procesos de entrega."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+from collections import defaultdict
+from contextlib import closing
+from datetime import date, datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from .matching import fold, identity, matches, role_key
+from .utils.domain import normalize_http_url
+
+ZONE = ZoneInfo("America/Argentina/Buenos_Aires")
+UNKNOWN = "Sin informar"
+CITY = "Mar del Plata"
+SOURCES = ("CIT", "Web", "ATICMA")
+FILTERS = {
+    "source": SOURCES,
+    "shift": ("Completa", "Parcial", "Rotativa", UNKNOWN),
+    "age": ("1", "7", "30", UNKNOWN),
+    "channel": ("Formulario", "Correo", "WhatsApp", "Presencial", "Teléfono", UNKNOWN),
+}
+
+
+def paths():
+    root = Path(__file__).resolve().parents[2]
+    folder = root if (root / "pyproject.toml").is_file() else Path.cwd()
+    catalog = Path(os.getenv("JOBBOT_DB_PATH") or folder / "jobbot.db").expanduser()
+    cit = Path(
+        os.getenv("CIT_DB_PATH") or catalog.with_name("jobbot-cit.db")
+    ).expanduser()
+    return cit, catalog, catalog.with_name("jobbot-search.sqlite")
+
+
+def text(value):
+    if not isinstance(value, str):
+        return ""
+    return " ".join(
+        "".join(c for c in value if c.isprintable() or c.isspace()).split()
+    )[:4000]
+
+
+def strings(value):
+    values = value if isinstance(value, (list, tuple)) else [value]
+    return list(dict.fromkeys(text(v) for v in values if text(v)))
+
+
+def mapping(value):
+    if isinstance(value, dict):
+        return value
+    try:
+        result = json.loads(value) if isinstance(value, str) and value else {}
+    except (ValueError, RecursionError):
+        return {}
+    return result if isinstance(result, dict) else {}
+
+
+def day(value):
+    try:
+        if type(value) is int and value > 0:
+            return datetime.fromtimestamp(value / 1_000_000, ZONE).date().isoformat()
+        stamp = datetime.fromisoformat(text(value))
+        return (stamp.astimezone(ZONE) if stamp.tzinfo else stamp).date().isoformat()
+    except (ValueError, OSError, OverflowError):
+        return ""
+
+
+def schedule(value):
+    value = fold(text(value))
+    for pattern, label in (
+        (r"parcial|part[ _-]?time|media jornada", "Parcial"),
+        (r"complet[ao]|full[ _-]?time", "Completa"),
+        (r"rotativ", "Rotativa"),
+    ):
+        if re.search(pattern, value):
+            return label
+    return ""
+
+
+def listing(source, data, *, company="", city="", detected="", url=""):
+    evidence = text(data.get("text") or data.get("evidence") or data.get("evidencia"))
+    reference = text(data.get("reference") or data.get("referencia") or data.get("ref"))
+    if not reference:
+        hit = re.search(
+            r"\b(?:ref(?:erencia)?|código)\b[. :#-]+([\w-]*\d[\w-]*)",
+            evidence,
+            re.IGNORECASE,
+        )
+        reference = hit[1] if hit else ""
+    place = text(data.get("location") or data.get("localidad") or city)
+    if not place and CITY.casefold() in evidence.casefold():
+        place = CITY
+    channels = []
+    if data.get("physical_only") or data.get("address"):
+        channels.append("Presencial")
+    form = normalize_http_url(data.get("form_url") or data.get("formulario"))
+    if (
+        form
+        or data.get("formulario")
+        or data.get("tiene_form_solo")
+        or "formulario" in fold(evidence)
+    ):
+        channels.append("Formulario")
+    if data.get("email"):
+        channels.append("Correo")
+    if data.get("whatsapp"):
+        channels.append("WhatsApp")
+    elif data.get("phone"):
+        channels.append("Teléfono")
+    for channel in FILTERS["channel"][:-1]:
+        if fold(channel) == fold(text(data.get("canal") or data.get("channel"))):
+            channels.append(channel)
+    profiles = strings(
+        data.get("profiles")
+        or data.get("perfiles")
+        or data.get("profile")
+        or data.get("perfil_cv")
+    )
+    return {
+        "source": source,
+        "employer": text(data.get("employer") or company),
+        "role": text(
+            data.get("role")
+            or data.get("title")
+            or data.get("titulo")
+            or data.get("puesto")
+        ),
+        "reference": reference,
+        "location": place,
+        "shift": schedule(
+            data.get("shift")
+            or data.get("jornada")
+            or data.get("employmentType")
+            or evidence
+        ),
+        "modality": text(data.get("modalidad") or data.get("modality")),
+        "profiles": profiles,
+        "channels": list(dict.fromkeys(channels)),
+        "evidence": evidence,
+        "requirements": strings(data.get("requirements") or data.get("requisitos")),
+        "url": normalize_http_url(data.get("source_url") or data.get("url") or url),
+        "form": form,
+        "published": day(
+            data.get("published") or data.get("datePosted") or data.get("publicado")
+        ),
+        "detected": day(data.get("discovered") or detected),
+        "until": day(
+            data.get("validThrough") or data.get("vence") or data.get("expires")
+        ),
+        "status": fold(text(data.get("estado") or data.get("status"))),
+    }
+
+
+def catalogue(row, source):
+    outer = mapping(row.get("evidencia_scraping"))
+    evidence = mapping(outer.get("evidencia")) or outer
+    vacancies = evidence.get("vacantes", [])
+    if not isinstance(vacancies, list):
+        vacancies = []
+    common = {
+        "company": text(row.get("nombre")),
+        "city": text(row.get("ubicacion") or evidence.get("localidad_observada")),
+        "detected": row.get("fecha_scraping"),
+        "url": row.get("origen_url") or row.get("dominio"),
+    }
+    result = []
+    for vacancy in vacancies:
+        item = dict(vacancy) if isinstance(vacancy, dict) else {"title": text(vacancy)}
+        if outer.get("tiene_form_solo"):
+            item.setdefault("tiene_form_solo", True)
+        entry = listing(source, item, **common)
+        if entry["role"]:
+            result.append(entry)
+    if not result and common["company"]:
+        result.append(
+            listing(source, {"tiene_form_solo": outer.get("tiene_form_solo")}, **common)
+        )
+    return result
+
+
+def connect(path):
+    db = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=1)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA trusted_schema=OFF")
+    db.execute("PRAGMA query_only=ON")
+    return db
+
+
+def columns(db, table, wanted):
+    fields = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+    if not fields:
+        raise sqlite3.DatabaseError("Tabla ausente")
+    return ",".join(k for k in wanted.split() if k in fields)
+
+
+def local_cit(path):
+    with closing(connect(path)) as db:
+        names = columns(
+            db,
+            "cit_notices",
+            "id role text employer profile email phone whatsapp address physical_only evidence discarded reason historical discovered",
+        )
+        # Discovery and publication come from separate records.
+        linked = (
+            db.execute(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('cit_posts','cit_post_notices')"
+            ).fetchone()[0]
+            == 2
+        )
+        links = defaultdict(list)
+        if linked:
+            for row in db.execute("""SELECT n.notice_id, p.published, p.url
+                FROM cit_post_notices n JOIN cit_posts p ON p.id=n.post_id WHERE p.ready=1 ORDER BY p.published DESC"""):
+                links[row[0]].append((row[1], row[2]))
+        for row in db.execute(f"SELECT {names} FROM cit_notices ORDER BY id"):
+            record = dict(row)
+            if (
+                record.get("discarded")
+                or record.get("reason") == "Publicidad"
+                or not text(record.get("role"))
+            ):
+                continue
+            posts = links.get(record["id"], [] if linked else [(None, "")])
+            if posts:
+                item = listing(
+                    "CIT", dict(record, published=posts[0][0]), url=posts[0][1]
+                )
+                item["other_urls"] = [
+                    normalize_http_url(u) for _, u in posts[1:] if normalize_http_url(u)
+                ]
+                yield item
+
+
+def local_catalogue(path):
+    with closing(connect(path)) as db:
+        fields = columns(
+            db,
+            "empresas",
+            "nombre dominio ubicacion origen_url fecha_scraping fuente evidencia_scraping estado_scraping",
+        )
+        for row in db.execute(f"SELECT {fields} FROM empresas ORDER BY nombre"):
+            record = dict(row)
+            source = "ATICMA" if fold(text(record.get("fuente"))) == "aticma" else "Web"
+            yield from catalogue(record, source)
+
+
+def consolidate(rows, today):
+    groups, index, possible = [], defaultdict(list), defaultdict(list)
+    for row in rows:
+        key = identity(row)
+        candidates = (
+            [g for g in index[key] if all(matches(old, row) for old in g["origins"])]
+            if all(key)
+            else []
+        )
+        if len(candidates) == 1:
+            candidates[0]["origins"].append(row)
+            continue
+        group = {"origins": [row], "review": bool(candidates)}
+        groups.append(group)
+        if all(key):
+            index[key].append(group)
+        if key[0] and key[1]:
+            possible[key[:2]].append(group)
+    for bucket in possible.values():
+        if len(bucket) > 1 and (
+            any(not identity(g["origins"][0])[2] for g in bucket)
+            or len({identity(g["origins"][0])[2] for g in bucket}) < len(bucket)
+        ):
+            for g in bucket:
+                g["review"] = True
+    for group in groups:
+        origins = group["origins"]
+
+        def values(field, origins=origins):
+            return strings([o[field] for o in origins])
+
+        def choices(field, origins=origins):
+            return strings([v for o in origins for v in o[field]])
+
+        profiles = choices("profiles")
+        published = max(values("published"), default="")
+        detected = max(values("detected"), default="")
+        statuses = set()
+        for o in origins:
+            if o["status"] in (
+                "vencido",
+                "vencida",
+                "cerrado",
+                "cerrada",
+                "expired",
+                "closed",
+            ) or (o["until"] and o["until"] < today.isoformat()):
+                statuses.add("Vencida")
+            elif o["until"] or o["status"] in ("vigente", "active", "abierta"):
+                statuses.add("Vigente")
+        status = (
+            next(iter(statuses))
+            if len(statuses) == 1
+            else ("Revisar" if statuses else "Sin confirmar")
+        )
+        group.update(
+            {
+                k: next(iter(values(k)), "")
+                for k in ("role", "employer", "location", "shift", "reference")
+            }
+        )
+        group.update(
+            sources=values("source"),
+            channels=choices("channels") or [UNKNOWN],
+            profiles=profiles,
+            profile=profiles[0] if len(profiles) == 1 else "Elegir manualmente",
+            published=published,
+            detected=detected,
+            status=status,
+            review=group["review"] or status == "Revisar",
+            days=(today - date.fromisoformat(published)).days if published else None,
+        )
+    return groups
+
+
+def query_key(value):
+    # Search synonyms never provide evidence for merging two roles.
+    return re.sub(r"\brepositor(?:a|as|es)?\b", "reposicion", role_key(value))
+
+
+def search(
+    q="",
+    city=CITY,
+    source="",
+    channel="",
+    shift="",
+    age="",
+    section="jobs",
+    *,
+    today=None,
+):
+    today = today or datetime.now(ZONE).date()
+    filters = {"source": source, "channel": channel, "shift": shift, "age": age}
+    if section not in ("jobs", "companies") or any(
+        v and v not in FILTERS[k] for k, v in filters.items()
+    ):
+        raise ValueError("Filtro inválido")
+    cit, catalog, cache = paths()
+    rows, warnings = [], []
+    for path, reader, label in (
+        (cit, local_cit, "CIT"),
+        (catalog, local_catalogue, "Web y ATICMA"),
+    ):
+        try:
+            if path.is_file():
+                rows.extend(list(reader(path)))
+            else:
+                warnings.append(label + " sin base local.")
+        except (sqlite3.Error, OSError, ValueError):
+            warnings.append(label + " sin lectura local. Revisá la base.")
+    from .search_refresh import cached
+
+    extra, states = cached(cache)
+    for label, state in states.items():
+        if state["error"]:
+            warnings.append(label + " · " + state["error"])
+
+    # A partial public refresh must never erase other roles at this employer.
+    def origin_key(v):
+        return (
+            v["source"],
+            identity(v),
+            v["url"],
+            v["location"],
+            v["shift"],
+            v["evidence"],
+        )
+
+    refreshed = {origin_key(v) for v in extra if v["url"]}
+    rows = [v for v in rows if origin_key(v) not in refreshed] + extra
+    if not os.getenv("ATICMA_FILE") and not states.get("ATICMA", {}).get("error"):
+        warnings.append("ATICMA sin archivo configurado para importar.")
+    terms = [
+        query_key(term)
+        for term in re.split(r"[,;\n]|\s+o\s+", q, flags=re.IGNORECASE)
+        if fold(term)
+    ]
+    groups = consolidate(rows, today)
+
+    def keep(g):
+        if bool(g["role"]) != (section == "jobs"):
+            return False
+        if terms and not any(
+            t in query_key(g["role"] + " " + g["employer"]) for t in terms
+        ):
+            return False
+        if city and (
+            not g["location"]
+            and fold(city) != fold(CITY)
+            or g["location"]
+            and fold(city) not in fold(g["location"])
+        ):
+            return False
+        if (
+            source
+            and source not in g["sources"]
+            or channel
+            and channel not in g["channels"]
+        ):
+            return False
+        if shift and shift != (g["shift"] or UNKNOWN):
+            return False
+        if age == UNKNOWN:
+            return g["days"] is None
+        return not age or (g["days"] is not None and 0 <= g["days"] <= int(age))
+
+    items = sorted(
+        filter(keep, groups),
+        key=lambda g: (g["published"] or g["detected"], g["role"], g["employer"]),
+        reverse=True,
+    )
+    companies = sum(not g["role"] for g in groups)
+    return {
+        "items": items,
+        "warnings": warnings,
+        "states": states,
+        "total": len(items),
+        "jobs": len(groups) - companies,
+        "companies": companies,
+        "sources": len({v["source"] for v in rows}),
+    }

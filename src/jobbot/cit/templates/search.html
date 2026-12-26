@@ -1,0 +1,141 @@
+{% extends "base.html" %}
+{% block title %}Centro de mando{% endblock %}
+{% block layout %}
+<style>
+:root{--orange:#ff783e;--mint:#84debd;--background:#111214;--surface:#1b1c20;--line:#34353b;--ink:#efece7;--quiet:#b0afb4}
+body{font-size:13px} a{text-decoration:none}a:hover{text-decoration:underline}
+h1{font-size:clamp(23px,2.4vw,34px);letter-spacing:-.045em;line-height:1.12}
+h2{font-size:16px}h3{font-size:14px}em{color:var(--orange);font-style:normal}small{font-size:12px;color:var(--quiet)}
+details,summary,label,form{padding:0;margin:0;border:0}
+:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
+aside{position:fixed;inset:0 auto 0 0;width:212px;padding:25px 16px 20px;background:#17181b;border-right:1px solid var(--line);display:flex;flex-direction:column}
+.logo{font-size:23px;font-weight:bold;letter-spacing:-1px;padding-left:8px}
+aside nav{display:grid;gap:5px;margin-top:43px}
+aside nav a,.mobile a{color:#c9c8cc;padding:11px 14px;display:block;border-radius:7px}
+nav a[aria-current]{background:#37241f;color:#ff905e;box-shadow:inset 0 0 0 1px #67402e}
+nav b{font-size:16px;margin-right:8px}nav small{margin:0 12px 9px;letter-spacing:2px}
+.foot{margin-top:auto;padding:12px;line-height:2}
+.mint,.foot{color:var(--mint)}.mobile{display:none}
+.desk{margin-left:212px}header.bar{height:58px;border-bottom:1px solid var(--line);padding:0 3.6%;display:flex;align-items:center;justify-content:space-between;color:var(--quiet)}
+main.board{max-width:1410px;margin:auto;padding:24px 3.6% 50px;min-width:0}
+.hero{position:relative;overflow:hidden;border:1px solid var(--line);background:var(--surface);border-radius:10px 10px 0 0;min-height:108px;padding:18px 23px;display:flex;flex-direction:column;justify-content:center;gap:9px}
+.coast{position:absolute;right:0;bottom:0;width:500px;height:auto;max-width:57%}
+.hero>*:not(svg){position:relative;width:fit-content}
+.eyebrow{letter-spacing:1.4px;color:var(--orange);font-size:11px;font-weight:bold}
+.find{border:1px solid var(--line);border-top:none;padding:17px 22px;background:#18191c;border-radius:0 0 10px 10px}
+.inputs,.filters{display:grid;grid-template-columns:minmax(0,2.2fr) minmax(0,1fr) auto;gap:13px;align-items:end}
+.find label{font-size:12px;color:var(--quiet);min-width:0}
+.find input:not([type=hidden]),.find select,.pick{display:block;width:100%;margin:5px 0 0;padding:10px 12px;border:1px solid #46474d;border-radius:6px;font-size:14px;height:44px;color:var(--ink);font-weight:400;background:#121316}
+.find input::placeholder{color:#949398}
+button,.action{border-radius:6px;min-height:44px;white-space:nowrap}
+.find button{padding-inline:24px;font-size:14px}
+.filters{grid-template-columns:repeat(4,minmax(0,1fr)) auto;margin-top:11px;gap:10px}
+.find select{height:35px;font-size:12px;padding:5px}
+.clear{font-size:12px;color:var(--mint);padding-bottom:6px}
+.actions,.section-title,.paginator{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.actions{margin:14px 0}.action{border:1px solid #535258;color:var(--ink);background:var(--surface);font-weight:400;font-size:12px;min-height:36px}
+.action:hover{color:var(--orange);background:#31231f}.actions summary,.sources summary{color:var(--mint)}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:18px 0}
+.stat,.results{border:1px solid var(--line);border-radius:9px;background:var(--surface)}
+.stat{padding:12px 17px;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.stat strong{font-size:23px}.stat span{color:#cfced3}.stat i{color:var(--orange);font-style:normal;margin-right:7px}
+.section-title{padding:15px 18px}.results{overflow:hidden}
+.row{border-top:1px solid var(--line)}
+.row .cells,.labels{display:grid;grid-template-columns:minmax(0,2fr) 1fr 1fr 1fr 1.1fr 15px;align-items:center;gap:12px;padding:14px 18px;color:var(--ink);overflow-wrap:anywhere}
+.row .cells:hover,.row[open] .cells{background:#22242a}
+.row summary{display:block;list-style:none;width:100%}.row summary::-webkit-details-marker{display:none}
+.row .cells:after{content:'+';font-size:19px;color:var(--orange)}
+.row[open] .cells:after{content:'−'}
+.labels{background:#202125;color:var(--quiet);padding-block:9px;font-size:11px;text-transform:uppercase;letter-spacing:1px}
+.row small,.row strong{display:block}.row strong{font-size:14px}
+.tag{display:inline-block;border-radius:4px;border:1px solid #494950;background:#25262c;color:#d6d5db;padding:3px 6px;margin:2px 0;font-size:11px}
+.tag.Vigente{border-color:#34544a;background:#1d302c;color:var(--mint)}.tag.Vencida,.warn{color:#ffac89}
+.more,.empty,.sources{padding:18px;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.more{background:#141519;line-height:1.75}.more article+article{border-top:1px dashed #46474b;margin-top:14px;padding-top:14px}
+.more a,.paginator a{color:var(--mint);text-decoration:underline}.pick{width:auto;max-width:100%}
+.empty{padding:38px 18px;text-align:center}.empty p{color:var(--quiet);margin:8px 0}.sources{margin-top:18px;line-height:1.9}.paginator{padding:12px 18px}
+@media(max-width:1050px){aside{width:170px}.desk{margin-left:170px}.logo{font-size:20px}.stat{flex-direction:column;align-items:start}.labels{display:none}.row .cells{grid-template-columns:2fr 1fr 1fr}.coast{max-width:50%}}
+@media(max-width:800px){aside{display:none}.desk{margin:0}.mobile{display:block}.mobile summary{color:var(--ink);font-weight:bold}.mobile nav{position:absolute;top:50px;background:#1b1c20;padding:8px;border:1px solid #494950;border-radius:8px;z-index:3}.crumb{display:none}.hero{padding:14px;min-height:88px}.coast{width:48%}.inputs{grid-template-columns:1fr 1fr}.inputs label:first-child{grid-column:1/-1}.filters{grid-template-columns:1fr 1fr}.find{padding:14px}.stats{gap:6px}.stat{padding:10px;font-size:11px}.stat i{display:none}.row .cells{grid-template-columns:1fr 1fr;gap:7px}.row .cells>span:first-child{grid-column:1/-1}.row .cells:after{position:absolute;right:8px;top:8px}.row .cells{position:relative;padding-right:25px}.eyebrow{font-size:9px}.board .hero h1{max-width:55%}header.bar{height:50px}.find input:not([type=hidden]){font-size:16px;min-width:0}.find button{padding-inline:8px}main.board{padding-top:14px}}
+@media(max-width:500px){.hero{min-height:96px}.coast{width:56%;max-width:56%}.stat span{font-size:10px}.hero h1{font-size:21px}.stats{margin-top:13px}.stat strong{font-size:20px}}
+</style>
+{% macro nav() %}
+<nav aria-label="Secciones"><small>GENERAL</small>
+<a href="{{link(section='jobs')}}" {% if params.section=='jobs' %}aria-current="page"{% endif %}><b>▤</b> Vacantes</a>
+<a href="{{link(section='companies')}}" {% if params.section=='companies' %}aria-current="page"{% endif %}><b>▦</b> Empresas</a>
+<a href="#fuentes"><b>⌁</b> Fuentes</a></nav>
+{% endmacro %}
+<aside><a class="logo" href="/buscar"><em>^</em>•ᴥ•<em>^</em> Job<em>Bot</em></a>{{nav()}}
+<div class="foot">● Modo local<br><small>Sin envíos</small></div></aside>
+<div class="desk"><header class="bar">
+<details class="mobile"><summary>☰ Job<em>Bot</em></summary>{{nav()}}</details>
+<span class="crumb"><em>~</em> / jobbot / <strong>buscar</strong></span><span class="mint">● Local · Sin envíos</span>
+</header>
+<main class="board">
+<div class="hero">{% include "coast.html" %}<div class="eyebrow">// BÚSQUEDA LOCAL</div><h1>Centro de mando<em>_</em></h1></div>
+<form class="find" method="get" action="/buscar">
+<input type="hidden" name="section" value="{{params.section}}">
+<div class="inputs"><label>{{'¿Qué trabajo buscás?' if params.section=='jobs' else '¿Qué empresa buscás?'}}
+<input name="q" value="{{params.q}}" placeholder="Caja, reposición o atención al cliente" maxlength="240" type="search"></label>
+<label>Localidad<input name="city" value="{{params.city}}" placeholder="Todas" maxlength="240"></label>
+<button type="submit">⌕ Buscar</button></div>
+<div class="filters">
+{% for key,label in [('source','Fuente'),('shift','Jornada'),('age','Antigüedad publicada'),('channel','Canal')] %}
+<label>{{label}}<select name="{{key}}"><option value="">Todas</option>
+{% for choice in filters[key] %}<option {% if params[key]==choice %}selected{% endif %} value="{{choice}}">{{('Hasta '+choice+' días') if key=='age' and choice!=unknown else choice}}</option>{% endfor %}
+</select></label>{% endfor %}
+<a class="clear" href="/buscar?section={{params.section}}&amp;city=">Limpiar filtros</a></div></form>
+<div class="actions">
+{% if enabled %}<form id="refresh" method="post" action="{{link(page=page)|replace('/buscar?', '/buscar/actualizar?')}}"><input type="hidden" name="token" value="{{token}}">
+<button class="action">↻ Actualizar fuentes</button>
+{% if 'ATICMA' in enabled %}<button class="action" name="only" value="ATICMA">Importar ATICMA</button>{% endif %}<span role="status" class="mint" hidden>Actualizando fuentes…</span></form>
+<script nonce="{{request.state.search_nonce}}">
+const form = document.getElementById("refresh")
+const progress = form.querySelector('[role="status"]')
+form.addEventListener("submit", event => {
+  if (!progress.hidden) event.preventDefault()
+  progress.hidden = false
+})
+window.addEventListener("pageshow", () => {progress.hidden = true})
+</script>
+{% else %}<a class="mint" href="#fuentes">Configurar actualización de fuentes ↓</a>{% endif %}
+<a class="{{'warn' if warnings else 'mint'}}" href="#fuentes">{{ ('1 aviso de fuentes' if warnings|length==1 else warnings|length ~ ' avisos de fuentes') if warnings else 'Estado de fuentes' }} ↓</a>
+</div>
+<div class="stats">
+<div class="stat"><span><i>⌕</i>Resultados</span><strong class="mint">{{total}}</strong></div>
+<div class="stat"><span><i>▤</i>Vacantes</span><strong>{{jobs}}</strong></div>
+<div class="stat"><span><i>▦</i>Empresas</span><strong>{{companies}}</strong></div>
+</div>
+<div class="results"><div class="section-title"><h2>{{'Vacantes' if params.section=='jobs' else 'Empresas sin vacante'}}<em>_</em></h2><small>{{sources}} fuentes con datos</small></div>
+{% if rows %}<div class="labels"><span>Puesto / Empresa</span><span>Localidad</span><span>Estado</span><span>Origen</span><span>Canal</span><span></span></div>
+{% for row in rows %}
+<details class="row"><summary><span class="cells">
+<span><strong>{{row.role or row.employer}}</strong><small>{{row.employer if row.role else 'Sin puesto anunciado'}}{% if row.review %} · <em>Revisar coincidencia</em>{% endif %}</small>
+{% if row.role %}<small>CV · {{row.profile}}</small>{% endif %}</span>
+<span>{{row.location or unknown}}</span>
+<span><span class="tag {{row.status if row.status in ['Vigente','Vencida'] else ''}}">{{row.status if row.role else 'Directorio'}}</span><small>{{row.shift or unknown}}</small></span>
+<span class="mint">{{row.sources|join(' + ')}}</span>
+<span>{{row.channels|join(' · ')}}</span>
+</span></summary>
+<div class="more">
+{% for item in row.origins %}
+<article><h3><em>{{item.source}}</em> · {{item.reference or 'Sin referencia'}}</h3>
+<p>Publicado · {{item.published or unknown}}　 Detectado · {{item.detected or unknown}}</p>
+<p>Modalidad · {{item.modality or unknown}}　 Hasta · {{item.until or unknown}}</p>
+<p>Requisitos · {{item.requirements|join(' · ') or unknown}}</p>
+<p>{{item.evidence or 'Sin extracto disponible'}}</p>
+{% for href in [item.url,item.form] + (item.other_urls or []) %}{% if href %}<a href="{{href}}" target="_blank" rel="noopener noreferrer">{{'Abrir formulario' if href==item.form else 'Ver origen'}} ↗</a> {% endif %}{% endfor %}</article>
+{% endfor %}
+{% if row.role and row.profiles|length!=1 %}<label>Elegir perfil para esta vista (no se guarda)<input class="pick" autocomplete="off" list="profiles-{{loop.index}}" maxlength="64"><datalist id="profiles-{{loop.index}}">{% for profile in row.profiles %}<option>{{profile}}</option>{% endfor %}</datalist></label>{% endif %}
+</div>
+</details>{% endfor %}
+{% else %}<div class="empty"><h3>{{'Sin coincidencias' if jobs or companies else 'Todavía no hay avisos locales'}}</h3>
+<p>Probá con otro puesto, quitá filtros o revisá las fuentes disponibles.</p><a href="/buscar?city=" class="mint">Ver todas las vacantes →</a></div>{% endif %}
+{% if pages>1 %}<div class="paginator">{% if page>1 %}<a href="{{link(page=page-1)}}">← Anterior</a>{% endif %}{{page}} / {{pages}}{% if page<pages %}<a href="{{link(page=page+1)}}">Siguiente →</a>{% endif %}</div>{% endif %}
+</div>
+<section id="fuentes" class="sources"><h2>Fuentes locales</h2>
+<p>La búsqueda usa las copias locales. Las fechas desconocidas no acreditan vigencia.</p>
+{% if enabled %}<p>Actualización manual · {{enabled|join(' · ')}}</p>{% else %}<p>Actualización desactivada. Elegí las fuentes públicas con JOBBOT_SEARCH_SOURCES al iniciar el servidor.</p>{% endif %}
+{% for name, state in states.items() %}<p>{{name}} · Última actualización correcta {{state.stamp or unknown}}</p>{% endfor %}
+{% for warning in warnings %}<p class="warn">{{warning}}</p>{% endfor %}</section>
+</main></div>
+{% endblock %}

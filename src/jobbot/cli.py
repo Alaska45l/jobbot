@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sqlite3
+import sys
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,6 +22,8 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Ejemplos\n"
+            '  jobbot search "caja, reposición"\n'
+            "  jobbot search --serve\n"
             "  jobbot --dork-scrape --concurrencia 2\n"
             "  jobbot --mail --dry-run --min-score 55\n"
             "  jobbot --mail --empresa 42\n"
@@ -117,6 +120,13 @@ def _run_catalogue(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["search"]:
+        # Legacy collectors import cv.profiles, which otherwise opens a personal file.
+        import os
+        os.environ["JOBBOT_CANDIDATE_FILE"] = ""
+        from .search_cli import run
+        run(sys.argv[2:])
+        return
     parser = build_parser()
     args = parser.parse_args()
     validate_args(parser, args)

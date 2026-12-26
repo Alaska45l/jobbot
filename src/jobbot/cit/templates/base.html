@@ -137,15 +137,18 @@
   </style>
 </head>
 <body>
+{% block layout %}
 <header class="shell toolbar">
   <a class="brand" href="/">JOB-BOT <span>//</span> CIT</a>
   <span class="station">Mar del Plata</span>
 </header>
 <nav class="shell sections" aria-label="Secciones de Postulaciones">
+  <a href="/buscar">Buscar en todas</a>
   <a href="/"{% if section == 'avisos' %} aria-current="page"{% endif %}>Avisos</a>
   <a href="/presenciales"{% if section == 'presenciales' %} aria-current="page"{% endif %}>Entregas presenciales</a>
   <a href="/descartados"{% if section == 'descartados' %} aria-current="page"{% endif %}>Descartados</a>
 </nav>
 <main class="shell">{% block main %}{% endblock %}</main>
+{% endblock %}
 </body>
 </html>

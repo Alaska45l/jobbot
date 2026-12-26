@@ -33,3 +33,6 @@ cvs/preview/*.pdf
 
 build/
 dist/
+
+# Caché local de la búsqueda unificada
+jobbot-search.sqlite*

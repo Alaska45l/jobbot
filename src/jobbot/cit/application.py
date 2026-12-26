@@ -17,6 +17,7 @@ from jobbot.cv.builder import compilar_cv_dinamico
 from jobbot.cv.profiles import CONTACT, PROFILES, perfil_configurado
 from jobbot.cv.routing import palabras_en
 from jobbot.outreach.mailer import ConfigSMTP, construir_mime
+from jobbot.outreach.templates import detalle_para_correo
 from jobbot.outreach.transport import enviar_smtp
 
 MANUAL_PROFILE = "CV_Atencion_Cliente"
@@ -31,6 +32,10 @@ _KEYWORD_ALIASES = {
     "reposición": ("repositor", "repositora", "reposición de góndolas"),
     "atención al cliente": ("atención al público",),
     "terminales POS": ("posnet", "terminal POS"),
+    "atención telefónica": ("atención por teléfono", "atención de llamadas"),
+    "reprogramación de turnos": ("gestión de turnos", "asignación de turnos", "manejo de turnos"),
+    "reproducción de errores": ("reproducción de bugs", "reproducir fallos"),
+    "registro de incidencias": ("documentación de incidencias", "registro de incidentes"),
 }
 _LOCAL_TERMS = {
     "CV_Barista": ("preparación de espresso", "control de insumos", "despacho de café"),
@@ -66,6 +71,8 @@ def review_notice(row: sqlite3.Row) -> dict:
         if hint:
             notice.update(email_hint=hint, evidence=notice["evidence"] or evidence)
     address = channels.address
+    if not address and row["section"] == "presenciales":
+        address = delivery_address(row["text"])
     if not address and row["address"]:
         address = delivery_address(f"Dirección: {row['address']}")
     notice["delivery_address"] = address
@@ -93,19 +100,21 @@ async def compile_application_cv(notice: Mapping | sqlite3.Row, profile: str) ->
 
 
 def suggested_message(notice: Mapping | sqlite3.Row, profile: str, name: str, sender: str) -> tuple[str, str]:
-    keywords = notice_keywords(notice, profile)[:2]
-    matches = f" En mi CV incluyo {' y '.join(keywords)}." if keywords else ""
-    role = notice["role"] if notice["profile"] == profile else ""
-    subject = notice["subject"] or (f"Postulación - {role}" if role else "Postulación - Bolsa de Trabajo CIT")
-    greeting = f"Hola, equipo de {notice['employer']}:" if notice["employer"] else "Hola:"
+    cv = PROFILES[profile]
+    role = notice["role"]
+    subject = notice["subject"] or f"Postulación - {role or cv.title}"
+    greeting = f"Hola, equipo de {notice['employer']}," if notice["employer"] else "Hola,"
     opening = (
-        f"Me postulo para el puesto de {role}, publicado en la Bolsa de Trabajo CIT."
-        if role else "Me interesa la vacante publicada en la Bolsa de Trabajo CIT."
+        f"Les escribo por el aviso publicado para el puesto de {role}."
+        if role else "Vi el aviso publicado y me interesa postularme."
     )
-    body = (
-        f"{greeting}\n\n{opening}{matches}\n\n"
-        f"Adjunto mi CV y quedo a disposición para conversar sobre la búsqueda.\n\n{name}\n{sender}"
-    )
+    summary = cv.summary if perfil_configurado(profile) else ""
+    body = "\n\n".join(filter(None, (
+        greeting, opening,
+        detalle_para_correo(summary, notice_keywords(notice, profile)),
+        "Les adjunto mi CV. Quedo a disposición para conversar sobre el puesto. Gracias por su tiempo.",
+        "\n".join(filter(None, (name, sender))),
+    )))
     return subject, body
 
 

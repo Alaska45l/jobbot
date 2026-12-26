@@ -24,7 +24,7 @@ from jobbot.cit.application import send
 from jobbot.cit.extract import email_suggestion, extract_notice, read_channels
 from jobbot.cit.ocr import Line, check_ocr, read_image
 from jobbot.cit.source import Post
-from jobbot.cit.store import Conflict, Draft, Store, now_us
+from jobbot.cit.store import DAY, Conflict, Draft, Store, now_us
 from jobbot.outreach.mailer import ConfigSMTP
 
 BLOG_URL = f"https://{source.BLOG}/2026/12/avisos.html"
@@ -113,16 +113,21 @@ def test_classifies_headlines_separately_from_requirements(text, profile):
 
 
 def test_only_qualified_notice_keywords_personalize_the_mail(monkeypatch):
-    from jobbot.cit.application import notice_keywords, suggested_message
+    from jobbot.cit import application
     from jobbot.cv.profiles import PROFILES
 
     profile = PROFILES["CV_Barista"]
     skills = ("calibración del molino",)
-    monkeypatch.setitem(PROFILES, profile.code, replace(profile, skills=skills, emphasis=skills))
+    monkeypatch.setattr(application, "perfil_configurado", lambda _: True)
+    monkeypatch.setitem(PROFILES, profile.code, replace(
+        profile, summary="Experiencia en barra de cafetería.", skills=skills, emphasis=skills,
+    ))
     notice = asdict(extract_notice(_lines(f"{FLYER}\nCalibración del molino y licencia de conducir")))
-    assert notice_keywords(notice, "CV_Barista") == ("calibración del molino",)
-    subject, body = suggested_message(notice, "CV_Barista", "Prueba", SENDER)
+    assert application.notice_keywords(notice, "CV_Barista") == ("calibración del molino",)
+    subject, body = application.suggested_message(notice, "CV_Barista", "Prueba", SENDER)
     assert subject == "BARISTA-23" and "calibración del molino" in body
+    assert "Tengo experiencia en barra de cafetería" in body and "aviso publicado" in body
+    assert "Bolsa de Trabajo CIT" not in body
     assert "licencia de conducir" not in body and "atención al público" not in body
 
 
@@ -226,11 +231,17 @@ def test_only_exclusive_hand_delivery_is_separated(body, physical, whatsapp):
 def test_channel_migration_reclassifies_legacy_notices_without_queuing(store):
     physical = _ingest(store, _post(text="Buscamos Barista\nACERCA TU CURRICULUM VITAE AQUÍ\nINDEPENDENCIA 1085"))
     mixed = _ingest(store, _post("mixed", text=f"{FLYER}\nPresentar CV personalmente en Estrada 5280"))
+    phone = _ingest(store, _post("phone", text="Buscamos Barista\nTel: 0223 499 0000"))
+    other = _ingest(store, _post("form", text="Buscamos Barista\nTel: 0223 499 0000\nPostulate por el formulario"))
     with store.connect() as conn:
+        conn.execute("UPDATE cit_notices SET phone = '' WHERE id = ?", (phone,))
         conn.execute("ALTER TABLE cit_notices DROP COLUMN physical_only")
+        conn.execute("ALTER TABLE cit_notices DROP COLUMN phone_only")
+        conn.execute("ALTER TABLE cit_notices DROP COLUMN section_override")
     store.init()
-    assert [row["id"] for row in store.list_notices(1, physical_only=True)] == [physical]
-    assert [row["id"] for row in store.list_notices(1, physical_only=False)] == [mixed]
+    assert [row["id"] for row in store.list_notices(1, section="presenciales")] == [physical]
+    assert [row["id"] for row in store.list_notices(1, section="telefono")] == [phone]
+    assert [row["id"] for row in store.list_notices(1, section="avisos")] == [other, mixed]
     assert store.status_counts()["queued"] == 0
 
 
@@ -326,12 +337,39 @@ def test_preview_double_confirm_and_parallel_claim(store):
     assert store.claim(frozenset(), daily_limit=12, interval=0) is None
 
 
+def test_dispatch_pause_matches_the_rolling_limit_and_send_interval(store, monkeypatch):
+    now = initial = int(time())
+    monkeypatch.setattr("jobbot.cit.store.time", lambda: now)
+    notice = _ingest(store, _post())
+    token = store.save_draft(notice, _draft())
+    store.confirm(notice, token)
+    with store.connect() as conn:
+        conn.executemany("""
+            INSERT INTO cit_attempts (notice_id, token, started, outcome) VALUES (?, ?, ?, ?)
+        """, [(notice, token, initial - DAY + 10, "aceptado"),
+              (notice, token, initial - DAY + 20, "rechazado"),
+              (notice, token, initial - 10, "temporal")])
+
+    pause = store.dispatch_pause(daily_limit=2, interval=0)
+    assert pause.daily_limit_reached and pause.until == initial + 21
+    assert store.dispatch_pause(daily_limit=2, interval=60).until == initial + 50
+    now = initial + 20
+    assert store.claim(BARISTA, daily_limit=2, interval=0) is None
+    now = initial + 21
+    pause = store.dispatch_pause(daily_limit=2, interval=60)
+    assert not pause.daily_limit_reached and pause.until == initial + 50
+    assert store.claim(BARISTA, daily_limit=2, interval=60) is None
+    now = initial + 50
+    assert store.dispatch_pause(daily_limit=2, interval=60) is None
+    assert store.claim(BARISTA, daily_limit=2, interval=60)["notice_id"] == notice
+
+
 def test_discard_cancels_pending_send_and_restore_requires_manual_review(store):
     notice = _ingest(store, _post())
     token = store.save_draft(notice, _draft())
     store.confirm(notice, token)
     store.set_discarded(notice, True)
-    assert not store.list_notices(1) and store.list_notices(1, discarded=True)[0]["id"] == notice
+    assert not store.list_notices(1) and store.list_notices(1, section="descartados")[0]["id"] == notice
     assert store.get_notice(notice)["status"] == "obsoleto" and store.status_counts()["queued"] == 0
     assert store.claim(BARISTA, daily_limit=12, interval=0) is None
     with pytest.raises(Conflict):
@@ -543,8 +581,11 @@ def test_bandeja_builds_whatsapp_draft_and_maps_links_for_delivery(store, monkey
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8765") as browser:
             inbox = await browser.get("/")
             onsite = await browser.get("/presenciales")
+            phones = await browser.get("/telefono")
             assert f'href="/avisos/{walk_in}"' not in inbox.text
+            assert f'href="/avisos/{whatsapp}"' not in inbox.text
             assert f'href="/avisos/{whatsapp}"' not in onsite.text
+            assert f'href="/avisos/{whatsapp}"' in phones.text
             assert 'href="/presenciales" aria-current="page"' in onsite.text
             assert f'href="/avisos/{walk_in}/cv"' in onsite.text
             maps = unescape(re.search(r'href="(https://www.google.com/maps/[^\"]+)"', onsite.text)[1])
@@ -554,6 +595,7 @@ def test_bandeja_builds_whatsapp_draft_and_maps_links_for_delivery(store, monkey
             assert pdf.content == b"%PDF-CV_Caja_Reposicion"
 
             chat_page = await browser.get(f"/avisos/{whatsapp}")
+            assert "Preparar correo" not in chat_page.text
             chat = unescape(re.search(r'href="(https://wa.me/[^\"]+)"', chat_page.text)[1])
             assert urlsplit(chat).path == "/5492235550123"
             text, = parse_qs(urlsplit(chat).query)["text"]
@@ -599,5 +641,175 @@ def test_bandeja_discards_restores_and_shows_uncertain_email_without_prefill(sto
             restored = await browser.post(f"/avisos/{notice}/restaurar", data={"csrf": csrf}, headers={"Origin": origin})
             assert restored.headers["location"] == "/descartados"
             assert f'href="/avisos/{notice}"' in (await browser.get("/")).text
+
+    asyncio.run(check())
+
+
+def test_bandeja_moves_notices_between_tabs_and_keeps_the_manual_choice(store):
+    httpx = pytest.importorskip("httpx")
+    pytest.importorskip("fastapi")
+
+    from jobbot.cit.web import create_app
+
+    notice = _ingest(store, _post(text=f"{FLYER}\nDirección: Av. Colón 1234"))
+    phone = _ingest(store, _post("phone", text="Buscamos Repositor\nTel: 0223 499 0000"))
+    mixed = _ingest(store, _post("mixed", text=f"{FLYER}\nTel: 0223 499 0000"))
+    token = store.save_draft(notice, _draft())
+    app = create_app(store, frozenset(), port=8765, start_workers=False)
+    origin = "http://127.0.0.1:8765"
+    link = f'href="/avisos/{notice}"'
+
+    async def check():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=origin) as browser:
+            inbox = await browser.get("/")
+            assert link in inbox.text and f'href="/avisos/{mixed}"' in inbox.text
+            assert f'href="/avisos/{phone}"' not in inbox.text
+            assert f'href="/avisos/{phone}"' in (await browser.get("/telefono")).text
+            call_page = await browser.get(f"/avisos/{phone}")
+            assert 'href="tel:+542234990000"' in call_page.text and "Preparar correo" not in call_page.text
+            csrf = re.search(r'name="csrf" value="([^"]+)"', inbox.text)[1]
+            move = f"/avisos/{notice}/mover"
+            data = {"csrf": csrf, "section": "telefono"}
+            headers = {"Origin": origin}
+            assert (await browser.post(move, data=data)).status_code == 403
+            assert (await browser.post(move, data={**data, "section": "historial"}, headers=headers)).status_code == 400
+            assert (await browser.post(move, data=data, headers=headers)).headers["location"] == "/telefono"
+            assert link in (await browser.get("/telefono")).text
+            assert link not in (await browser.get("/")).text
+            assert "Verificá el número" in (await browser.get(f"/avisos/{notice}")).text
+            assert (await browser.post(f"/avisos/{notice}/preparar", data={"csrf": csrf}, headers=headers)).status_code == 409
+            assert (await browser.post(f"/avisos/{notice}/confirmar", data={"csrf": csrf, "token": token}, headers=headers)).status_code == 409
+            assert (await browser.post(move, data={**data, "section": "presenciales"}, headers=headers)).headers["location"] == "/presenciales"
+            store.init()
+            onsite = await browser.get("/presenciales")
+            assert link in onsite.text and "Ver en Google Maps" in onsite.text
+            assert link not in (await browser.get("/telefono")).text
+            assert (await browser.post(move, data={**data, "section": "automatica"}, headers=headers)).headers["location"] == "/"
+            assert link in (await browser.get("/")).text
+            assert (await browser.get(f"/avisos/{notice}/previa/{token}")).status_code == 200
+
+    asyncio.run(check())
+
+
+def test_history_only_shows_accepted_email_even_if_the_source_is_replaced(store):
+    httpx = pytest.importorskip("httpx")
+    pytest.importorskip("fastapi")
+
+    from jobbot.cit.web import create_app
+
+    post = _post()
+    notice = _ingest(store, post)
+    refused = _ingest(store, _post("refused", text=f"{FLYER}\nTurno mañana."))
+    store.confirm(refused, store.save_draft(refused, _draft("<refused@example.com>")))
+    rejected = store.claim(BARISTA, daily_limit=12, interval=0)
+    store.finish_attempt(rejected, "rechazado", "Rechazo simulado")
+    store.confirm(notice, store.save_draft(notice, _draft()))
+    with pytest.raises(Conflict):
+        store.move_notice(notice, "telefono")
+    app = create_app(store, frozenset(), port=8765, start_workers=False)
+    link = f'href="/avisos/{notice}"'
+
+    async def check():
+        origin = "http://127.0.0.1:8765"
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=origin) as browser:
+            inbox = await browser.get("/")
+            assert link in inbox.text
+            assert link not in (await browser.get("/historial")).text
+            attempt = store.claim(BARISTA, daily_limit=12, interval=0)
+            store.finish_attempt(attempt, "aceptado", "SMTP simulado")
+            replacement = replace(post, updated=post.updated + 1)
+            assert store.begin_post(replacement)
+            store.finish_post(replacement, {})
+            history = await browser.get("/historial")
+            assert link in history.text and RECIPIENT in history.text and "BARISTA-23" in history.text
+            assert f'href="/avisos/{refused}"' not in history.text
+            assert link not in (await browser.get("/")).text
+            detail = await browser.get(f"/avisos/{notice}")
+            assert 'href="/historial" aria-current="page"' in detail.text
+            assert "Enviado" in detail.text and "Preparar correo" not in detail.text
+            assert f'/avisos/{notice}/mover' not in detail.text
+
+    asyncio.run(check())
+
+
+def test_bandeja_explains_the_pause_for_pending_emails(store, monkeypatch):
+    httpx = pytest.importorskip("httpx")
+    pytest.importorskip("fastapi")
+
+    from jobbot.cit.web import _date, create_app
+
+    now = int(time())
+    monkeypatch.setattr("jobbot.cit.store.time", lambda: now)
+    notice = _ingest(store, _post())
+    token = store.save_draft(notice, _draft())
+    store.confirm(notice, token)
+    oldest = now - DAY + 3600
+    with store.connect() as conn:
+        conn.executemany("""
+            INSERT INTO cit_attempts (notice_id, token, started, outcome) VALUES (?, ?, ?, 'aceptado')
+        """, [(notice, token, oldest + offset * 60) for offset in range(service.DAILY_LIMIT)])
+    app = create_app(store, frozenset(), port=8765, start_workers=False)
+
+    async def check():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8765") as browser:
+            for path in ("/", f"/avisos/{notice}"):
+                response = await browser.get(path)
+                assert response.status_code == 200
+                assert f"límite de {service.DAILY_LIMIT} intentos en 24 horas" in response.text
+                assert _date((oldest + DAY + 1) * 1_000_000) in response.text
+
+    asyncio.run(check())
+
+
+def test_bandeja_personalizes_the_manual_profile_and_can_refresh_a_draft(store, monkeypatch):
+    httpx = pytest.importorskip("httpx")
+    pytest.importorskip("fastapi")
+
+    from jobbot.cit import application
+    from jobbot.cit.web import create_app
+
+    summaries = {
+        "CV_Barista": "Experiencia en barra de cafetería. Preparo bebidas con máquina espresso.",
+        "CV_Soporte_IT": "Trabajo con Windows y Linux. Resuelvo incidencias de conectividad.",
+    }
+    for code, summary in summaries.items():
+        monkeypatch.setitem(application.PROFILES, code, replace(application.PROFILES[code], summary=summary))
+    monkeypatch.setattr(application, "perfil_configurado", lambda code: code in summaries)
+    monkeypatch.setenv("SMTP_USER", SENDER)
+
+    async def compile_pdf(_employer, _keywords, *, perfil_cv, **_kwargs):
+        return f"%PDF-{perfil_cv}".encode()
+
+    monkeypatch.setattr(application, "compilar_cv_dinamico", compile_pdf)
+    notice = _ingest(store, _post(text=f"Buscamos personal\nEnviar CV a {RECIPIENT}"))
+    old = replace(_draft(), subject="Asunto guardado", body="Mi texto editado", filename="CV_elegido.pdf")
+    old_token = store.save_draft(notice, old)
+    origin = "http://127.0.0.1:8765"
+    app = create_app(store, frozenset(), port=8765, start_workers=False)
+    path = f"/avisos/{notice}"
+
+    async def check():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=origin) as browser:
+            saved = await browser.get(path)
+            assert "Mi texto editado" in saved.text and "Regenerar asunto y mensaje" in saved.text
+            fresh = await browser.get(path, params={"perfil": "CV_Barista", "sugerencia": "true"})
+            assert "máquina espresso" in fresh.text and "Mi texto editado" not in fresh.text
+            assert f'value="{RECIPIENT}"' in fresh.text and 'value="CV_elegido.pdf"' in fresh.text
+            assert store.preview(notice, old_token)["body"] == old.body
+
+            selected = await browser.get(path, params={"perfil": "CV_Soporte_IT"})
+            assert selected.status_code == 200 and "Trabajo con Windows y Linux" in selected.text
+            assert "máquina espresso" not in selected.text and "Mi texto editado" not in selected.text
+            csrf = re.search(r'name="csrf" value="([^"]+)"', selected.text)[1]
+            subject = unescape(re.search(r'name="subject"[^>]+value="([^"]+)"', selected.text)[1])
+            body = unescape(re.search(r'name="body"[^>]*>(.*?)</textarea>', selected.text, re.S)[1])
+            assert "Help Desk" in subject and "aviso publicado" in body
+            preview = await browser.post(f"{path}/preparar", headers={"Origin": origin}, data={
+                "csrf": csrf, "profile": "CV_Soporte_IT", "recipient": RECIPIENT,
+                "subject": subject, "body": body, "filename": "CV.pdf",
+            })
+            assert preview.status_code == 303
+            assert (await browser.get(preview.headers["location"] + "/cv")).content == b"%PDF-CV_Soporte_IT"
+            assert store.preview(notice)["body"] == body
 
     asyncio.run(check())

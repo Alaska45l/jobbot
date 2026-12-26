@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import re
+
 from jobbot.cv.profiles import PROFILES, get_profile
+from jobbot.cv.routing import palabras_en
 
 
 ASUNTOS_POR_PERFIL = {
@@ -113,6 +116,26 @@ def asuntos_para_perfil(perfil_cv: str | None) -> tuple[str, ...]:
     return ASUNTOS_POR_PERFIL[normalizar_perfil_cv(perfil_cv)]
 
 
+def detalle_para_correo(resumen: str, coincidencias: tuple[str, ...] = ()) -> str:
+    """Usa frases completas del CV y evita reiterar coincidencias ya mencionadas."""
+    frases = re.split(r"(?<=[.!?])\s+", " ".join(resumen.split()), maxsplit=2)
+    detalle = frases[0] if len(frases[0]) <= 320 else ""
+    if detalle and len(frases) > 1 and len(detalle) + len(frases[1]) < 320:
+        detalle = f"{detalle} {frases[1]}"
+    if detalle.startswith("Experiencia en "):
+        detalle = f"Tengo {detalle[0].lower()}{detalle[1:]}"
+    elif detalle.startswith(("Orientada a ", "Orientado a ")):
+        detalle = f"Estoy {detalle[0].lower()}{detalle[1:]}"
+    if detalle and detalle[-1] not in ".!?":
+        detalle += "."
+
+    faltantes = tuple(termino for termino in coincidencias if not palabras_en(detalle, (termino,)))[:2]
+    if faltantes:
+        foco = f"En el CV adjunto destaco {' y '.join(faltantes)}."
+        return " ".join(part for part in (detalle, foco) if part)
+    return detalle
+
+
 def _limpiar_rubro(rubro: str | None) -> str:
     if not rubro:
         return ""
@@ -136,7 +159,7 @@ def variables_email_para_perfil(
     profile = get_profile(perfil_cv)
     return {
         "linea_encaje": f"Me postulo para búsquedas vinculadas con {profile.title.lower()}.",
-        "detalle_perfil": profile.summary,
+        "detalle_perfil": detalle_para_correo(profile.summary),
         "fortaleza_perfil": "",
         "contexto_empresa": contexto_empresa_para_perfil(profile.code, rubro),
     }

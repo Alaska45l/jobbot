@@ -54,8 +54,8 @@
     .ticket h3 {font-size:.95rem; min-width:0}
     .ticket h3 a {text-decoration:none; overflow-wrap:anywhere}
     .ticket h3 a::after {content:""; position:absolute; inset:0}
-    .physical-ticket h3 a::after {content:none}
-    .physical-ticket .actions {margin-top:.27rem; font-size:.77rem}
+    .contact-ticket h3 a::after {content:none}
+    .contact-ticket .actions {margin-top:.27rem; font-size:.77rem}
     .ticket small,.ticket .reason {display:block; color:var(--quiet); font-size:.75rem; font-weight:400}
     .ticket .reason {margin-top:.2rem}
     .ticket-profile {min-width:0; font-size:.82rem; overflow-wrap:anywhere}
@@ -103,6 +103,8 @@
     .notice-action {position:relative; z-index:1}
     .ticket .notice-action {margin-top:.45rem}
     .compact {padding:.2rem .55rem; font-size:.76rem}
+    .move-notice {gap:.35rem}
+    .move-notice select {width:auto; max-width:100%; margin:0}
     .profile-picker {display:grid; grid-template-columns:minmax(0,1fr) auto; gap:0 .65rem; align-items:end}
     .profile-picker label {margin-bottom:.5rem}
     .profile-picker button {margin-bottom:.5rem}
@@ -142,9 +144,9 @@
   <span class="station">Mar del Plata</span>
 </header>
 <nav class="shell sections" aria-label="Secciones de Postulaciones">
-  <a href="/"{% if section == 'avisos' %} aria-current="page"{% endif %}>Avisos</a>
-  <a href="/presenciales"{% if section == 'presenciales' %} aria-current="page"{% endif %}>Entregas presenciales</a>
-  <a href="/descartados"{% if section == 'descartados' %} aria-current="page"{% endif %}>Descartados</a>
+  {% for key, (path, label) in sections.items() %}
+    <a href="{{ path }}"{% if section == key %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
 </nav>
 <main class="shell">{% block main %}{% endblock %}</main>
 </body>

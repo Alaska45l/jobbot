@@ -17,8 +17,8 @@ from jobbot.cit.application import (
     MANUAL_PROFILE, compile_application_cv, notice_keywords, prepare_draft,
     review_notice, sender_address, suggested_filename, suggested_message, suggested_whatsapp, whatsapp_url,
 )
-from jobbot.cit.service import collect_forever, dispatch_forever
-from jobbot.cit.store import Conflict, Store
+from jobbot.cit.service import DAILY_LIMIT, SEND_INTERVAL, collect_forever, dispatch_forever
+from jobbot.cit.store import MOVE_SECTIONS, Conflict, Store
 from jobbot.cv.builder import CVCompilationError
 from jobbot.cv.profiles import CONTACT, PROFILES, perfil_configurado
 from jobbot.db.applications import esta_excluido
@@ -26,6 +26,14 @@ from jobbot.db.applications import esta_excluido
 _ZONE = ZoneInfo("America/Argentina/Buenos_Aires")
 _EDITABLE = {None, "borrador", "rechazado", "obsoleto"}
 _MAX_FORM = 48 * 1024
+_SECTIONS = {
+    "avisos": ("/", "Avisos"),
+    "telefono": ("/telefono", "Teléfono"),
+    "presenciales": ("/presenciales", "Entregas presenciales"),
+    "historial": ("/historial", "Historial"),
+    "descartados": ("/descartados", "Descartados"),
+}
+_SECTION_BY_PATH = {path: section for section, (path, _) in _SECTIONS.items()}
 
 
 def _date(microseconds: int | None) -> str:
@@ -55,12 +63,15 @@ def create_app(store: Store, profiles: frozenset[str], *, port: int, start_worke
     app, views = local_app(port, lifespan)
     views.env.filters["date"] = _date
     csrf = secrets.token_urlsafe(32)
-    install_search(app, views)
+    install_search(app, views, cit_path=store.path, sections=_SECTIONS)
 
     def view(request: Request, template: str, *, status_code: int = 200, **context):
         return views.TemplateResponse(
             request=request, name=template,
-            context={"csrf": csrf, "profiles": PROFILES, "fallback_profile": MANUAL_PROFILE, **context},
+            context={
+                "csrf": csrf, "profiles": PROFILES, "fallback_profile": MANUAL_PROFILE, "sections": _SECTIONS,
+                "daily_limit": DAILY_LIMIT, **context,
+            },
             status_code=status_code,
         )
 
@@ -77,6 +88,9 @@ def create_app(store: Store, profiles: frozenset[str], *, port: int, start_worke
         if notice["profile"] and profile != notice["profile"]:
             raise HTTPException(409, "El aviso tiene otro perfil detectado. Volvé a abrir el formulario.")
         return profile
+
+    def can_prepare_email(notice) -> bool:
+        return notice["section"] == "avisos" and bool(notice["source_url"]) and notice["status"] in _EDITABLE
 
     async def form(request: Request) -> dict[str, str]:
         if request.headers.get("content-type", "").split(";", 1)[0] != "application/x-www-form-urlencoded":
@@ -97,7 +111,9 @@ def create_app(store: Store, profiles: frozenset[str], *, port: int, start_worke
             raise HTTPException(403, "Formulario vencido. Volvé a abrir la bandeja.")
         return values
 
-    def render_notice(request: Request, notice, *, requested=None, values=None, error="", status_code=200):
+    def render_notice(request: Request, notice, *, requested=None, regenerate=False, values=None, error="", status_code=200):
+        can_edit = can_prepare_email(notice)
+        direct = notice["section"] in ("avisos", "telefono") and bool(notice["source_url"])
         name = os.getenv("SENDER_NAME") or CONTACT["nombre"]
         mail = os.getenv("SMTP_USER")
         sender_error = ""
@@ -106,7 +122,7 @@ def create_app(store: Store, profiles: frozenset[str], *, port: int, start_worke
         except ValueError:
             address = ""
             sender_error = "Configurá una dirección válida en SMTP_USER."
-        saved = store.preview(notice["id"]) if notice["status"] == "borrador" else None
+        saved = store.preview(notice["id"]) if can_edit and notice["status"] == "borrador" else None
         stale = bool(saved and notice["profile"] and saved["profile"] != notice["profile"])
         profile = select_profile(notice, requested or (saved["profile"] if saved and not stale else None))
         subject, body = suggested_message(notice, profile, name, address)
@@ -116,42 +132,62 @@ def create_app(store: Store, profiles: frozenset[str], *, port: int, start_worke
         }
         if saved and not stale and saved["profile"] == profile:
             defaults = {key: saved[key] for key in defaults}
-        whatsapp_body = suggested_whatsapp(notice, profile, name) if not notice["discarded"] and notice["source_url"] and notice["whatsapp"] else ""
+            if regenerate:
+                defaults.update(subject=subject, body=body)
+        whatsapp_body = suggested_whatsapp(notice, profile, name) if direct and notice["whatsapp"] else ""
+        pause = store.dispatch_pause(daily_limit=DAILY_LIMIT, interval=SEND_INTERVAL) if notice["status"] == "pendiente" else None
         return view(
             request, "notice.html", status_code=status_code, notice=notice, email=address, name=name,
             values=defaults if values is None else values,
             saved=saved if not stale and saved and saved["profile"] == profile else None, stale=stale,
-            can_edit=not notice["discarded"] and bool(notice["source_url"]) and notice["status"] in _EDITABLE,
+            can_edit=can_edit,
             smtp_ready=bool(address and all(os.getenv(key) for key in ("SMTP_HOST", "SMTP_USER", "SMTP_PASS"))),
-            error=error or sender_error, selected_profile=profile, keywords=notice_keywords(notice, profile),
+            error=error or (sender_error if can_edit else ""), selected_profile=profile, keywords=notice_keywords(notice, profile),
             whatsapp_body=whatsapp_body, whatsapp_link=whatsapp_url(notice["phone"], whatsapp_body) if whatsapp_body else "",
-            section="descartados" if notice["discarded"] else "presenciales" if notice["physical_only"] else "avisos",
+            section=notice["section"], dispatch_pause=pause, regenerated=regenerate,
         )
 
     @app.get("/", response_class=HTMLResponse)
+    @app.get("/telefono", response_class=HTMLResponse)
     @app.get("/presenciales", response_class=HTMLResponse)
+    @app.get("/historial", response_class=HTMLResponse)
     @app.get("/descartados", response_class=HTMLResponse)
     def index(request: Request, page: int = 1):
         if not 1 <= page <= 10000:
             raise HTTPException(400, "Página inválida")
-        physical = request.url.path == "/presenciales"
-        discarded = request.url.path == "/descartados"
-        notices = store.list_notices(page, physical_only=None if discarded else physical, discarded=discarded)
+        section = _SECTION_BY_PATH[request.url.path]
+        notices = store.list_notices(page, section=section)
+        counts = store.status_counts()
+        pause = store.dispatch_pause(daily_limit=DAILY_LIMIT, interval=SEND_INTERVAL) if section == "avisos" and counts["queued"] else None
         return view(
             request, "index.html", notices=[review_notice(row) for row in notices[:50]], page=page,
-            more=len(notices) == 51, automatic=profiles, counts=store.status_counts(), physical=physical, archived=discarded,
-            section="descartados" if discarded else "presenciales" if physical else "avisos",
+            more=len(notices) == 51, automatic=profiles, counts=counts, section=section, dispatch_pause=pause,
         )
 
     @app.get("/avisos/{notice_id}", response_class=HTMLResponse)
-    def detail(request: Request, notice_id: int, perfil: str | None = None):
-        return render_notice(request, get_notice(notice_id), requested=perfil)
+    def detail(request: Request, notice_id: int, perfil: str | None = None, sugerencia: bool = False):
+        return render_notice(request, get_notice(notice_id), requested=perfil, regenerate=sugerencia)
+
+    @app.post("/avisos/{notice_id}/mover")
+    async def move(request: Request, notice_id: int):
+        destination = (await form(request)).get("section")
+        if destination not in (*MOVE_SECTIONS, "automatica"):
+            raise HTTPException(400, "Sección de avisos inválida.")
+        await asyncio.to_thread(get_notice, notice_id)
+        try:
+            await asyncio.to_thread(store.move_notice, notice_id, None if destination == "automatica" else destination)
+        except Conflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        updated = await asyncio.to_thread(get_notice, notice_id)
+        return RedirectResponse(_SECTIONS[updated["section"]][0], status_code=303)
 
     @app.post("/avisos/{notice_id}/descartar")
     @app.post("/avisos/{notice_id}/restaurar")
     async def change_discarded(request: Request, notice_id: int):
         await form(request)
         notice = await asyncio.to_thread(get_notice, notice_id)
+        if notice["section"] == "historial":
+            raise HTTPException(409, "La postulación ya figura en el historial.")
         discarded = request.url.path.endswith("/descartar")
         try:
             await asyncio.to_thread(store.set_discarded, notice_id, discarded)
@@ -159,12 +195,13 @@ def create_app(store: Store, profiles: frozenset[str], *, port: int, start_worke
             return render_notice(request, notice, error=str(exc), status_code=409)
         if not discarded:
             return RedirectResponse("/descartados", status_code=303)
-        return RedirectResponse("/presenciales" if notice["physical_only"] else "/", status_code=303)
+        return RedirectResponse(_SECTIONS[notice["section"]][0], status_code=303)
 
     @app.get("/avisos/{notice_id}/cv")
     async def offline_cv(notice_id: int, perfil: str | None = None, descargar: bool = False):
         notice = await asyncio.to_thread(get_notice, notice_id)
-        if notice["discarded"] or not notice["source_url"] or not (notice["physical_only"] or notice["whatsapp"]):
+        direct = notice["section"] in MOVE_SECTIONS or (notice["section"] == "avisos" and notice["whatsapp"])
+        if not notice["source_url"] or not direct:
             raise HTTPException(404, "Este aviso no tiene un CV para entrega directa")
         profile = select_profile(notice, perfil)
         try:
@@ -178,7 +215,7 @@ def create_app(store: Store, profiles: frozenset[str], *, port: int, start_worke
     async def prepare(request: Request, notice_id: int):
         values = await form(request)
         notice = await asyncio.to_thread(get_notice, notice_id)
-        if notice["discarded"] or notice["status"] not in _EDITABLE or not notice["source_url"]:
+        if not can_prepare_email(notice):
             raise HTTPException(409, "El aviso cambió o ya tiene una postulación")
         profile = select_profile(notice, values.get("profile"))
         try:
@@ -199,6 +236,8 @@ def create_app(store: Store, profiles: frozenset[str], *, port: int, start_worke
         if draft is None:
             raise HTTPException(409, "La vista previa cambió, venció o ya fue confirmada.")
         notice = get_notice(notice_id)
+        if not can_prepare_email(notice):
+            raise HTTPException(409, "El aviso ya no admite un borrador por correo.")
         if notice["profile"] and draft["profile"] != notice["profile"]:
             raise HTTPException(409, "Volvé a generar el correo con el perfil detectado para este aviso.")
         return draft
@@ -207,7 +246,7 @@ def create_app(store: Store, profiles: frozenset[str], *, port: int, start_worke
     def preview(request: Request, notice_id: int, token: str):
         notice = get_notice(notice_id)
         return view(request, "preview.html", notice=notice, draft=get_draft(notice_id, token),
-                    section="presenciales" if notice["physical_only"] else "avisos")
+                    section=notice["section"])
 
     @app.get("/avisos/{notice_id}/previa/{token}/cv")
     def pdf(notice_id: int, token: str):
@@ -219,9 +258,6 @@ def create_app(store: Store, profiles: frozenset[str], *, port: int, start_worke
         values = await form(request)
         token = values.get("token", "")
         draft = await asyncio.to_thread(get_draft, notice_id, token)
-        notice = await asyncio.to_thread(get_notice, notice_id)
-        if notice["physical_only"]:
-            raise HTTPException(409, "El aviso indica entrega presencial.")
         if not perfil_configurado(draft["profile"]) or await asyncio.to_thread(esta_excluido, draft["recipient"]):
             raise HTTPException(409, "Verificá los datos privados del perfil y la lista de destinatarios excluidos.")
         try:

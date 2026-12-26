@@ -17,6 +17,9 @@ def role_key(value: str) -> str:
 
 
 def reference_key(value: str) -> str:
+    # Keep punctuation and leading zeroes significant. Only ignore spacing
+    # around internal hyphens, without rewriting the source evidence.
+    value = re.sub(r"(?<=\w)\s*-\s*(?=\w)", "-", value)
     return (
         "" if value in ("s/n", "n/a", "sin referencia", "sin informar", "-") else value
     )

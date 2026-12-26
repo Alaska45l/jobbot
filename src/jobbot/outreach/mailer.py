@@ -27,7 +27,7 @@ from jobbot.db.applications import (
 )
 from jobbot.db.manager import get_asuntos_usados_by_empresa, get_connection
 from jobbot.outreach.addresses import validar_destinatario
-from jobbot.outreach.templates import asuntos_para_perfil
+from jobbot.outreach.templates import asuntos_para_perfil, detalle_para_correo
 from jobbot.outreach.transport import enviar_smtp
 from jobbot.utils.domain import extract_domain
 
@@ -103,12 +103,13 @@ async def _construir_email(
     perfil = cv_profiles.get_profile(perfil_cv)
     opciones = [template.format(nombre_empresa=empresa) for template in asuntos_para_perfil(perfil_cv)]
     asunto = next((value for value in opciones if value not in asuntos_usados), opciones[0])
-    cuerpo = (
-        f"Hola, equipo de {empresa}:\n\n"
-        f"Soy {config.sender_name}. Me interesa presentar mi candidatura en el área de {perfil.title.lower()}.\n\n"
-        f"{perfil.summary}\n\n"
-        f"Adjunto mi CV. Gracias por considerar mi perfil.\n\n{config.sender_name}\n{config.user}"
-    )
+    cuerpo = "\n\n".join(filter(None, (
+        f"Hola, equipo de {empresa},",
+        f"Soy {config.sender_name} y quisiera presentarles mi CV para oportunidades de {perfil.title.lower()}.",
+        detalle_para_correo(perfil.summary) if cv_profiles.perfil_configurado(perfil.code) else "",
+        "Les adjunto mi CV. Quedo a disposición para conversar. Gracias por su tiempo.",
+        f"{config.sender_name}\n{config.user}",
+    )))
     if perfil.show_portfolio and cv_profiles.CONTACT.get("portfolio"):
         cuerpo += f"\nWeb: https://{cv_profiles.CONTACT['portfolio']}"
     keywords = [rubro] if rubro else []

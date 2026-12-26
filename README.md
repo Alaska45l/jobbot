@@ -1,8 +1,20 @@
-# JobBot
+# JobBot 3.0
 
 Descubrimiento y revisión de oportunidades laborales en Mar del Plata. JobBot analiza sitios públicos, directorios empresariales y avisos del CIT con reglas locales. Permite revisar la procedencia, elegir un CV y confirmar una postulación individual. SQLite guarda el trabajo y Typst genera los documentos en el equipo.
 
 ![Mascota JobBot y estética del tablero](docs/assets/jobbot-tui.png)
+
+## Abrir el buscador en Linux
+
+Desde la carpeta del proyecto, ejecutá `sh iniciar-buscador.sh`. La primera vez instala las dependencias en `.venv`. Abrí [el centro de mando](http://127.0.0.1:8766/buscar) y pulsá **Actualizar fuentes** para consultar avisos públicos recientes del CIT. Para leer imágenes instalá Tesseract con español e inglés. La consulta de fuentes es manual y el buscador no pone en marcha envíos. Una instalación nueva empieza vacía.
+
+Para trabajar con el catálogo existente, exportá `JOBBOT_DB_PATH` y `CIT_DB_PATH` con rutas absolutas antes de iniciar. El buscador no lee `.env`. Usá `JOBBOT_SEARCH_SOURCES="" sh iniciar-buscador.sh` para deshabilitar la actualización. Consultá [Búsqueda unificada](BUSQUEDA.md) para Web y ATICMA.
+
+Desde la misma carpeta podés repetir la búsqueda en la terminal.
+
+```sh
+.venv/bin/jobbot search "caja, reposición o atención al cliente" --ocultar-vencidas
+```
 
 ## Instalación
 

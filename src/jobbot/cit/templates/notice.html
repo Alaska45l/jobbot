@@ -2,12 +2,12 @@
 {% from "notice_action.html" import notice_action %}
 {% block title %}{{ notice.role or "Aviso" }}{% endblock %}
 {% block main %}
-<a class="breadcrumb" href="{{ '/descartados' if notice.discarded else '/presenciales' if notice.physical_only else '/' }}">← {{ 'Descartados' if notice.discarded else 'Entregas presenciales' if notice.physical_only else 'Bandeja de avisos' }}</a>
+<a class="breadcrumb" href="{{ sections[section][0] }}">← {{ sections[section][1] }}</a>
 <div class="detail-lead">
   <h1>{{ notice.role or "Puesto por confirmar" }}</h1>
   <div class="row detail-meta">
-    <span class="status" data-status="{{ 'descartado' if notice.discarded else notice.status or 'revision' }}">
-      {{ 'Descartado' if notice.discarded else notice.status|capitalize if notice.status else 'Por revisar' }}
+    <span class="status" data-status="{{ 'descartado' if section == 'descartados' else notice.status or 'revision' }}">
+      {{ 'Enviado' if section == 'historial' else 'Descartado' if section == 'descartados' else notice.status|capitalize if notice.status else 'Por revisar' }}
     </span>
     {% if notice.employer %}<span>{{ notice.employer }}</span>{% endif %}
     {% if notice.published %}<time class="quiet">{{ notice.published|date }}</time>{% endif %}
@@ -27,7 +27,7 @@
         {% if notice.email %}<dt>Correo detectado</dt><dd>{{ notice.email }}</dd>{% endif %}
         {% if notice.email_hint %}<dt>Correo por verificar</dt><dd><code>{{ notice.email_hint }}</code></dd>{% endif %}
         {% if notice.phone %}
-          <dt>Teléfono</dt><dd>{% if whatsapp_link or notice.physical_only %}{{ notice.phone }}{% else %}<a href="tel:{{ notice.phone }}">{{ notice.phone }}</a>{% endif %}</dd>
+          <dt>Teléfono</dt><dd>{% if whatsapp_link or section != 'avisos' %}{{ notice.phone }}{% else %}<a href="tel:{{ notice.phone }}">{{ notice.phone }}</a>{% endif %}</dd>
         {% endif %}
         {% if notice.subject %}<dt>Asunto indicado</dt><dd>{{ notice.subject }}</dd>{% endif %}
       </dl>
@@ -36,7 +36,7 @@
       <div class="actions">
         {% if notice.source_url %}<a href="{{ notice.source_url }}" target="_blank" rel="noopener noreferrer">Publicación original ↗</a>{% endif %}
         {% if notice.image_url %}<a href="{{ notice.image_url }}" target="_blank" rel="noopener noreferrer">Imagen original ↗</a>{% endif %}
-        {% if notice.source_url and notice.maps_url and not notice.physical_only %}
+        {% if notice.source_url and notice.maps_url and section != 'presenciales' %}
           <a href="{{ notice.maps_url }}" target="_blank" rel="noopener noreferrer">Ver en Google Maps ↗</a>
         {% endif %}
       </div>
@@ -49,12 +49,14 @@
           <dt>Destinatario</dt><dd>{{ notice.queued_recipient }}</dd>
           <dt>Asunto</dt><dd>{{ notice.queued_subject }}</dd>
           {% if notice.queued_profile in profiles %}<dt>Perfil utilizado</dt><dd>{{ profiles[notice.queued_profile].title }}</dd>{% endif %}
+          {% if notice.sent_at %}<dt>Envío</dt><dd><time>{{ notice.sent_at|date }}</time></dd>{% endif %}
         </dl>
+        {% include "dispatch_pause.html" %}
       </section>
     {% endif %}
   </div>
   <div>
-    {% if notice.source_url and notice.physical_only and not notice.discarded %}
+    {% if notice.source_url and section == 'presenciales' %}
       <section class="panel">
         <h2 class="panel-title">CV para entregar</h2>
         <p class="system"><strong>{{ profiles[selected_profile].title }}</strong></p>
@@ -77,9 +79,20 @@
           <a href="/avisos/{{ notice.id }}/cv?perfil={{ selected_profile }}&amp;descargar=true">Descargar CV para adjuntar</a>
         </div>
       </section>
+    {% elif notice.source_url and section == 'telefono' %}
+      <section class="panel">
+        <h2 class="panel-title">Contacto telefónico</h2>
+        <p class="system"><strong>{{ profiles[selected_profile].title }}</strong></p>
+        {% if not notice.profile %}{% include "profile_picker.html" %}{% endif %}
+        <div class="actions">
+          {% if notice.phone %}<a href="tel:{{ notice.phone }}">Llamar al {{ notice.phone }}</a>
+          {% else %}<p class="quiet">Verificá el número en la publicación original.</p>{% endif %}
+          <a href="/avisos/{{ notice.id }}/cv?perfil={{ selected_profile }}&amp;descargar=true">Descargar CV</a>
+        </div>
+      </section>
     {% endif %}
     {% if can_edit %}
-      {% if whatsapp_link or notice.physical_only %}
+      {% if whatsapp_link %}
         <details class="panel email-alternative"{% if error %} open{% endif %}>
           <summary>Preparar correo</summary>
       {% else %}
@@ -87,7 +100,7 @@
           <h2 class="panel-title">Preparar correo</h2>
       {% endif %}
       <p class="system"><strong>{{ profiles[selected_profile].title }}</strong>{{ name }}{% if email %} · {{ email }}{% endif %}</p>
-      {% if not notice.profile and not whatsapp_link and not notice.physical_only %}{% include "profile_picker.html" %}{% endif %}
+      {% if not notice.profile and not whatsapp_link %}{% include "profile_picker.html" %}{% endif %}
       {% if keywords %}
         <div class="message"><small>Coincidencias con tu CV</small>
           <ul class="keywords">{% for keyword in keywords %}<li>{{ keyword }}</li>{% endfor %}</ul>
@@ -105,10 +118,13 @@
         <label>Nombre del PDF <input required name="filename" maxlength="128" value="{{ values.filename or '' }}"></label>
         <div class="actions">
           <button type="submit">Previsualizar correo</button>
-          {% if saved %}<a href="/avisos/{{ notice.id }}/previa/{{ saved.token }}">Vista previa guardada</a>{% endif %}
+          {% if saved %}
+            <a href="/avisos/{{ notice.id }}/previa/{{ saved.token }}">Vista previa guardada</a>
+            {% if not regenerated %}<a href="/avisos/{{ notice.id }}?perfil={{ selected_profile }}&amp;sugerencia=true">Regenerar asunto y mensaje</a>{% endif %}
+          {% endif %}
         </div>
       </form>
-      {% if whatsapp_link or notice.physical_only %}</details>{% else %}</section>{% endif %}
+      {% if whatsapp_link %}</details>{% else %}</section>{% endif %}
     {% endif %}
   </div>
 </div>

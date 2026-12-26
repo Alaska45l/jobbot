@@ -386,3 +386,70 @@ def test_search_cli_does_not_load_candidate(sample, monkeypatch):
         text=True,
     )
     assert json.loads(output)["states"]["ATICMA"]["error"] == ""
+
+
+def test_spaced_reference_preserves_origin_and_discriminates_codes(sample):
+    from jobbot.search import listing
+
+    with closing(sqlite3.connect(sample[0])) as db, db:
+        db.execute("UPDATE cit_notices SET text='Ref. FS - 21, jornada parcial'")
+    items = search("caja")["items"]
+    assert len(items) == 1
+    cit, web = items[0]["origins"]
+    assert cit["reference"] == "FS - 21" and web["reference"] == "FS-21"
+    assert not matches(cit, dict(web, reference="FS-021"))
+    assert not matches(cit, dict(web, reference="FS21"))
+    assert not matches(cit, dict(web, employer="Otra"))
+    assert listing("CIT", {"text": "Ref. FS-21-B para caja"})["reference"] == "FS-21-B"
+
+
+def test_hide_expired_cli_and_web(sample):
+    output = subprocess.check_output(
+        [sys.executable, "-m", "jobbot", "search", "--ocultar-vencidas", "--json"],
+        text=True,
+    )
+    with TestClient(create_search_app(), base_url=ORIGIN) as client:
+        r = client.get("/buscar?hide_expired=1")
+        assert r.context["rows"] == json.loads(output)["items"]
+        assert r.context["total"] == 2 and r.context["jobs"] == 3
+        assert all(row["status"] == "Sin confirmar" for row in r.context["rows"])
+        assert 'name="hide_expired" value="1" checked' in r.text
+        assert client.get("/buscar?hide_expired=0").status_code == 400
+        assert client.get("/buscar?section=companies&hide_expired=1").context["total"] == 1
+        assert client.get("/buscar").context["total"] == 3
+
+
+def test_filter_before_pagination_and_keep_conflicting_origins(sample):
+    from urllib.parse import parse_qs, urlparse
+
+    with closing(sqlite3.connect(sample[1])) as db, db:
+        vacancies = [{"title": f"Venta {i}", "status": "vigente"} for i in range(26)]
+        vacancies.append({"title": "Venta vencida", "status": "expired"})
+        db.execute("INSERT INTO empresas VALUES('Demo','web',NULL,?,NULL,NULL)",
+                   (json.dumps({"vacantes": vacancies}),))
+    with TestClient(create_search_app(), base_url=ORIGIN) as client:
+        r = client.get("/buscar?q=venta&hide_expired=1")
+        assert r.context["total"] == 26 and len(r.context["rows"]) == 25
+        next_page = r.context["link"](page=2)
+        assert parse_qs(urlparse(next_page).query)["hide_expired"] == ["1"]
+        assert len(client.get(next_page).context["rows"]) == 1
+    from jobbot.search import consolidate, listing
+    row = listing("Web", dict(title="Caja", employer="Sur", ref="AB-1", status="vigente"))
+    other = dict(row, source="CIT", status="cerrada")
+    assert consolidate([row, other], date.today())[0]["status"] == "Revisar"
+
+
+def test_cit_navigation_and_bound_store(sample, monkeypatch):
+    from jobbot.cit.store import Store
+    from jobbot.cit.web import create_app
+
+    monkeypatch.setenv("CIT_DB_PATH", str(sample[0].with_name("other.db")))
+    app = create_app(Store(sample[0]), frozenset(), port=8766, start_workers=False)
+    with TestClient(app, base_url=ORIGIN) as client:
+        r = client.get("/buscar?q=caja")
+        assert r.context["rows"][0]["sources"] == ["CIT", "Web"]
+        assert all(f'href="{path}"' in r.text for path in (
+            "/", "/telefono", "/presenciales", "/historial", "/descartados"
+        ))
+    with TestClient(create_search_app(), base_url=ORIGIN) as client:
+        assert 'href="/historial"' not in client.get("/buscar").text

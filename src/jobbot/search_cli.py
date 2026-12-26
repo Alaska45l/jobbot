@@ -23,6 +23,10 @@ def run(argv):
     ):
         parser.add_argument("--" + option, dest=key, choices=FILTERS[key], default="")
     parser.add_argument("--empresas", action="store_true")
+    parser.add_argument(
+        "--ocultar-vencidas", action="store_true",
+        help="Excluir sólo vacantes marcadas como vencidas",
+    )
     parser.add_argument("--json", action="store_true")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument(
@@ -68,6 +72,7 @@ def run(argv):
         args.shift,
         args.age,
         "companies" if args.empresas else "jobs",
+        hide_expired=args.ocultar_vencidas,
     )
     if args.json:
         print(json.dumps(data, ensure_ascii=False))

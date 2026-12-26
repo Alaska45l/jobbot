@@ -70,6 +70,10 @@ _CHAT_LABEL = re.compile(r"\b(?:whats\s*app|wsp|wa\.me)\b")
 _CALL_ONLY = re.compile(r"\b(?:solo (?:por )?llamadas|sin whatsapp|no (?:enviar|usar|se responde) whatsapp)\b")
 _CALLING = re.compile(r"\bllama(?:r|nos|me)?\b")
 _REMOTE_METHOD = re.compile(r"\b(?:whats\s*app|wsp|wa\.me|e-?mail|correo(?: electronico)?|formulario|instagram|https?://)\b")
+_NON_PHONE_METHOD = re.compile(
+    r"\b(?:e-?mail|correo(?: electronico)?|formulario|instagram)\b|"
+    r"\bhttps?://(?!(?:wa\.me|(?:api|www)\.whatsapp\.com)/)"
+)
 _SUBMIT_LINK = re.compile(r"\b(?:postul(?:ate|arse|acion(?:es)?)|completa(?:r)?|inscrib(?:ite|irse))\b.{0,60}\b(?:link|enlace|formulario|qr|https?)\b")
 _SUBJECT_HINT = re.compile(r"\b(?:asunto|referencia|ref\.)\b")
 _DEADLINE = re.compile(
@@ -200,19 +204,19 @@ def delivery_address(text: str) -> str:
     return ""
 
 
-def _remote_instruction(lines: tuple[Line, ...]) -> bool:
+def _remote_instruction(lines: tuple[Line, ...], method: re.Pattern[str] = _REMOTE_METHOD) -> bool:
     for index, line in enumerate(lines):
         text = normalize(line.text)
         if not _CONTACT_NEGATIVE.search(text) and (_SUBMIT_LINK.search(text) or (
-            _SEND_CV.search(text) and _REMOTE_METHOD.search(text)
+            _SEND_CV.search(text) and method.search(text)
         ) or (
             re.search(r"\bo\s+(?:por|escrib\w*|envi\w*)\b", text)
-            and (_REMOTE_METHOD.search(text) or _EMAIL.search(line.text))
+            and (method.search(text) or _EMAIL.search(line.text))
         )):
             return True
         if index + 1 < len(lines) and re.search(r"\bo\s+por\s*[:\-]?$", text):
             alternative = lines[index + 1].text
-            if _REMOTE_METHOD.search(normalize(alternative)) or _EMAIL.search(alternative):
+            if method.search(normalize(alternative)) or _EMAIL.search(alternative):
                 return True
     return False
 
@@ -289,6 +293,24 @@ def read_channels(text: str) -> ContactChannels:
     lines = tuple(Line(line.strip()) for line in text.splitlines() if line.strip())
     email_contacts, _ = _email_contacts(lines)
     return contact_channels(lines, bool(email_contacts) or bool(email_suggestion(lines)[0]))
+
+
+def has_phone_only(text: str, *, phone: str, email: str) -> bool:
+    if email or _EMAIL.search(text):
+        return False
+    normalized = normalize(text)
+    if _PHYSICAL.search(normalized) or _ONLY_PHYSICAL.search(normalized):
+        return False
+    lines = tuple(Line(line.strip()) for line in text.splitlines() if line.strip())
+    if _remote_instruction(lines, _NON_PHONE_METHOD) or email_suggestion(lines)[0]:
+        return False
+    numbers = {
+        phonenumbers.format_number(hit.number, phonenumbers.PhoneNumberFormat.E164)
+        for line in lines for hit in phonenumbers.PhoneNumberMatcher(line.text, "AR")
+    }
+    if phone:
+        numbers.add(phone)
+    return len(numbers) == 1
 
 
 def _literal_subject(lines: tuple[Line, ...]) -> tuple[str, bool]:

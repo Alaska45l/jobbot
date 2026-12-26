@@ -87,11 +87,11 @@ def listing(source, data, *, company="", city="", detected="", url=""):
     reference = text(data.get("reference") or data.get("referencia") or data.get("ref"))
     if not reference:
         hit = re.search(
-            r"\b(?:ref(?:erencia)?|código)\b[. :#-]+([\w-]*\d[\w-]*)",
+            r"\b(?:ref(?:erencia)?|código)\b[. :#-]+((?:\w+[ \t]*-[ \t]*)*\w+)",
             evidence,
             re.IGNORECASE,
         )
-        reference = hit[1] if hit else ""
+        reference = hit[1] if hit and any(c.isdigit() for c in hit[1]) else ""
     place = text(data.get("location") or data.get("localidad") or city)
     if not place and CITY.casefold() in evidence.casefold():
         place = CITY
@@ -338,6 +338,8 @@ def search(
     age="",
     section="jobs",
     *,
+    hide_expired=False,
+    cit_path=None,
     today=None,
 ):
     today = today or datetime.now(ZONE).date()
@@ -349,7 +351,7 @@ def search(
     cit, catalog, cache = paths()
     rows, warnings = [], []
     for path, reader, label in (
-        (cit, local_cit, "CIT"),
+        (cit_path if cit_path is not None else cit, local_cit, "CIT"),
         (catalog, local_catalogue, "Web y ATICMA"),
     ):
         try:
@@ -390,6 +392,8 @@ def search(
 
     def keep(g):
         if bool(g["role"]) != (section == "jobs"):
+            return False
+        if hide_expired and section == "jobs" and g["status"] == "Vencida":
             return False
         if terms and not any(
             t in query_key(g["role"] + " " + g["employer"]) for t in terms

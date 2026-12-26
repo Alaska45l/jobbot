@@ -8,7 +8,7 @@ h1{font-size:clamp(23px,2.4vw,34px);letter-spacing:-.045em;line-height:1.12}
 h2{font-size:16px}h3{font-size:14px}em{color:var(--orange);font-style:normal}small{font-size:12px;color:var(--quiet)}
 details,summary,label,form{padding:0;margin:0;border:0}
 :focus-visible{outline:2px solid var(--mint);outline-offset:3px}
-aside{position:fixed;inset:0 auto 0 0;width:212px;padding:25px 16px 20px;background:#17181b;border-right:1px solid var(--line);display:flex;flex-direction:column}
+aside{overflow-y:auto;position:fixed;inset:0 auto 0 0;width:212px;padding:25px 16px 20px;background:#17181b;border-right:1px solid var(--line);display:flex;flex-direction:column}
 .logo{font-size:23px;font-weight:bold;letter-spacing:-1px;padding-left:8px}
 aside nav{display:grid;gap:5px;margin-top:43px}
 aside nav a,.mobile a{color:#c9c8cc;padding:11px 14px;display:block;border-radius:7px}
@@ -25,12 +25,14 @@ main.board{max-width:1410px;margin:auto;padding:24px 3.6% 50px;min-width:0}
 .find{border:1px solid var(--line);border-top:none;padding:17px 22px;background:#18191c;border-radius:0 0 10px 10px}
 .inputs,.filters{display:grid;grid-template-columns:minmax(0,2.2fr) minmax(0,1fr) auto;gap:13px;align-items:end}
 .find label{font-size:12px;color:var(--quiet);min-width:0}
-.find input:not([type=hidden]),.find select,.pick{display:block;width:100%;margin:5px 0 0;padding:10px 12px;border:1px solid #46474d;border-radius:6px;font-size:14px;height:44px;color:var(--ink);font-weight:400;background:#121316}
+.find input:is([type=search],[name=city]),.find select,.pick{display:block;width:100%;margin:5px 0 0;padding:10px 12px;border:1px solid #46474d;border-radius:6px;font-size:14px;height:44px;color:var(--ink);font-weight:400;background:#121316}
 .find input::placeholder{color:#949398}
 button,.action{border-radius:6px;min-height:44px;white-space:nowrap}
 .find button{padding-inline:24px;font-size:14px}
 .filters{grid-template-columns:repeat(4,minmax(0,1fr)) auto;margin-top:11px;gap:10px}
 .find select{height:35px;font-size:12px;padding:5px}
+.find .expiry{display:flex;gap:8px;align-items:center;margin-top:12px;width:fit-content;cursor:pointer;color:var(--ink)}
+.find .expiry input{accent-color:var(--orange);width:17px;height:17px;margin:0}
 .clear{font-size:12px;color:var(--mint);padding-bottom:6px}
 .actions,.section-title,.paginator{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .actions{margin:14px 0}.action{border:1px solid #535258;color:var(--ink);background:var(--surface);font-weight:400;font-size:12px;min-height:36px}
@@ -55,20 +57,23 @@ button,.action{border-radius:6px;min-height:44px;white-space:nowrap}
 .more a,.paginator a{color:var(--mint);text-decoration:underline}.pick{width:auto;max-width:100%}
 .empty{padding:38px 18px;text-align:center}.empty p{color:var(--quiet);margin:8px 0}.sources{margin-top:18px;line-height:1.9}.paginator{padding:12px 18px}
 @media(max-width:1050px){aside{width:170px}.desk{margin-left:170px}.logo{font-size:20px}.stat{flex-direction:column;align-items:start}.labels{display:none}.row .cells{grid-template-columns:2fr 1fr 1fr}.coast{max-width:50%}}
-@media(max-width:800px){aside{display:none}.desk{margin:0}.mobile{display:block}.mobile summary{color:var(--ink);font-weight:bold}.mobile nav{position:absolute;top:50px;background:#1b1c20;padding:8px;border:1px solid #494950;border-radius:8px;z-index:3}.crumb{display:none}.hero{padding:14px;min-height:88px}.coast{width:48%}.inputs{grid-template-columns:1fr 1fr}.inputs label:first-child{grid-column:1/-1}.filters{grid-template-columns:1fr 1fr}.find{padding:14px}.stats{gap:6px}.stat{padding:10px;font-size:11px}.stat i{display:none}.row .cells{grid-template-columns:1fr 1fr;gap:7px}.row .cells>span:first-child{grid-column:1/-1}.row .cells:after{position:absolute;right:8px;top:8px}.row .cells{position:relative;padding-right:25px}.eyebrow{font-size:9px}.board .hero h1{max-width:55%}header.bar{height:50px}.find input:not([type=hidden]){font-size:16px;min-width:0}.find button{padding-inline:8px}main.board{padding-top:14px}}
+@media(max-width:800px){aside{display:none}.desk{margin:0}.mobile{display:block}.mobile summary{color:var(--ink);font-weight:bold}.mobile nav{position:absolute;top:50px;background:#1b1c20;padding:8px;border:1px solid #494950;border-radius:8px;z-index:3}.crumb{display:none}.hero{padding:14px;min-height:88px}.coast{width:48%}.inputs{grid-template-columns:1fr 1fr}.inputs label:first-child{grid-column:1/-1}.filters{grid-template-columns:1fr 1fr}.find{padding:14px}.stats{gap:6px}.stat{padding:10px;font-size:11px}.stat i{display:none}.row .cells{grid-template-columns:1fr 1fr;gap:7px}.row .cells>span:first-child{grid-column:1/-1}.row .cells:after{position:absolute;right:8px;top:8px}.row .cells{position:relative;padding-right:25px}.eyebrow{font-size:9px}.board .hero h1{max-width:55%}header.bar{height:50px}.find input:is([type=search],[name=city]){font-size:16px;min-width:0}.find button{padding-inline:8px}main.board{padding-top:14px}}
 @media(max-width:500px){.hero{min-height:96px}.coast{width:56%;max-width:56%}.stat span{font-size:10px}.hero h1{font-size:21px}.stats{margin-top:13px}.stat strong{font-size:20px}}
 </style>
 {% macro nav() %}
 <nav aria-label="Secciones"><small>GENERAL</small>
 <a href="{{link(section='jobs')}}" {% if params.section=='jobs' %}aria-current="page"{% endif %}><b>▤</b> Vacantes</a>
 <a href="{{link(section='companies')}}" {% if params.section=='companies' %}aria-current="page"{% endif %}><b>▦</b> Empresas</a>
-<a href="#fuentes"><b>⌁</b> Fuentes</a></nav>
+<a href="#fuentes"><b>⌁</b> Fuentes</a>
+{% if sections %}<small>POSTULACIONES CIT</small>
+{% for path, label in sections.values() %}<a href="{{path}}">{{label}}</a>{% endfor %}
+{% endif %}</nav>
 {% endmacro %}
 <aside><a class="logo" href="/buscar"><em>^</em>•ᴥ•<em>^</em> Job<em>Bot</em></a>{{nav()}}
-<div class="foot">● Modo local<br><small>Sin envíos</small></div></aside>
+<div class="foot">● Modo local<br><small>{{ "Bandeja CIT" if sections else "Sin envíos" }}</small></div></aside>
 <div class="desk"><header class="bar">
 <details class="mobile"><summary>☰ Job<em>Bot</em></summary>{{nav()}}</details>
-<span class="crumb"><em>~</em> / jobbot / <strong>buscar</strong></span><span class="mint">● Local · Sin envíos</span>
+<span class="crumb"><em>~</em> / jobbot / <strong>buscar</strong></span><span class="mint">● Local · {{ "Búsqueda de solo lectura" if sections else "Sin envíos" }}</span>
 </header>
 <main class="board">
 <div class="hero">{% include "coast.html" %}<div class="eyebrow">// BÚSQUEDA LOCAL</div><h1>Centro de mando<em>_</em></h1></div>
@@ -83,7 +88,11 @@ button,.action{border-radius:6px;min-height:44px;white-space:nowrap}
 <label>{{label}}<select name="{{key}}"><option value="">Todas</option>
 {% for choice in filters[key] %}<option {% if params[key]==choice %}selected{% endif %} value="{{choice}}">{{('Hasta '+choice+' días') if key=='age' and choice!=unknown else choice}}</option>{% endfor %}
 </select></label>{% endfor %}
-<a class="clear" href="/buscar?section={{params.section}}&amp;city=">Limpiar filtros</a></div></form>
+<a class="clear" href="/buscar?section={{params.section}}&amp;city=">Limpiar filtros</a></div>
+{% if params.section == 'jobs' %}
+<label class="expiry"><input type="checkbox" name="hide_expired" value="1"{% if params.hide_expired %} checked{% endif %}> Ocultar vencidas</label>
+{% elif params.hide_expired %}<input type="hidden" name="hide_expired" value="1">{% endif %}
+</form>
 <div class="actions">
 {% if enabled %}<form id="refresh" method="post" action="{{link(page=page)|replace('/buscar?', '/buscar/actualizar?')}}"><input type="hidden" name="token" value="{{token}}">
 <button class="action">↻ Actualizar fuentes</button>

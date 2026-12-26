@@ -9,7 +9,7 @@ from dataclasses import astuple, dataclass
 from pathlib import Path
 from time import time, time_ns
 
-from jobbot.cit.extract import Notice, read_channels
+from jobbot.cit.extract import Notice, has_phone_only, read_channels
 from jobbot.cit.source import Post
 from jobbot.db.manager import get_connection
 
@@ -19,6 +19,7 @@ AUTO_MAX_AGE = 2 * DAY
 DEDUPE_AGE = 30 * DAY
 PREVIEW_AGE = DAY
 SMTP_ATTEMPT_TIMEOUT = 15 * 60
+MOVE_SECTIONS = ("telefono", "presenciales")
 
 
 def now_us() -> int:
@@ -55,6 +56,8 @@ CREATE TABLE IF NOT EXISTS cit_notices (
     reason TEXT NOT NULL,
     actionable INTEGER NOT NULL,
     physical_only INTEGER NOT NULL DEFAULT 0 CHECK (physical_only IN (0, 1)),
+    phone_only INTEGER NOT NULL DEFAULT 0 CHECK (phone_only IN (0, 1)),
+    section_override TEXT CHECK (section_override IN ('telefono', 'presenciales')),
     discarded INTEGER NOT NULL DEFAULT 0 CHECK (discarded IN (0, 1)),
     email_hint TEXT NOT NULL DEFAULT '',
     historical INTEGER NOT NULL,
@@ -102,6 +105,7 @@ CREATE TABLE IF NOT EXISTS cit_attempts (
     detail TEXT NOT NULL DEFAULT ''
 ) STRICT;
 CREATE INDEX IF NOT EXISTS cit_attempts_started ON cit_attempts(started);
+CREATE INDEX IF NOT EXISTS cit_attempts_notice_token ON cit_attempts(notice_id, token);
 """
 
 _ACTIVE_POST = """
@@ -112,8 +116,21 @@ _LATEST_POST = """
     SELECT MAX(p.published) FROM cit_post_notices pn JOIN cit_posts p ON p.id = pn.post_id
     WHERE pn.notice_id = n.id AND p.ready = 1
 """
+_CONTACT_SECTION = """
+    COALESCE(n.section_override, CASE
+        WHEN n.physical_only = 1 THEN 'presenciales'
+        WHEN n.phone_only = 1 THEN 'telefono'
+        ELSE 'avisos'
+    END)
+"""
 _NOTICE = f"""
     SELECT n.*, o.status, o.detail, o.recipient AS queued_recipient, o.subject AS queued_subject, o.profile AS queued_profile,
+           CASE WHEN o.status = 'aceptado' THEN 'historial' WHEN n.discarded = 1 THEN 'descartados'
+                ELSE {_CONTACT_SECTION} END AS section,
+           CASE WHEN o.status = 'aceptado' THEN COALESCE((
+                SELECT MAX(a.started) FROM cit_attempts a
+                WHERE a.notice_id = n.id AND a.token = o.token AND a.outcome = 'aceptado'
+           ), o.created) * 1000000 END AS sent_at,
            ({_LATEST_POST}) AS published,
            (SELECT p.url FROM cit_post_notices pn JOIN cit_posts p ON p.id = pn.post_id
             WHERE pn.notice_id = n.id AND p.ready = 1 ORDER BY p.published DESC, p.id LIMIT 1) AS source_url,
@@ -125,6 +142,28 @@ _NOTICE = f"""
 
 class Conflict(ValueError):
     """El aviso o borrador cambió desde que se abrió."""
+
+
+@dataclass(frozen=True, slots=True)
+class DispatchPause:
+    until: int
+    daily_limit_reached: bool
+
+
+def _dispatch_pause(conn: sqlite3.Connection, now: int, daily_limit: int, interval: int) -> DispatchPause | None:
+    attempts = conn.execute("""
+        SELECT started FROM cit_attempts WHERE started >= ? ORDER BY started DESC LIMIT ?
+    """, (now - DAY, daily_limit)).fetchall()
+    if not attempts:
+        return None
+    interval_ends = attempts[0]["started"] + interval
+    if len(attempts) == daily_limit:
+        # El segundo del borde todavía cuenta dentro de la ventana.
+        limit_ends = attempts[-1]["started"] + DAY + 1
+        return DispatchPause(max(limit_ends, interval_ends), daily_limit_reached=True)
+    if interval_ends > now:
+        return DispatchPause(interval_ends, daily_limit_reached=False)
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,6 +206,18 @@ class Store:
                 conn.execute("ALTER TABLE cit_notices ADD COLUMN discarded INTEGER NOT NULL DEFAULT 0 CHECK (discarded IN (0, 1))")
             if "email_hint" not in columns:
                 conn.execute("ALTER TABLE cit_notices ADD COLUMN email_hint TEXT NOT NULL DEFAULT ''")
+            if "phone_only" not in columns:
+                conn.execute("ALTER TABLE cit_notices ADD COLUMN phone_only INTEGER NOT NULL DEFAULT 0 CHECK (phone_only IN (0, 1))")
+                rows = conn.execute("SELECT id, text, phone FROM cit_notices WHERE email = '' AND email_hint = '' AND reason != 'Publicidad'")
+                phone_only = [(row["id"],) for row in rows if has_phone_only(
+                    row["text"], phone=row["phone"], email="",
+                )]
+                conn.executemany("UPDATE cit_notices SET phone_only = 1 WHERE id = ?", phone_only)
+            if "section_override" not in columns:
+                conn.execute("""
+                    ALTER TABLE cit_notices ADD COLUMN section_override TEXT
+                        CHECK (section_override IN ('telefono', 'presenciales'))
+                """)
 
     def cursor(self) -> int | None:
         with self.connect() as conn:
@@ -197,14 +248,15 @@ class Store:
             return row["id"] if row else None
 
     def save_notice(self, fingerprint: str, notice: Notice, historical: bool) -> int:
+        phone_only = has_phone_only(notice.text, phone=notice.phone, email=notice.email or notice.email_hint)
         with self.connect() as conn:
             conn.execute("""
                 INSERT INTO cit_notices (
                     fingerprint, text, role, employer, profile, email, phone, whatsapp,
-                    address, subject, evidence, reason, actionable, physical_only, email_hint, historical, discovered
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    address, subject, evidence, reason, actionable, physical_only, email_hint, phone_only, historical, discovered
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(fingerprint) DO NOTHING
-            """, (fingerprint, *astuple(notice), historical, now_us()))
+            """, (fingerprint, *astuple(notice), phone_only, historical, now_us()))
             return conn.execute("SELECT id FROM cit_notices WHERE fingerprint = ?", (fingerprint,)).fetchone()["id"]
 
     def finish_post(self, post: Post, notices: dict[int, str]) -> None:
@@ -235,15 +287,17 @@ class Store:
         with self.connect() as conn:
             return conn.execute(f"{_NOTICE} WHERE n.id = ?", (notice_id,)).fetchone()
 
-    def list_notices(self, page: int, *, physical_only: bool | None = None, discarded: bool = False) -> list[sqlite3.Row]:
+    def list_notices(self, page: int, *, section: str | None = None) -> list[sqlite3.Row]:
         with self.connect() as conn:
             return conn.execute(f"""
-                {_NOTICE}
-                WHERE n.reason != 'Publicidad' AND n.discarded = ?
-                  AND (n.discarded = 1 OR EXISTS ({_ACTIVE_POST}) OR o.status IS NOT NULL)
-                  AND (? IS NULL OR n.physical_only = ?)
-                ORDER BY n.discovered DESC, n.id DESC LIMIT 51 OFFSET ?
-            """, (discarded, physical_only, physical_only, (page - 1) * 50)).fetchall()
+                WITH board AS (
+                    {_NOTICE}
+                    WHERE n.reason != 'Publicidad' AND (n.discarded = 1 OR EXISTS ({_ACTIVE_POST}) OR o.status IS NOT NULL)
+                )
+                SELECT * FROM board
+                WHERE section = ? OR (? IS NULL AND section IN ('avisos', 'telefono', 'presenciales'))
+                ORDER BY COALESCE(sent_at, discovered) DESC, id DESC LIMIT 51 OFFSET ?
+            """, (section, section, (page - 1) * 50)).fetchall()
 
     def status_counts(self) -> sqlite3.Row:
         with self.connect() as conn:
@@ -252,10 +306,35 @@ class Store:
                        COUNT(*) FILTER (WHERE o.status IS NULL OR o.status IN ('borrador', 'obsoleto', 'rechazado', 'incierto')) AS review,
                        COUNT(*) FILTER (WHERE o.status IN ('pendiente', 'enviando')) AS queued,
                        COUNT(*) FILTER (WHERE o.status = 'aceptado') AS accepted,
-                       COUNT(*) FILTER (WHERE n.physical_only = 1) AS physical
+                       COUNT(*) FILTER (WHERE o.status IS NOT 'aceptado' AND {_CONTACT_SECTION} = 'presenciales') AS physical,
+                       COUNT(*) FILTER (WHERE o.status IS NOT 'aceptado' AND {_CONTACT_SECTION} = 'telefono') AS phone
                 FROM cit_notices n LEFT JOIN cit_outbox o ON o.notice_id = n.id
-                WHERE n.reason != 'Publicidad' AND n.discarded = 0 AND (EXISTS ({_ACTIVE_POST}) OR o.status IS NOT NULL)
+                WHERE n.reason != 'Publicidad' AND (n.discarded = 0 OR o.status = 'aceptado')
+                  AND (EXISTS ({_ACTIVE_POST}) OR o.status IS NOT NULL)
             """).fetchone()
+
+    def dispatch_pause(self, *, daily_limit: int, interval: int) -> DispatchPause | None:
+        with self.connect() as conn:
+            return _dispatch_pause(conn, int(time()), daily_limit, interval)
+
+    def move_notice(self, notice_id: int, section: str | None) -> None:
+        if section is not None and section not in MOVE_SECTIONS:
+            raise ValueError("Sección de avisos inválida.")
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(f"""
+                SELECT {_CONTACT_SECTION} AS section, n.section_override, o.status
+                FROM cit_notices n LEFT JOIN cit_outbox o ON o.notice_id = n.id
+                WHERE n.id = ? AND n.reason != 'Publicidad' AND n.discarded = 0
+                  AND (EXISTS ({_ACTIVE_POST}) OR o.status IS NOT NULL)
+            """, (notice_id,)).fetchone()
+            if row is None:
+                raise Conflict("El aviso dejó de estar disponible.")
+            if row["status"] in ("pendiente", "enviando", "aceptado"):
+                raise Conflict("El aviso está en cola o tiene un envío en curso o registrado.")
+            current = row["section"] if section is not None else row["section_override"]
+            if current != section:
+                conn.execute("UPDATE cit_notices SET section_override = ?, actionable = 0 WHERE id = ?", (section, notice_id))
 
     def set_discarded(self, notice_id: int, discarded: bool) -> None:
         with self.connect() as conn:
@@ -296,7 +375,7 @@ class Store:
             """).fetchone()[0]
             return conn.execute(f"""
                 {_NOTICE}
-                WHERE n.actionable = 1 AND n.discarded = 0 AND n.physical_only = 0 AND n.historical = 0 AND o.notice_id IS NULL
+                WHERE n.actionable = 1 AND n.discarded = 0 AND {_CONTACT_SECTION} = 'avisos' AND n.historical = 0 AND o.notice_id IS NULL
                   AND n.profile IN ({placeholders}) AND ({_LATEST_POST}) >= ?
                 ORDER BY n.discovered, n.id LIMIT ?
             """, (*sorted(profiles), cutoff, max(0, limit - pending))).fetchall()
@@ -319,16 +398,18 @@ class Store:
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             available = conn.execute(f"""
-                SELECT n.actionable, n.physical_only, n.historical, n.profile, ({_LATEST_POST}) AS published, o.status
+                SELECT n.actionable, {_CONTACT_SECTION} AS section, n.historical, n.profile,
+                       ({_LATEST_POST}) AS published, o.status
                 FROM cit_notices n LEFT JOIN cit_outbox o ON o.notice_id = n.id
                 WHERE n.id = ? AND n.reason != 'Publicidad' AND n.discarded = 0
             """, (notice_id,)).fetchone()
             if not available or not available["published"]:
                 raise Conflict("El aviso dejó de estar disponible.")
+            if available["section"] != "avisos":
+                raise Conflict("El aviso está en una sección de entrega directa.")
             if automatic:
                 eligible = (
                     available["status"] is None and available["actionable"] and not available["historical"]
-                    and not available["physical_only"]
                     and available["profile"] == draft.profile
                     and available["published"] >= (now - AUTO_MAX_AGE) * 1_000_000
                 )
@@ -369,7 +450,7 @@ class Store:
             draft = conn.execute(f"""
                 SELECT o.* FROM cit_outbox o JOIN cit_notices n ON n.id = o.notice_id
                 WHERE n.id = ? AND o.token = ? AND o.status = 'borrador'
-                  AND o.created >= ? AND n.discarded = 0 AND EXISTS ({_ACTIVE_POST})
+                  AND o.created >= ? AND n.discarded = 0 AND {_CONTACT_SECTION} = 'avisos' AND EXISTS ({_ACTIVE_POST})
             """, (notice_id, token, now - PREVIEW_AGE)).fetchone()
             if not draft:
                 raise Conflict("El borrador cambió, venció o ya fue confirmado.")
@@ -401,10 +482,7 @@ class Store:
                     SELECT 1 FROM cit_notices n WHERE n.id = cit_outbox.notice_id AND ({_LATEST_POST}) < ?
                 )
             """, ((now - AUTO_MAX_AGE) * 1_000_000,))
-            stats = conn.execute("""
-                SELECT COUNT(*) AS total, MAX(started) AS latest FROM cit_attempts WHERE started >= ?
-            """, (now - DAY,)).fetchone()
-            if stats["total"] >= daily_limit or (stats["latest"] and stats["latest"] > now - interval):
+            if daily_limit <= 0 or _dispatch_pause(conn, now, daily_limit, interval):
                 return None
             if conn.execute("SELECT 1 FROM cit_outbox WHERE status = 'enviando' LIMIT 1").fetchone():
                 return None

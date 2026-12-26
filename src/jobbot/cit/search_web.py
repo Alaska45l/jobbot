@@ -25,7 +25,7 @@ def create_search_app(port=8766):
     return app
 
 
-def install_search(app, views):
+def install_search(app, views, *, cit_path=None, sections=None):
     csrf = secrets.token_urlsafe(32)
 
     @app.get("/buscar")
@@ -38,8 +38,11 @@ def install_search(app, views):
         shift: str = "",
         age: str = "",
         section: str = "jobs",
+        hide_expired: str = "",
         page: int = 1,
     ):
+        if hide_expired not in ("", "1"):
+            raise HTTPException(400, "Filtro de vencimiento inválido.")
         params = {
             "q": q,
             "city": city,
@@ -52,12 +55,15 @@ def install_search(app, views):
         if any(len(value) > 240 for value in params.values()):
             raise HTTPException(400, "Consulta demasiado larga.")
         try:
-            data = search(**params)
+            data = search(**params, hide_expired=bool(hide_expired), cit_path=cit_path)
         except ValueError as exc:
             raise HTTPException(400, "Filtro inválido.") from exc
         pages = max(1, (data["total"] + 24) // 25)
         page = max(1, min(page, pages))
         rows = data.pop("items")[(page - 1) * 25 : page * 25]
+
+        if hide_expired:
+            params["hide_expired"] = "1"
 
         def link(**values):
             return "/buscar?" + urlencode({**params, **values})
@@ -69,6 +75,7 @@ def install_search(app, views):
                 **data,
                 rows=rows,
                 params=params,
+                sections=sections,
                 filters=FILTERS,
                 unknown=UNKNOWN,
                 enabled=enabled(),

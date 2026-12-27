@@ -131,8 +131,9 @@
           <input name="next_action" maxlength="240" value="{{ draft.next_action }}" placeholder="Ej.: Consultar en 7 días">
         </label>
         <label class="span-2">Notas
-          <textarea name="notes" maxlength="2000" placeholder="Detalles de la postulación, contacto, requisitos…">{{ draft.notes }}</textarea>
+          <textarea name="notes" maxlength="8000" placeholder="Detalles de la postulación, contacto, requisitos…">{{ draft.notes }}</textarea>
         </label>
+        <input type="hidden" name="favorite" value="0">
         <label class="check-inline span-2"><input type="checkbox" name="favorite" value="1"{% if draft.favorite %} checked{% endif %}> Marcar como favorita</label>
       </div>
       <p class="quiet" style="margin:10px 0">Si el estado es <strong>Postulada</strong>, <strong>Entrevista</strong>, <strong>Rechazada</strong> o <strong>Contratada</strong>, completá <strong>Fecha de postulación</strong> y <strong>Canal</strong>.</p>

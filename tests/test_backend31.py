@@ -300,3 +300,52 @@ def test_cit_same_asset_keeps_distinct_roles_and_only_verified_management(local)
     assert items["Caja"]["notice_id"] == 17
     assert items["Reposición"]["notice_id"] is None
     assert items["Caja"]["target_id"] != items["Reposición"]["target_id"]
+
+
+@pytest.mark.parametrize("schema", ["empty", "profile", "tracking", "normal", "damaged", "view"])
+def test_catalogue_initialization_and_failures_keep_valid_cache(local, schema):
+    catalog, _, cache = local
+    if schema == "empty":
+        catalog.touch()
+    elif schema == "profile":
+        tracking.save_profile({"roles": ["Caja"]})
+    elif schema == "tracking":
+        tracking.save_tracking("vac-example", {"operation_id": "test", "state": "guardada"})
+    elif schema == "damaged":
+        catalog.write_bytes(b"non-SQLite synthetic test content")
+    elif schema == "view":
+        with closing(sqlite3.connect(catalog)) as db, db:
+            db.execute("CREATE VIEW empresas AS SELECT 'Faro Demo' AS nombre")
+    else:
+        manager.init_db(catalog)
+        with manager.get_connection(catalog) as db:
+            db.execute("INSERT INTO empresas(nombre, dominio) VALUES ('Faro Demo', 'example.com')")
+
+    cached = listing("Web", {"title": "Caja", "employer": "Faro Caché"},
+                     url="https://example.com/caja")
+    search_refresh.save(cache, "Web", [cached], "")
+    before = catalog.read_bytes(), cache.read_bytes()
+
+    result = search("caja", today=TODAY)
+    assert [item["employer"] for item in result["items"]] == ["Faro Caché"]
+    assert not result["states"]["Web"]["error"]
+    assert ("Web y ATICMA sin lectura local. Revisá la base." in result["warnings"]) == (
+        schema in {"damaged", "view"}
+    )
+    if schema == "normal":
+        directory = search(section="companies", today=TODAY)
+        assert [item["employer"] for item in directory["items"]] == ["Faro Demo"]
+    assert (catalog.read_bytes(), cache.read_bytes()) == before
+
+
+def test_uninitialized_catalogue_reports_damaged_cache_separately(local):
+    catalog, _, cache = local
+    tracking.save_profile({"roles": ["Caja"]})
+    cache.write_bytes(b"non-SQLite synthetic cache content")
+    before = catalog.read_bytes(), cache.read_bytes()
+
+    result = search(today=TODAY)
+    assert result["items"] == []
+    assert result["states"]["Actualización"]["error"] == "No se pudo leer la copia local."
+    assert "Web y ATICMA sin lectura local. Revisá la base." not in result["warnings"]
+    assert (catalog.read_bytes(), cache.read_bytes()) == before

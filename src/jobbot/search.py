@@ -333,6 +333,15 @@ def local_cit(path):
 
 def local_catalogue(path):
     with closing(connect(path)) as db:
+        # Profiles and tracking can exist before the catalogue is initialized.
+        table = db.execute(
+            """SELECT type FROM sqlite_master
+               WHERE name='empresas' COLLATE NOCASE AND type IN ('table', 'view')"""
+        ).fetchone()
+        if table is None:
+            return
+        if table["type"] != "table":
+            raise sqlite3.DatabaseError("Esquema del catálogo inválido")
         fields = columns(
             db,
             "empresas",

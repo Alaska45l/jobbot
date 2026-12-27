@@ -192,25 +192,33 @@
           {% endif %}
         </div>
         {% if tracking_available and tid %}
+        {% set tr_locked = tr and tr.state in ['postulada','entrevista','rechazada','contratada','archivada'] %}
         <form method="post" action="/seguimiento" class="track-form" data-guard-submit>
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <input type="hidden" name="operation_id" value="{{ op_id_factory() }}">
           <input type="hidden" name="target_id" value="{{ tid }}">
-          <input type="hidden" name="kind" value="{{ 'espontanea' if params.section=='companies' else 'vinculada' }}">
+          {% if not tr %}
+          <input type="hidden" name="kind" value="{{ 'espontanea' if (params.section=='companies' or tid.startswith('emp-')) else 'vinculada' }}">
           <input type="hidden" name="employer" value="{{ row.employer or '' }}">
-          <input type="hidden" name="role" value="{{ row.role or '' }}">
+          <input type="hidden" name="role" value="{{ '' if (params.section=='companies' or tid.startswith('emp-')) else (row.role or '') }}">
+          {% endif %}
           <input type="hidden" name="next" value="{{ link(page=page) }}">
           {% if tr and tr.version is defined and tr.version is not none %}<input type="hidden" name="version" value="{{ tr.version }}">{% endif %}
+          {% if tr_locked %}
+          <div style="min-width:140px;padding-bottom:6px"><small>Estado actual</small><span class="tag mint">{{ state_labels.get(tr.state, tr.state) }}</span></div>
+          {% else %}
           <label>Guardar estado
             <select name="state">
-              {% for st in tracking_states %}{% if st not in ['postulada','entrevista','rechazada','contratada'] %}
+              {% for st in tracking_states %}{% if st not in ['postulada','entrevista','rechazada','contratada','archivada'] %}
               <option value="{{ st }}"{% if tr and tr.state==st %} selected{% elif (not tr) and st=='guardada' %} selected{% endif %}>{{ state_labels[st] }}</option>
               {% endif %}{% endfor %}
             </select>
           </label>
+          {% endif %}
           <label>Nota rápida
-            <input name="notes" value="{{ tr.notes if tr and tr.notes else '' }}" maxlength="500" placeholder="Opcional">
+            <textarea name="notes" rows="2" maxlength="8000" placeholder="Opcional">{{ tr.notes if tr and tr.notes else '' }}</textarea>
           </label>
+          <input type="hidden" name="favorite" value="0">
           <label class="check-inline" style="flex:0;padding-bottom:8px"><input type="checkbox" name="favorite" value="1"{% if tr and tr.favorite %} checked{% endif %}> Favorita</label>
           <button type="submit" class="btn-mint btn-sm">Guardar</button>
           <span role="status" class="mint" hidden>Guardando…</span>

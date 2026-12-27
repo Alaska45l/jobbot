@@ -501,9 +501,10 @@ def create_app(
         status_code: int = 200,
     ):
         tracked, tracking_error = read_tracking_safe(db_path=tracking_db)
+        default_kind = "espontanea" if target_id.startswith("emp-") else "vinculada"
         record = next((r for r in (tracked or []) if r.get("target_id") == target_id), None) or {
             "target_id": target_id,
-            "kind": "vinculada",
+            "kind": default_kind,
             "employer": "",
             "role": "",
             "state": "nueva",
@@ -517,10 +518,10 @@ def create_app(
         }
         entries, hist_error = read_history_safe(target_id, db_path=tracking_db)
         default_form = {
-            "kind": str(record.get("kind") or "vinculada"),
+            "kind": str(record.get("kind") or default_kind),
             "state": str(record.get("state") or "nueva"),
             "employer": str(record.get("employer") or ""),
-            "role": str(record.get("role") or ""),
+            "role": "" if record.get("kind") == "espontanea" else str(record.get("role") or ""),
             "applied_on": str(record.get("applied_on") or ""),
             "channel": str(record.get("channel") or ""),
             "cv": str(record.get("cv") or ""),
@@ -559,7 +560,7 @@ def create_app(
     @app.post("/seguimiento")
     async def save_tracking_route(request: Request):
         fields = await parse_form_urlencoded(
-            request, csrf, max_bytes=_MAX_FORM, max_fields=30, token_field="csrf"
+            request, csrf, max_bytes=_MAX_FORM, max_fields=32, token_field="csrf"
         )
         mod = tracking_module()
         if mod is None:
@@ -573,34 +574,55 @@ def create_app(
             return fields.get(name, [default])[0].strip()
 
         target_id = val("target_id")
-        kind = val("kind", "espontanea" if not target_id else "vinculada")
-        state = val("state", "guardada")
-        employer = val("employer")
-        role = val("role")
-        notes = val("notes")
-        applied_on = val("applied_on")
-        reminder = val("reminder")
-        next_action = val("next_action")
-        channel = val("channel")
-        cv = val("cv")
-        favorite = val("favorite") in ("1", "true", "on")
         op_id = val("operation_id") or new_operation_id()
         version_raw = val("version")
         next_dest = _safe_redirect(val("next"), "/seguimiento")
 
+        tracked, _ = read_tracking_safe(db_path=tracking_db)
+        existing = (
+            next((r for r in (tracked or []) if r.get("target_id") == target_id), None)
+            if target_id
+            else None
+        )
+        default_kind = "espontanea" if (not target_id or target_id.startswith("emp-")) else "vinculada"
+
+        payload: dict = {"operation_id": op_id}
+        for key in ("kind", "employer", "role", "state", "notes", "applied_on", "reminder", "next_action", "channel", "cv"):
+            if key in fields:
+                payload[key] = val(key)
+        if "favorite" in fields:
+            payload["favorite"] = any(v.strip().lower() in ("1", "true", "on") for v in fields["favorite"])
+
+        effective_kind = payload.get("kind") or (str(existing.get("kind")) if existing and existing.get("kind") else default_kind)
+        if effective_kind == "espontanea" and "role" in payload:
+            payload["role"] = ""
+        elif not existing and "kind" not in payload:
+            payload["kind"] = default_kind
+
+        effective_state = payload.get("state") or (str(existing.get("state")) if existing and existing.get("state") else "guardada")
+        effective_employer = payload["employer"] if "employer" in payload else (str(existing.get("employer") or "") if existing else "")
+        effective_role = payload["role"] if "role" in payload else (str(existing.get("role") or "") if existing else "")
+        effective_applied_on = payload["applied_on"] if "applied_on" in payload else (str(existing.get("applied_on") or "") if existing else "")
+        effective_channel = payload["channel"] if "channel" in payload else (str(existing.get("channel") or "") if existing else "")
+        effective_cv = payload["cv"] if "cv" in payload else (str(existing.get("cv") or "") if existing else "")
+        effective_reminder = payload["reminder"] if "reminder" in payload else (str(existing.get("reminder") or "") if existing else "")
+        effective_next_action = payload["next_action"] if "next_action" in payload else (str(existing.get("next_action") or "") if existing else "")
+        effective_notes = payload["notes"] if "notes" in payload else (str(existing.get("notes") or "") if existing else "")
+        effective_favorite = payload["favorite"] if "favorite" in payload else (bool(existing.get("favorite")) if existing else False)
+
         submitted = {
             "operation_id": new_operation_id(),
-            "kind": kind,
-            "state": state,
-            "employer": employer,
-            "role": role,
-            "notes": notes,
-            "applied_on": applied_on,
-            "reminder": reminder,
-            "next_action": next_action,
-            "channel": channel,
-            "cv": cv,
-            "favorite": favorite,
+            "kind": effective_kind,
+            "state": effective_state,
+            "employer": effective_employer,
+            "role": "" if effective_kind == "espontanea" else effective_role,
+            "notes": effective_notes,
+            "applied_on": effective_applied_on,
+            "reminder": effective_reminder,
+            "next_action": effective_next_action,
+            "channel": effective_channel,
+            "cv": effective_cv,
+            "favorite": effective_favorite,
         }
 
         def render_err(message: str, *, status_code: int = 422, conflict: bool = False):
@@ -620,36 +642,19 @@ def create_app(
                 status_code=status_code,
             )
 
-        if kind not in ("vinculada", "espontanea"):
+        if effective_kind not in ("vinculada", "espontanea"):
             return render_err("Tipo de seguimiento inválido.")
-        if kind == "espontanea":
-            role = ""
-            submitted["role"] = ""
-        if state not in TRACKING_STATES:
+        if effective_state not in TRACKING_STATES:
             return render_err("Estado de seguimiento inválido.")
-        if cv and cv not in PROFILES:
+        if "cv" in payload and payload["cv"] and payload["cv"] not in PROFILES:
             return render_err("Perfil de CV inválido.")
-        if state in APPLIED_STATES and (not applied_on or not channel):
+        if effective_state in APPLIED_STATES and (not effective_applied_on or not effective_channel):
             return render_err("Para registrar Postulada, Entrevista, Rechazada o Contratada debés indicar fecha de postulación y canal.")
-        if not target_id and not employer:
+        if not target_id and not effective_employer:
             return render_err("Indicá la empresa para el alta manual.")
-        if not target_id and kind == "vinculada" and not role:
+        if not target_id and effective_kind == "vinculada" and not effective_role:
             return render_err("Indicá el puesto para una vacante vinculada manual.")
 
-        payload = {
-            "operation_id": op_id,
-            "kind": kind,
-            "employer": employer,
-            "role": role,
-            "state": state,
-            "favorite": favorite,
-            "notes": notes,
-            "applied_on": applied_on,
-            "reminder": reminder,
-            "next_action": next_action,
-            "channel": channel,
-            "cv": cv,
-        }
         if version_raw:
             try:
                 payload["version"] = int(version_raw)
@@ -678,34 +683,38 @@ def create_app(
         profile: str = "",
         notice_id: str = "",
     ):
-        selected_profile = profile if profile in PROFILES else MANUAL_PROFILE
-        active_channel = channel if channel in CHANNEL_OPTIONS else "Correo"
-        parsed_notice_id = int(notice_id) if notice_id.isdigit() else None
-        if parsed_notice_id is not None and store.get_notice(parsed_notice_id) is None:
-            parsed_notice_id = None
-        draft_subject, draft_body = _local_draft_for_channel(
-            active_channel,
-            role=role[:200],
-            employer=employer[:200],
-            profile_code=selected_profile,
-        )
-        pdf_url = f"/curriculums/{selected_profile}/pdf?" + urlencode(
-            {"puesto": role[:120], "empresa": employer[:120]}
-        )
         tracked, _ = read_tracking_safe(db_path=tracking_db)
         existing = (
             next((r for r in (tracked or []) if r.get("target_id") == target_id), None)
             if target_id
             else None
         )
+        raw_profile = profile or (str(existing.get("cv") or "") if existing else "")
+        selected_profile = raw_profile if raw_profile in PROFILES else MANUAL_PROFILE
+        raw_channel = channel or (str(existing.get("channel") or "") if existing else "")
+        active_channel = raw_channel if raw_channel in CHANNEL_OPTIONS else "Correo"
+        resolved_role = role or (str(existing.get("role") or "") if existing else "")
+        resolved_employer = employer or (str(existing.get("employer") or "") if existing else "")
+        parsed_notice_id = int(notice_id) if notice_id.isdigit() else None
+        if parsed_notice_id is not None and store.get_notice(parsed_notice_id) is None:
+            parsed_notice_id = None
+        draft_subject, draft_body = _local_draft_for_channel(
+            active_channel,
+            role=resolved_role[:200],
+            employer=resolved_employer[:200],
+            profile_code=selected_profile,
+        )
+        pdf_url = f"/curriculums/{selected_profile}/pdf?" + urlencode(
+            {"puesto": resolved_role[:120], "empresa": resolved_employer[:120]}
+        )
         return view(
             request,
             "preparar.html",
             active_nav="buscar",
             target_id=target_id[:240],
-            role=role[:200],
-            employer=employer[:200],
-            channel=channel[:40],
+            role=resolved_role[:200],
+            employer=resolved_employer[:200],
+            channel=raw_channel[:40],
             active_channel=active_channel,
             selected_profile=selected_profile,
             profile_configured=perfil_configurado(selected_profile),
@@ -714,7 +723,10 @@ def create_app(
             draft_body=draft_body,
             pdf_url=pdf_url,
             tracking_available=tracked is not None,
+            existing_record=existing,
             existing_version=existing.get("version") if existing else None,
+            form_applied_on=str(existing.get("applied_on") or "") if existing else "",
+            form_notes=str(existing.get("notes") or "") if existing else "",
             op_id=new_operation_id(),
         )
 

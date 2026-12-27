@@ -1,5 +1,6 @@
 """Local-only FastAPI and template configuration shared with search."""
 
+import re
 import secrets
 from pathlib import Path
 
@@ -24,6 +25,7 @@ _NONCE_PATHS = frozenset(
     }
 )
 _FRAME_PDF_PATHS = frozenset({"/preparar", "/curriculums"})
+_EMBEDDABLE_PDF_RE = re.compile(r"^/curriculums/[^/]+/pdf$")
 
 
 def local_app(port, lifespan=None):
@@ -44,7 +46,17 @@ def local_app(port, lifespan=None):
         if needs_nonce:
             request.state.search_nonce = secrets.token_urlsafe(24)
         response = await call_next(request)
-        csp = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+        content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        is_download = response.headers.get("content-disposition", "").lower().startswith("attachment")
+        allow_same_origin_frame = (
+            request.method == "GET"
+            and response.status_code == 200
+            and content_type == "application/pdf"
+            and not is_download
+            and bool(_EMBEDDABLE_PDF_RE.match(request.url.path))
+        )
+        frame_ancestors = "'self'" if allow_same_origin_frame else "'none'"
+        csp = f"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors {frame_ancestors}; base-uri 'none'"
         if needs_nonce:
             csp += f"; script-src 'nonce-{request.state.search_nonce}'"
         if request.url.path in _FRAME_PDF_PATHS:

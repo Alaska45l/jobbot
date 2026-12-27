@@ -230,7 +230,7 @@ def install_search(
     def results(
         request: Request,
         q: str = "",
-        city: str = CITY,
+        city: str | None = None,
         source: str = "",
         channel: str = "",
         shift: str = "",
@@ -243,9 +243,21 @@ def install_search(
         if hide_expired not in ("", "1"):
             raise HTTPException(400, "Filtro de vencimiento inválido.")
         sort = validate_sort(sort)
+        if city is None:
+            if integrated:
+                profile, _ = read_profile_safe(db_path=tracking_db)
+                resolved_city = (
+                    str(profile.get("city", CITY))
+                    if isinstance(profile, dict)
+                    else CITY
+                )
+            else:
+                resolved_city = CITY
+        else:
+            resolved_city = city
         params = {
             "q": q,
-            "city": city,
+            "city": resolved_city,
             "source": source,
             "channel": channel,
             "shift": shift,

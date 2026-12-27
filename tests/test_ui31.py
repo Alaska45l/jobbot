@@ -673,3 +673,327 @@ def test_real_backend_tracking_and_config_roundtrip(tmp_path: Path, monkeypatch)
         buscar = client.get("/buscar?q=cajera&sort=score")
         assert buscar.status_code == 200
         assert "/100" in buscar.text
+
+
+def _extract_input_value(html: str, name: str) -> str:
+    marker = f'name="{name}"'
+    idx = html.find(marker)
+    assert idx != -1, f"Input {name} not found"
+    tag = html[html.rfind("<", 0, idx) : html.find(">", idx) + 1]
+    val_marker = 'value="'
+    v_idx = tag.find(val_marker)
+    if v_idx == -1:
+        return ""
+    return tag[v_idx + len(val_marker) :].split('"', 1)[0]
+
+
+def test_h5_partial_tracking_lifecycle_and_restart(tmp_path: Path, monkeypatch):
+    """Preserve all fields across guardadas -> preparar -> postulada -> buscar quick note -> restart."""
+    from jobbot.db import tracking as real_tracking
+
+    store, cit_db, catalog_db = _seed_synthetic_dbs(tmp_path)
+    monkeypatch.setenv("CIT_DB_PATH", str(cit_db))
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(catalog_db))
+    app = cit_web.create_app(store, frozenset(), port=8766, start_workers=False)
+
+    with TestClient(app, base_url=ORIGIN) as client:
+        # Discover real target_id from /buscar
+        items = search_mod.search("cajera", cit_path=cit_db)["items"]
+        assert len(items) == 1
+        tid = items[0]["target_id"]
+        assert tid.startswith("vac-")
+
+        # Seed rich saved favorite record via detail form
+        detail = client.get(f"/seguimiento/detalle?target_id={tid}")
+        csrf = _extract_csrf(detail.text)
+        res = client.post(
+            "/seguimiento",
+            data={
+                "csrf": csrf,
+                "operation_id": _extract_input_value(detail.text, "operation_id"),
+                "target_id": tid,
+                "kind": "vinculada",
+                "employer": "Faro Demo",
+                "role": "Cajera",
+                "state": "guardada",
+                "favorite": ["0", "1"],
+                "notes": "Nota inicial H5\nSegunda línea",
+                "reminder": "2027-01-10",
+                "next_action": "Revisar horarios",
+                "channel": "WhatsApp",
+                "cv": "CV_Caja_Reposicion",
+                "next": f"/seguimiento/detalle?target_id={tid}",
+            },
+            headers=HEADERS,
+            follow_redirects=False,
+        )
+        assert res.status_code == 303
+
+        # Toggle guardada -> por_preparar from /guardadas without sending other fields
+        guardadas = client.get("/guardadas?filtro=guardada")
+        assert guardadas.status_code == 200
+        assert "Faro Demo" in guardadas.text
+        g_idx = guardadas.text.find('value="por_preparar"')
+        assert g_idx != -1
+        g_form = guardadas.text[guardadas.text.rfind("<form", 0, g_idx) : guardadas.text.find("</form>", g_idx) + 7]
+        res = client.post(
+            "/seguimiento",
+            data={
+                "csrf": _extract_input_value(g_form, "csrf"),
+                "operation_id": _extract_input_value(g_form, "operation_id"),
+                "target_id": _extract_input_value(g_form, "target_id"),
+                "version": _extract_input_value(g_form, "version"),
+                "state": _extract_input_value(g_form, "state"),
+                "next": _extract_input_value(g_form, "next"),
+            },
+            headers=HEADERS,
+            follow_redirects=False,
+        )
+        assert res.status_code == 303
+        rec = real_tracking.list_tracking()[0]
+        assert rec["state"] == "por_preparar"
+        assert rec["favorite"] is True
+        assert rec["notes"] == "Nota inicial H5\nSegunda línea"
+        assert rec["reminder"] == "2027-01-10"
+        assert rec["next_action"] == "Revisar horarios"
+        assert rec["channel"] == "WhatsApp"
+        assert rec["cv"] == "CV_Caja_Reposicion"
+
+        # /preparar preloads existing values and preserves all fields on 422
+        prep = client.get(f"/preparar?target_id={tid}")
+        assert prep.status_code == 200
+        assert '>Nota inicial H5\nSegunda línea</textarea>' in prep.text
+        assert "2027-01-10" in prep.text
+        assert "Revisar horarios" in prep.text
+        assert "Favorita" in prep.text
+        assert 'value="WhatsApp"' in prep.text
+        assert 'value="CV_Caja_Reposicion"' in prep.text
+
+        p_idx = prep.text.find('action="/seguimiento"')
+        p_form = prep.text[prep.text.rfind("<form", 0, p_idx) : prep.text.find("</form>", p_idx) + 7]
+        bad = client.post(
+            "/seguimiento",
+            data={
+                "csrf": _extract_input_value(p_form, "csrf"),
+                "operation_id": _extract_input_value(p_form, "operation_id"),
+                "target_id": tid,
+                "version": _extract_input_value(p_form, "version"),
+                "cv": "CV_Caja_Reposicion",
+                "channel": "WhatsApp",
+                "state": "postulada",
+                "applied_on": "",
+                "notes": "Nota antes de error",
+            },
+            headers=HEADERS,
+        )
+        assert bad.status_code == 422
+        assert "2027-01-10" in bad.text
+        assert "Revisar horarios" in bad.text
+        assert "Nota antes de error" in bad.text
+        assert 'name="favorite" value="1" checked' in bad.text
+
+        # Submit postulada with applied_on from /preparar
+        ok = client.post(
+            "/seguimiento",
+            data={
+                "csrf": _extract_input_value(p_form, "csrf"),
+                "operation_id": "op-prep-postulada",
+                "target_id": tid,
+                "version": _extract_input_value(p_form, "version"),
+                "cv": "CV_Caja_Reposicion",
+                "channel": "WhatsApp",
+                "state": "postulada",
+                "applied_on": "2026-12-27",
+                "notes": "Postulada manual H5",
+                "next": f"/seguimiento/detalle?target_id={tid}",
+            },
+            headers=HEADERS,
+            follow_redirects=False,
+        )
+        assert ok.status_code == 303
+
+        favorites = client.get("/guardadas?filtro=favoritas")
+        assert "Faro Demo" in favorites.text
+        assert "Dejar guardada" not in favorites.text
+
+        # /buscar quick note must NOT downgrade postulada and uncheck favorite via sentinel
+        buscar = client.get("/buscar?q=cajera")
+        assert buscar.status_code == 200
+        b_idx = buscar.text.find('action="/seguimiento"')
+        b_form = buscar.text[buscar.text.rfind("<form", 0, b_idx) : buscar.text.find("</form>", b_idx) + 7]
+        assert 'name="state"' not in b_form
+        assert 'name="favorite" value="0"' in b_form
+        assert "Postulada" in b_form
+        res = client.post(
+            "/seguimiento",
+            data={
+                "csrf": _extract_input_value(b_form, "csrf"),
+                "operation_id": _extract_input_value(b_form, "operation_id"),
+                "target_id": tid,
+                "version": _extract_input_value(b_form, "version"),
+                "notes": "Nota actualizada en buscar",
+                "favorite": "0",
+                "next": "/buscar?q=cajera",
+            },
+            headers=HEADERS,
+            follow_redirects=False,
+        )
+        assert res.status_code == 303
+
+    # Restart app against the exact same temporary SQLite files
+    restarted_store = Store(cit_db)
+    restarted_app = cit_web.create_app(restarted_store, frozenset(), port=8766, start_workers=False)
+    with TestClient(restarted_app, base_url=ORIGIN) as client:
+        rec = real_tracking.list_tracking()[0]
+        assert rec["state"] == "postulada"
+        assert rec["applied_on"] == "2026-12-27"
+        assert rec["favorite"] is False
+        assert rec["notes"] == "Nota actualizada en buscar"
+        assert rec["reminder"] == "2027-01-10"
+        assert rec["next_action"] == "Revisar horarios"
+        assert rec["channel"] == "WhatsApp"
+        assert rec["cv"] == "CV_Caja_Reposicion"
+        detail = client.get(f"/seguimiento/detalle?target_id={tid}")
+        assert detail.status_code == 200
+        assert "Nota actualizada en buscar" in detail.text
+        assert "2027-01-10" in detail.text
+        assert "Revisar horarios" in detail.text
+        assert "Postulada" in detail.text
+
+
+def test_h5_new_emp_detail_defaults_to_espontanea(tmp_path: Path, monkeypatch):
+    """Opening /seguimiento/detalle?target_id=emp-... fixes kind=espontanea and saves without 422."""
+    from jobbot.db import tracking as real_tracking
+
+    store, cit_db, catalog_db = _seed_synthetic_dbs(tmp_path)
+    monkeypatch.setenv("CIT_DB_PATH", str(cit_db))
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(catalog_db))
+    app = cit_web.create_app(store, frozenset(), port=8766, start_workers=False)
+    with TestClient(app, base_url=ORIGIN) as client:
+        tid = "emp-aticma-demo"
+        detail = client.get(f"/seguimiento/detalle?target_id={tid}")
+        assert detail.status_code == 200
+        assert 'name="kind" value="espontanea"' in detail.text
+        assert 'readonly value="Espontánea"' in detail.text
+        assert 'name="role" value=""' in detail.text
+        saved = client.post(
+            "/seguimiento",
+            data={
+                "csrf": _extract_csrf(detail.text),
+                "operation_id": _extract_input_value(detail.text, "operation_id"),
+                "target_id": tid,
+                "kind": "espontanea",
+                "employer": "ATICMA Demo SRL",
+                "role": "",
+                "state": "guardada",
+                "notes": "Espontánea directa",
+                "favorite": "0",
+                "next": f"/seguimiento/detalle?target_id={tid}",
+            },
+            headers=HEADERS,
+            follow_redirects=False,
+        )
+        assert saved.status_code == 303
+        rec = real_tracking.list_tracking()[0]
+        assert rec["target_id"] == tid
+        assert rec["kind"] == "espontanea"
+        assert rec["role"] == ""
+        assert rec["employer"] == "ATICMA Demo SRL"
+
+
+def test_h5_search_uses_profile_city_and_explicit_empty(tmp_path: Path, monkeypatch):
+    """Integrated /buscar defaults to editable profile city (Miramar) and honors explicit city=."""
+    store, cit_db, catalog_db = _seed_synthetic_dbs(tmp_path)
+    with closing(sqlite3.connect(catalog_db)) as db, db:
+        db.execute(
+            "INSERT INTO empresas VALUES(?,?,?,?,?,?)",
+            (
+                "Miramar Demo",
+                "web",
+                "Miramar",
+                json.dumps(
+                    {
+                        "evidencia": {
+                            "vacantes": [
+                                {"title": "Atención al cliente", "reference": "MM-1", "source_url": "https://miramar.example/1"}
+                            ]
+                        }
+                    }
+                ),
+                "2026-12-21",
+                "miramar.example",
+            ),
+        )
+    monkeypatch.setenv("CIT_DB_PATH", str(cit_db))
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(catalog_db))
+    app = cit_web.create_app(store, frozenset(), port=8766, start_workers=False)
+    with TestClient(app, base_url=ORIGIN) as client:
+        cfg = client.get("/configuracion")
+        csrf = _extract_csrf(cfg.text)
+        res = client.post(
+            "/configuracion",
+            data={"csrf": csrf, "city": "Miramar", "roles": "Atención al cliente, Caja"},
+            headers=HEADERS,
+            follow_redirects=False,
+        )
+        assert res.status_code == 303
+
+        inicio = client.get("/inicio")
+        assert inicio.status_code == 200
+        assert 'value="Miramar"' in inicio.text
+
+        # Default integrated /buscar applies profile city Miramar
+        default_search = client.get("/buscar")
+        assert default_search.status_code == 200
+        assert 'value="Miramar"' in default_search.text
+        assert "Miramar Demo" in default_search.text
+        assert "Faro Demo" not in default_search.text
+
+        # Explicit empty city shows all localities
+        all_cities = client.get("/buscar?city=")
+        assert all_cities.status_code == 200
+        assert "Miramar Demo" in all_cities.text
+        assert "Faro Demo" in all_cities.text
+
+        # Explicit override works
+        mdp = client.get("/buscar?city=Mar+del+Plata")
+        assert mdp.status_code == 200
+        assert "Faro Demo" in mdp.text
+        assert "Miramar Demo" not in mdp.text
+
+
+def test_h5_pdf_iframe_csp_same_origin_only(env31, monkeypatch):
+    """Inline CV PDF allows same-origin framing; downloads, errors, and HTML stay frame-ancestors 'none'."""
+    app, _store, _fake, _tmp = env31
+
+    async def fake_compile(*_args, **_kwargs):
+        return b"%PDF-1.7-iframe-test"
+
+    monkeypatch.setattr(cit_web, "compilar_cv_dinamico", fake_compile)
+    with TestClient(app, base_url=ORIGIN) as client:
+        prep = client.get("/preparar?profile=CV_Caja_Reposicion&role=Caja&employer=Demo")
+        assert prep.status_code == 200
+        assert "frame-ancestors 'none'" in prep.headers["content-security-policy"]
+        assert "frame-src 'self'" in prep.headers["content-security-policy"]
+        assert "<iframe" in prep.text
+        assert "Abrir PDF ↗" in prep.text
+
+        pdf_inline = client.get("/curriculums/CV_Caja_Reposicion/pdf?puesto=Caja&empresa=Demo")
+        assert pdf_inline.status_code == 200
+        assert pdf_inline.headers["content-type"] == "application/pdf"
+        assert "frame-ancestors 'self'" in pdf_inline.headers["content-security-policy"]
+        assert pdf_inline.headers["x-content-type-options"] == "nosniff"
+        assert pdf_inline.headers["cache-control"] == "no-store"
+
+        pdf_dl = client.get("/curriculums/CV_Caja_Reposicion/pdf?descargar=yes")
+        assert pdf_dl.status_code == 200
+        assert "frame-ancestors 'none'" in pdf_dl.headers["content-security-policy"]
+
+        bad_pdf = client.get("/curriculums/INEXISTENTE/pdf")
+        assert bad_pdf.status_code == 404
+        assert "frame-ancestors 'none'" in bad_pdf.headers["content-security-policy"]
+
+        for path in ("/inicio", "/buscar", "/guardadas", "/seguimiento", "/curriculums", "/fuentes", "/configuracion"):
+            resp = client.get(path)
+            assert resp.status_code == 200
+            assert "frame-ancestors 'none'" in resp.headers["content-security-policy"]

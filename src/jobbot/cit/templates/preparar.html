@@ -78,14 +78,25 @@
     <section class="panel">
       <div class="panel-head"><h2>3. Guardar en seguimiento (manual)</h2></div>
       {% if tracking_available and target_id %}
-      {% set prep_kind = 'espontanea' if (target_id.startswith('emp-') or role|lower == 'postulación espontánea') else 'vinculada' %}
+      {% set prep_kind = existing_record.kind if existing_record else ('espontanea' if (target_id.startswith('emp-') or role|lower == 'postulación espontánea') else 'vinculada') %}
+      {% set default_prep_state = existing_record.state if (existing_record and existing_record.state in ['por_preparar','postulada','entrevista','rechazada','contratada','archivada']) else 'por_preparar' %}
+      {% if existing_record and (existing_record.favorite or existing_record.reminder or existing_record.next_action) %}
+      <p class="quiet" style="margin-bottom:10px">
+        Se conservan tus datos actuales:
+        {% if existing_record.favorite %}<span class="tag orange">★ Favorita</span>{% endif %}
+        {% if existing_record.reminder %}<span class="tag amber">◷ {{ existing_record.reminder }}</span>{% endif %}
+        {% if existing_record.next_action %}<span>Próxima acción: {{ existing_record.next_action }}</span>{% endif %}
+      </p>
+      {% endif %}
       <form method="post" action="/seguimiento" data-guard-submit>
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <input type="hidden" name="operation_id" value="{{ op_id }}">
         <input type="hidden" name="target_id" value="{{ target_id }}">
+        {% if not existing_record %}
         <input type="hidden" name="kind" value="{{ prep_kind }}">
         <input type="hidden" name="employer" value="{{ employer }}">
         <input type="hidden" name="role" value="{{ '' if prep_kind == 'espontanea' else role }}">
+        {% endif %}
         <input type="hidden" name="cv" value="{{ selected_profile }}">
         <input type="hidden" name="channel" value="{{ active_channel }}">
         <input type="hidden" name="next" value="/seguimiento/detalle?target_id={{ target_id|urlencode }}">
@@ -93,16 +104,19 @@
         <div class="field-grid">
           <label>Estado
             <select name="state">
-              <option value="por_preparar" selected>Por preparar (sin enviar)</option>
-              <option value="guardada">Guardada</option>
-              <option value="postulada">Postulada (ya la envié manualmente)</option>
+              <option value="por_preparar"{% if default_prep_state == 'por_preparar' %} selected{% endif %}>Por preparar (sin enviar)</option>
+              <option value="guardada"{% if default_prep_state == 'guardada' %} selected{% endif %}>Guardada</option>
+              <option value="postulada"{% if default_prep_state == 'postulada' %} selected{% endif %}>Postulada (ya la envié manualmente)</option>
+              {% if existing_record and existing_record.state in ['entrevista','rechazada','contratada','archivada'] %}
+              <option value="{{ existing_record.state }}" selected>{{ state_labels.get(existing_record.state, existing_record.state) }}</option>
+              {% endif %}
             </select>
           </label>
           <label>Fecha si ya te postulaste
-            <input type="date" name="applied_on">
+            <input type="date" name="applied_on" value="{{ form_applied_on }}">
           </label>
           <label class="span-2">Nota
-            <input name="notes" maxlength="500" placeholder="Ej.: PDF revisado, pendiente envío manual">
+            <textarea name="notes" rows="2" maxlength="8000" placeholder="Ej.: PDF revisado, pendiente envío manual">{{ form_notes }}</textarea>
           </label>
         </div>
         <div class="btn-row" style="margin-top:12px">

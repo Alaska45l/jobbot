@@ -46,3 +46,8 @@ Objetivo diario en Mar del Plata. Primero buscar, explicar compatibilidad, guard
 - [x] CARBON informó 230 aprobadas con OCR, sin omisiones ni fallos. SQLite, migración, recuperación, paridad con entorno exportado y cero envíos comprobados. LUNA verificó escritorio, PDF directo y reinicio hasta por_preparar.
 - [ ] BLOQUEADA aceptación por pérdida de datos al guardar parcialmente. HELIUM corregir formularios, alta espontánea emp-, localidad predeterminada y visor PDF. SOL distinguir catálogo sin inicializar de fallo real.
 - [ ] EN CURSO ASTRA revisar parches y pedir a CARBON regresiones focalizadas. LUNA debe probar estado postulada con fecha y canal sintéticos y reinicio, comprobar visor y completar móvil si es posible. Emulación nativa ausente en primera pasada.
+
+### H5 · Segunda pasada
+- [x] SOL corrigió lectura sin catálogo (10 pruebas focalizadas informadas). HELIUM corrigió actualización parcial, empresa espontánea, ciudad y visor PDF (12 pruebas informadas).
+- [x] ASTRA restringió cambios rápidos en Guardadas a guardada/por_preparar, conservó notas multilínea y distinguió descarga por Content-Disposition. Dos regresiones focalizadas aprobadas con segunda línea, favorita postulada y descargar=yes.
+- [ ] EN CURSO CARBON comprobar hallazgos y suite integrada tras cambios. LUNA verificar en navegador PDF incrustado y registro postulada con persistencia, capturas y móvil si está disponible. ASTRA revisar resultados antes de aprobar.

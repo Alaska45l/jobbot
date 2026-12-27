@@ -49,8 +49,13 @@
         <label>Empresa
           <input name="employer" maxlength="200" value="{{ form_data.employer }}">
         </label>
-        <label>Puesto
+        <label>Puesto{% if form_data.kind == 'espontanea' %} (vacío en espontánea){% endif %}
+          {% if form_data.kind == 'espontanea' %}
+          <input type="hidden" name="role" value="">
+          <input readonly value="" placeholder="Sin vacante (espontánea)">
+          {% else %}
           <input name="role" maxlength="200" value="{{ form_data.role }}">
+          {% endif %}
         </label>
         <label>Fecha de postulación (ISO)
           <input type="date" name="applied_on" value="{{ form_data.applied_on }}">
@@ -78,8 +83,9 @@
           <input name="next_action" maxlength="240" value="{{ form_data.next_action }}">
         </label>
         <label class="span-2">Notas
-          <textarea name="notes" maxlength="2000">{{ form_data.notes }}</textarea>
+          <textarea name="notes" maxlength="8000">{{ form_data.notes }}</textarea>
         </label>
+        <input type="hidden" name="favorite" value="0">
         <label class="check-inline span-2"><input type="checkbox" name="favorite" value="1"{% if form_data.favorite %} checked{% endif %}> Marcar como favorita</label>
       </div>
       <p class="quiet" style="margin:10px 0">Registrar <strong>Postulada</strong>, <strong>Entrevista</strong>, <strong>Rechazada</strong> o <strong>Contratada</strong> exige fecha de postulación y canal.</p>

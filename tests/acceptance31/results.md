@@ -63,3 +63,17 @@ Fecha: 2026-12-27, Buenos Aires. Rama `feature/jobbot-3.1`, HEAD `42b1a00`. Caso
 - `evidence/h52-preparar-pdf-incrustado.png` — vista Typst PDF real incrustada y protección sin envíos.
 
 Esta sección reemplaza para el commit `42b1a00` las conclusiones anteriores de PDF incrustado fallido y ausencia de postulada/reinicio; conserva como pendiente el fallo de nota multilínea y la falta de viewport móvil.
+
+
+## H5 · validación final de notas CRLF y edición rápida · `f30b03e`
+
+Fecha: 2026-12-27, Buenos Aires. Browser integrado, lanzador habitual en loopback y caso sintético nuevo `/tmp/jobbot-acceptance31-h53-kuukmg`; se deshabilitó dotenv y `verify_scenario.py` pasó: Caja/CIT y Reposición/Web visibles tras fallo, filtros correctos, ATICMA local, rutas temporales y cero actividad CIT. El perfil móvil no está montado (sólo `core` activo), así que no repetí el marco 360 px bloqueado.
+
+1. Desde Buscar guardé Reposición como Guardada y favorita. En el detalle envié una nota de dos líneas con salto CRLF desde el textarea: **guardó correctamente**, versión 2; ambas líneas aparecieron en el historial.
+2. En el detalle pasé a Postulada con fecha `2026-12-27`, canal `Correo`, CV sintético `CV_Caja_Reposicion`, recordatorio `2026-12-30`, próxima acción y favorita.
+3. Volví a Buscar, abrí la vacante favorita Postulada y edité la nota rápida con dos líneas distintas. La tarjeta siguió en Postulada/★. El detalle mostró ambas líneas, y el historial añadió el evento Postulada con la nota editada.
+4. Reinicié el lanzador con el mismo `HOME` y base temporal. Tras abrir de nuevo el detalle, confirmé Postulada, fecha/canal, CV, recordatorio, próxima acción, favorita y las dos líneas editadas; el historial conservó cuatro eventos.
+
+`PRAGMA integrity_check` respondió `ok` en catálogo, CIT y caché de búsqueda; `cit_attempts=0`, `cit_outbox=0`. Detuve el servicio y el puerto quedó cerrado. No ejecuté envíos, suite completa ni prueba móvil.
+
+Evidencia nueva: `evidence/h53-crlf-buscar-reinicio.png` muestra campos y las dos líneas en el detalle después del reinicio. Esta pasada ya no reproduce el rechazo CRLF observado en la aceptación anterior; el defecto queda corregido en el navegador integrado para detalle y edición rápida desde Buscar.

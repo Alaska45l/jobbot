@@ -20,40 +20,45 @@ ASTRA mantiene este registro. La directiva de 3.1 autoriza consolidar en un comm
 Objetivo diario en Mar del Plata. Primero buscar, explicar compatibilidad, guardar, preparar CV y retomar sin pérdidas. Sin envíos ni publicaciones.
 - [x] H1 ASTRA revisó los cinco cambios heredados y los de lanzador, CLI y servicio. Alineó paquete, instalación editable y lanzador en 3.0.1. sh -n correcto, pytest con OCR local 213 aprobadas, sin fallos ni omisiones, un aviso Starlette/httpx. Cuotas incluidas disponibles, AppuBot inactivo.
 - [x] ASTRA creó feature/jobbot-3.1 desde 854831d con árbol limpio por autorización expresa de Alaska. H1 contrato SOL aprobado. NEON continúa investigación en paralelo.
-- [ ] EN CURSO H2 SOL seguimiento SQLite, migración sintética, identidad y clasificación configurable explicable. Verificar reinicio y duplicados. Único escritor de backend y tests test_backend31*.
-- [ ] EN CURSO H3 HELIUM búsqueda unificada, inicio, filtros, seguimiento y preparación de CV. Único escritor web, plantillas, CLI y tests test_ui31*. Integrar recomendaciones de NEON al recibirlas. ASTRA revisa cambios y realiza commits.
+- Registro histórico · H2 SOL seguimiento SQLite, migración sintética, identidad y clasificación configurable explicable. Verificar reinicio y duplicados. Único escritor de backend y tests test_backend31*.
+- Registro histórico · H3 HELIUM búsqueda unificada, inicio, filtros, seguimiento y preparación de CV. Único escritor web, plantillas, CLI y tests test_ui31*. Integrar recomendaciones de NEON al recibirlas. ASTRA revisa cambios y realiza commits.
 - Contrato aditivo en src/jobbot. search.search conserva argumentos y respuesta, suma sort="date"|"score", q separada por comas en OR, cada item añade target_id estable, score 0–100 o None, reasons lista de dicts con criterion/status/detail, tracking dict. Empresas sin vacante separadas. db/tracking.py usa catálogo de search.paths()[1] por defecto y acepta Path opcional db_path como keyword. get_profile(), save_profile(data), list_tracking(), history(target_id), save_tracking(target_id, data) devuelven dict, dict, lista de dicts, lista de dicts, dict respectivamente. Validación ValueError, conflicto RuntimeError. Lectura sin efectos secundarios.
 - Perfil city, roles, skills, experience_months, shifts, modalities, availability, channels, weights (listas salvo city, meses y diccionario de pesos). Seguimiento target_id, kind (vinculada/espontanea), employer, role, state (nueva/revisada/guardada/por_preparar/postulada/entrevista/rechazada/contratada/archivada), favorite, notes, applied_on, reminder, next_action, channel, cv, version. Fechas ISO. Alta manual con target_id vacío. Escritura parcial con operation_id único y version para edición. Historial con state y created_at. Preparar jamás registra envío.
-- [ ] AUTORIZADA H4 SOL y HELIUM integración y correcciones por componente. Conservar resultados al fallar una fuente, gestión CIT y terminal.
-- [ ] AUTORIZADA H5 CARBON auditoría independiente y regresiones. LUNA documentación y 14 pasos en navegador con datos sintéticos en escritorio y móvil, PDF, historial y persistencia. ASTRA revisa pruebas, capturas y commits. OPUS y SONNET en reserva, máximo una consulta cada uno.
+- Registro histórico · H4 SOL y HELIUM integración y correcciones por componente. Conservar resultados al fallar una fuente, gestión CIT y terminal.
+- Registro histórico · H5 CARBON auditoría independiente y regresiones. LUNA documentación y 14 pasos en navegador con datos sintéticos en escritorio y móvil, PDF, historial y persistencia. ASTRA revisa pruebas, capturas y commits. OPUS y SONNET en reserva, máximo una consulta cada uno.
 
 ### Integración de producto
 - [x] H1 NEON entregó referencias y análisis regional. ASTRA prioriza Inicio con recordatorios vencidos o de hoy, vacantes nuevas compatibles, preparaciones retomables y estado de fuentes. Mantener accesos a guardadas, postulaciones, CV y configuración. Reutilizar Jinja, SQLite y Typst. Sin copiar código externo.
-- [ ] AUTORIZADA H4 ASTRA al integrar, alinear versión de paquete, instalación editable y lanzador. Revisar navegación móvil, fechas locales y motivos sin evidencia. Las 213 pruebas previas corresponden únicamente a 3.0.1.
-- [ ] AUTORIZADA H5 LUNA preparar primero un escenario sintético reproducible para lanzamiento, CIT, ATICMA, perfil y PDF. Ejecutar aceptación después de integrar H2 y H3.
+- Registro histórico · H4 ASTRA al integrar, alinear versión de paquete, instalación editable y lanzador. Revisar navegación móvil, fechas locales y motivos sin evidencia. Las 213 pruebas previas corresponden únicamente a 3.0.1.
+- Registro histórico · H5 LUNA preparar primero un escenario sintético reproducible para lanzamiento, CIT, ATICMA, perfil y PDF. Ejecutar aceptación después de integrar H2 y H3.
 - [ ] P2 Evaluar EmpleoMdP y La Capital sólo tras validar accesibilidad y condiciones. Las frecuencias, tarifas y viabilidad comercial de referencias de NEON quedan sin confirmar.
-- [ ] EN CURSO H5 LUNA preparó el escenario aislado. ASTRA detectó que el generador guarda catalogo-search.sqlite y search.paths() abre jobbot-search.sqlite. Corregir usando la ruta del servicio y comprobar ambos puestos desde search.search tras el fallo simulado. Aceptación en navegador pendiente de H4.
+- Registro histórico · H5 LUNA preparó el escenario aislado. ASTRA detectó que el generador guarda catalogo-search.sqlite y search.paths() abre jobbot-search.sqlite. Corregir usando la ruta del servicio y comprobar ambos puestos desde search.search tras el fallo simulado. Aceptación en navegador pendiente de H4.
 
 ### H4 · Integración local 3.1.0
 - [x] SOL H2 integrado en 661613f. Informó 50 pruebas sintéticas exitosas. OCR limitado a un aviso por imagen.
 - [x] HELIUM H3 integrado en 55c9c3e. Informó corridas parciales de 90 y 33 pruebas con solapamiento.
 - [x] ASTRA alineó versión de paquete, instalación editable y lanzador sin trabajadores. sh -n correcto. El lanzador indica /inicio y mantiene /buscar. Inicio usa localidad editable, separa entrevistas y novedades, cuenta recordatorios sin truncar, excluye vencidas, bloqueadas y gestiones cerradas de recomendaciones. Regresión focalizada de Inicio aprobada.
-- [ ] EN CURSO H5 CARBON validar suite, migraciones, integridad y paridad. LUNA validar escenario corregido y 14 pasos en escritorio y móvil con PDF real, capturas y reinicio. ASTRA revisará hallazgos para completar H4. Sin liberación ni publicación.
+- Registro histórico · H5 CARBON validar suite, migraciones, integridad y paridad. LUNA validar escenario corregido y 14 pasos en escritorio y móvil con PDF real, capturas y reinicio. ASTRA revisará hallazgos para completar H4. Sin liberación ni publicación.
 - [x] H5 preparación LUNA corregida y revisada por ASTRA. El comando generado acepta rutas con espacios y se detiene si falla el cambio de directorio. sh -n y verify_scenario.py pasaron con entorno temporal aislado. Caja CIT y Reposición Web visibles tras fallo, filtros correctos, caché jobbot-search.sqlite conservada, ATICMA empresa sin aviso y cero intentos o borradores CIT.
-- [ ] EN CURSO H5 esperar resultados independientes de CARBON y LUNA ya asignados, revisar evidencia de navegador, PDF y reinicios antes de cerrar.
+- Registro histórico · H5 esperar resultados independientes de CARBON y LUNA ya asignados, revisar evidencia de navegador, PDF y reinicios antes de cerrar.
 
 ### H5 · Primera auditoría del código 8b86ac5
 - [x] CARBON informó 230 aprobadas con OCR, sin omisiones ni fallos. SQLite, migración, recuperación, paridad con entorno exportado y cero envíos comprobados. LUNA verificó escritorio, PDF directo y reinicio hasta por_preparar.
-- [ ] BLOQUEADA aceptación por pérdida de datos al guardar parcialmente. HELIUM corregir formularios, alta espontánea emp-, localidad predeterminada y visor PDF. SOL distinguir catálogo sin inicializar de fallo real.
-- [ ] EN CURSO ASTRA revisar parches y pedir a CARBON regresiones focalizadas. LUNA debe probar estado postulada con fecha y canal sintéticos y reinicio, comprobar visor y completar móvil si es posible. Emulación nativa ausente en primera pasada.
+- Registro histórico · aceptación por pérdida de datos al guardar parcialmente. HELIUM corregir formularios, alta espontánea emp-, localidad predeterminada y visor PDF. SOL distinguir catálogo sin inicializar de fallo real.
+- Registro histórico · ASTRA revisar parches y pedir a CARBON regresiones focalizadas. LUNA debe probar estado postulada con fecha y canal sintéticos y reinicio, comprobar visor y completar móvil si es posible. Emulación nativa ausente en primera pasada.
 
 ### H5 · Segunda pasada
 - [x] SOL corrigió lectura sin catálogo (10 pruebas focalizadas informadas). HELIUM corrigió actualización parcial, empresa espontánea, ciudad y visor PDF (12 pruebas informadas).
 - [x] ASTRA restringió cambios rápidos en Guardadas a guardada/por_preparar, conservó notas multilínea y distinguió descarga por Content-Disposition. Dos regresiones focalizadas aprobadas con segunda línea, favorita postulada y descargar=yes.
-- [ ] EN CURSO CARBON comprobar hallazgos y suite integrada tras cambios. LUNA verificar en navegador PDF incrustado y registro postulada con persistencia, capturas y móvil si está disponible. ASTRA revisar resultados antes de aprobar.
+- Registro histórico · CARBON comprobar hallazgos y suite integrada tras cambios. LUNA verificar en navegador PDF incrustado y registro postulada con persistencia, capturas y móvil si está disponible. ASTRA revisar resultados antes de aprobar.
 
 ### H5 · Revisión de 42b1a00 y corrección bdeab59
 - [x] CARBON informó 241 pruebas con OCR sin omisiones ni fallos en 42b1a00. LUNA confirmó en escritorio PDF incrustado, favorita postulada, historial y persistencia tras reinicio con cero intentos y borradores. Guardadas permite editar desde detalle. Evidencia en tests/acceptance31/.
 - [x] ASTRA reprodujo rechazo de CRLF y CR y discrepancia de localidad en Inicio. Normalización sólo para notas del formulario, ciudad del perfil aplicada a Inicio y regla móvil de una columna desbloqueada al quitar estilo en línea. Pasaron 14 pruebas de interfaz y luego dos focalizadas de Inicio tras ajustar CSS.
-- [ ] EN CURSO CARBON revalidar notas y localidad, suite final. LUNA comprobar notas multilínea en navegador y persistencia tras reinicio.
-- [ ] BLOQUEADA aceptación móvil sin emulación disponible. No relajar protecciones de marcos. ASTRA consolidar evidencias y documentar límites.
+- Registro histórico · CARBON revalidar notas y localidad, suite final. LUNA comprobar notas multilínea en navegador y persistencia tras reinicio.
+- Registro histórico · aceptación móvil sin emulación disponible. No relajar protecciones de marcos. ASTRA consolidar evidencias y documentar límites.
+
+### Estado vigente · 27/12/2026
+- [x] H2 a H4 integrados. H5 aprobado en escritorio sobre código bdeab59. CARBON informó 243 pruebas aprobadas con OCR español, ninguna fallida ni omitida y una advertencia de Starlette/httpx.
+- [x] ASTRA revisó el código de localidad y normalización de notas, el informe de LUNA y la captura h53-crlf-buscar-reinicio.png. Tras el reinicio se ven las dos líneas editadas, cuatro eventos, favorita, Postulada, fecha, canal, CV, recordatorio y próxima acción. SQLite íntegro y cero intentos o borradores CIT según LUNA. Sin publicación.
+- [ ] BLOQUEADA H5 móvil. Faltan los 14 pasos a 360 px cuando haya emulación nativa en el navegador integrado. Mantener protecciones de marcos y usar sólo el escenario sintético.

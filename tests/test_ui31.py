@@ -687,7 +687,8 @@ def _extract_input_value(html: str, name: str) -> str:
     return tag[v_idx + len(val_marker) :].split('"', 1)[0]
 
 
-def test_h5_partial_tracking_lifecycle_and_restart(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "browser-crlf", "cr"])
+def test_h5_partial_tracking_lifecycle_and_restart(tmp_path: Path, monkeypatch, newline):
     """Preserve all fields across guardadas -> preparar -> postulada -> buscar quick note -> restart."""
     from jobbot.db import tracking as real_tracking
 
@@ -717,7 +718,7 @@ def test_h5_partial_tracking_lifecycle_and_restart(tmp_path: Path, monkeypatch):
                 "role": "Cajera",
                 "state": "guardada",
                 "favorite": ["0", "1"],
-                "notes": "Nota inicial H5\nSegunda línea",
+                "notes": f"Nota inicial H5{newline}Segunda línea",
                 "reminder": "2027-01-10",
                 "next_action": "Revisar horarios",
                 "channel": "WhatsApp",
@@ -831,7 +832,7 @@ def test_h5_partial_tracking_lifecycle_and_restart(tmp_path: Path, monkeypatch):
                 "operation_id": _extract_input_value(b_form, "operation_id"),
                 "target_id": tid,
                 "version": _extract_input_value(b_form, "version"),
-                "notes": "Nota actualizada en buscar",
+                "notes": f"Nota actualizada en buscar{newline}Llamar",
                 "favorite": "0",
                 "next": "/buscar?q=cajera",
             },
@@ -848,7 +849,7 @@ def test_h5_partial_tracking_lifecycle_and_restart(tmp_path: Path, monkeypatch):
         assert rec["state"] == "postulada"
         assert rec["applied_on"] == "2026-12-27"
         assert rec["favorite"] is False
-        assert rec["notes"] == "Nota actualizada en buscar"
+        assert rec["notes"] == "Nota actualizada en buscar\nLlamar"
         assert rec["reminder"] == "2027-01-10"
         assert rec["next_action"] == "Revisar horarios"
         assert rec["channel"] == "WhatsApp"
@@ -941,6 +942,9 @@ def test_h5_search_uses_profile_city_and_explicit_empty(tmp_path: Path, monkeypa
         inicio = client.get("/inicio")
         assert inicio.status_code == 200
         assert 'value="Miramar"' in inicio.text
+
+        assert "Miramar Demo" in inicio.text
+        assert "Faro Demo" not in inicio.text
 
         # Default integrated /buscar applies profile city Miramar
         default_search = client.get("/buscar")

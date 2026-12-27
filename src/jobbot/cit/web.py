@@ -335,12 +335,12 @@ def create_app(
             section=notice["section"], dispatch_pause=pause, regenerated=regenerate,
         )
 
-    def _safe_search_snapshot(*, section: str = "jobs", sort: str = "date") -> dict:
+    def _safe_search_snapshot(*, section: str = "jobs", sort: str = "date", city: str = "") -> dict:
         try:
             return call_search(
                 params={
                     "q": "",
-                    "city": "",
+                    "city": city,
                     "source": "",
                     "channel": "",
                     "shift": "",
@@ -364,11 +364,12 @@ def create_app(
 
     @app.get("/inicio", response_class=HTMLResponse)
     def inicio(request: Request):
-        snapshot = _safe_search_snapshot(section="jobs", sort="score")
+        profile, profile_error = read_profile_safe(db_path=tracking_db)
+        city = (profile or {}).get("city", CITY)
+        snapshot = _safe_search_snapshot(section="jobs", sort="score", city=city)
         tracked, tracking_error = read_tracking_safe(db_path=tracking_db)
         rows = tracked or []
         today_iso = datetime.now(_ZONE).date().isoformat()
-        profile, profile_error = read_profile_safe(db_path=tracking_db)
         matches = [
             item for item in snapshot["items"]
             if item.get("status") != "Vencida" and not item.get("score_blocked")
@@ -387,7 +388,7 @@ def create_app(
             request,
             "inicio.html",
             active_nav="inicio",
-            default_city=(profile or {}).get("city", CITY),
+            default_city=city,
             unknown=UNKNOWN,
             jobs=snapshot["jobs"],
             companies=snapshot["companies"],
@@ -590,6 +591,9 @@ def create_app(
         for key in ("kind", "employer", "role", "state", "notes", "applied_on", "reminder", "next_action", "channel", "cv"):
             if key in fields:
                 payload[key] = val(key)
+        if "notes" in payload:
+            # HTML forms serialize textarea line breaks as CRLF.
+            payload["notes"] = payload["notes"].replace("\r\n", "\n").replace("\r", "\n")
         if "favorite" in fields:
             payload["favorite"] = any(v.strip().lower() in ("1", "true", "on") for v in fields["favorite"])
 

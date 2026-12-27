@@ -624,7 +624,8 @@ def create_app(
         previous_state = existing.get("state") if existing else None
         if (
             quick and not direct_save and previous_state and previous_state not in _SAVE_STATES
-            and payload.get("state") in _SAVE_STATES
+            and payload.get("state") in (*_SAVE_STATES, "por_preparar")
+            and not (previous_state == "por_preparar" and val("edit_state") == "1")
         ):
             # Quick notes and favorites preserve an opportunity already in the pipeline.
             payload.pop("state")
@@ -954,6 +955,12 @@ def create_app(
                 form_state=submitted,
                 flash_err=str(exc) or "Conflicto al guardar la configuración.",
                 status_code=409,
+            )
+        except (sqlite3.Error, OSError):
+            return _render_configuracion(
+                request, form_state=submitted,
+                flash_err="No se pudo guardar el perfil. Revisá el almacenamiento e intentá de nuevo.",
+                status_code=503,
             )
         return RedirectResponse("/configuracion?ok=1", status_code=303)
 

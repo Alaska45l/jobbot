@@ -13,6 +13,7 @@ _TEMPLATES = Path(__file__).with_name("templates")
 
 _NONCE_PATHS = frozenset(
     {
+        "/", "/telefono", "/presenciales", "/historial", "/descartados",
         "/inicio",
         "/buscar",
         "/guardadas",
@@ -43,6 +44,8 @@ def local_app(port, lifespan=None):
         ):
             return PlainTextResponse("Origen del formulario inválido.", status_code=403)
         needs_nonce = request.url.path in _NONCE_PATHS
+        if re.fullmatch(r"/avisos/[0-9]+(?:/previa/[^/]+|/preparar)?", request.url.path):
+            needs_nonce = True
         if needs_nonce:
             request.state.search_nonce = secrets.token_urlsafe(24)
         response = await call_next(request)
@@ -57,7 +60,7 @@ def local_app(port, lifespan=None):
         )
         frame_ancestors = "'self'" if allow_same_origin_frame else "'none'"
         csp = f"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors {frame_ancestors}; base-uri 'none'"
-        if needs_nonce:
+        if needs_nonce and content_type == "text/html":
             csp += f"; script-src 'nonce-{request.state.search_nonce}'"
         if request.url.path in _FRAME_PDF_PATHS:
             csp += "; frame-src 'self'"

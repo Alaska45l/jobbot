@@ -61,12 +61,8 @@
         <dt>Estado</dt><dd>{{ row.status if row.role else 'Empresa sin vacante' }}</dd>
         <dt>Publicado</dt><dd>{{ row.published or unknown }}</dd>
         <dt>Detectado</dt><dd>{{ row.detected or unknown }}</dd>
-        {% if row.origins %}
-          {% set first_mod = row.origins | map(attribute='modality') | select | list %}
-          {% if first_mod %}<dt>Modalidad</dt><dd>{{ first_mod[0] }}</dd>{% endif %}
-          {% set first_until = row.origins | map(attribute='until') | select | list %}
-          {% if first_until %}<dt>Vence</dt><dd>{{ first_until[0] }}</dd>{% endif %}
-        {% endif %}
+        {% if row.modality %}<dt>Modalidad</dt><dd>{{ row.modality }}</dd>{% endif %}
+        {% if row.until %}<dt>Vence</dt><dd>{{ row.until }}</dd>{% endif %}
       </dl>
     </section>
 
@@ -167,6 +163,7 @@
         {% if tr_locked %}
           <div style="padding-bottom:5px"><small>Estado actual</small> <span class="tag mint">{{ _states.get(tr_state, tr_state) }}</span></div>
         {% else %}
+        <input type="hidden" name="edit_state" value="1">
         <label>Estado
           <select name="state">
             {% for st in _tstates %}{% if st not in ['postulada','entrevista','rechazada','contratada','archivada'] %}

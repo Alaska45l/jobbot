@@ -142,6 +142,8 @@ def test_unified_six_destination_shell_and_cit_consistency(tmp_path: Path, monke
             resp = client.get(path)
             assert resp.status_code == 200, f"{path} returned {resp.status_code}"
             html = resp.text
+            nonce = re.search(r'<script nonce="([^"]+)">', html)
+            assert nonce and f"script-src 'nonce-{nonce[1]}'" in resp.headers["content-security-policy"], path
             assert _nav_labels(html) == expected_labels, f"Wrong nav on {path}"
             assert "Bandeja CIT" not in html.split("</aside>")[0]
             assert "BANDEJA CIT" not in html.split("</aside>")[0]

@@ -278,3 +278,43 @@ def test_cit_confirmation_still_requires_same_origin_and_csrf(local_app):
                            headers={"Origin": "https://example.com"}).status_code == 403
     with local_app[0].connect() as conn:
         assert conn.execute("SELECT count(*) FROM cit_attempts").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("page", ["/inicio", "/buscar?q=caja"])
+@pytest.mark.parametrize("state", ["guardada", "revisada", "nueva"])
+def test_explicit_edit_from_preparing(local_app, page, state):
+    target = search("caja", city="Miramar")["items"][0]["target_id"]
+    tracking.save_tracking(target, {"operation_id": "seed", "state": "por_preparar",
+                                    "employer": "Faro Demo", "role": "Caja"})
+    with app_client(local_app) as client:
+        response = client.get(page)
+        assert 'name="edit_state" value="1"' in response.text
+        data = dict(csrf=response.context["csrf"], target_id=target, operation_id="change",
+                    version="1", next=page, state=state, edit_state="1", notes="Texto")
+        assert client.post("/seguimiento", data=data, headers=HEADERS).status_code == 303
+        assert tracking.list_tracking()[0]["state"] == state
+
+
+@pytest.mark.parametrize("until", ["2027-01-15", ""])
+def test_card_uses_consolidated_conditions(local_app, until):
+    with app_client(local_app) as client:
+        response = client.get("/buscar?q=caja")
+        row = response.context["rows"][0]
+        row["origins"][0].update(until="2026-12-10", modality="Presencial")
+        row.update(until=until, modality="Remota")
+        card = response.template.environment.get_template("opportunity_card.html").module.opportunity_card(row)
+        assert "<dt>Modalidad</dt><dd>Remota</dd>" in card
+        assert ("<dt>Vence</dt>" in card) == bool(until)
+        if until:
+            assert f"<dt>Vence</dt><dd>{until}</dd>" in card
+
+
+def test_profile_storage_error_keeps_input(local_app, monkeypatch):
+    def fail(*args, **kwargs):
+        raise sqlite3.OperationalError("synthetic")
+    with app_client(local_app) as client:
+        csrf = client.get("/configuracion").context["csrf"]
+        monkeypatch.setattr(tracking, "save_profile", fail)
+        response = client.post("/configuracion", data={"csrf": csrf, "city": "Necochea"}, headers=HEADERS)
+        assert response.status_code == 503
+        assert "No se pudo guardar el perfil" in response.text and "Necochea" in response.text

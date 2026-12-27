@@ -51,3 +51,9 @@ Objetivo diario en Mar del Plata. Primero buscar, explicar compatibilidad, guard
 - [x] SOL corrigió lectura sin catálogo (10 pruebas focalizadas informadas). HELIUM corrigió actualización parcial, empresa espontánea, ciudad y visor PDF (12 pruebas informadas).
 - [x] ASTRA restringió cambios rápidos en Guardadas a guardada/por_preparar, conservó notas multilínea y distinguió descarga por Content-Disposition. Dos regresiones focalizadas aprobadas con segunda línea, favorita postulada y descargar=yes.
 - [ ] EN CURSO CARBON comprobar hallazgos y suite integrada tras cambios. LUNA verificar en navegador PDF incrustado y registro postulada con persistencia, capturas y móvil si está disponible. ASTRA revisar resultados antes de aprobar.
+
+### H5 · Revisión de 42b1a00 y corrección bdeab59
+- [x] CARBON informó 241 pruebas con OCR sin omisiones ni fallos en 42b1a00. LUNA confirmó en escritorio PDF incrustado, favorita postulada, historial y persistencia tras reinicio con cero intentos y borradores. Guardadas permite editar desde detalle. Evidencia en tests/acceptance31/.
+- [x] ASTRA reprodujo rechazo de CRLF y CR y discrepancia de localidad en Inicio. Normalización sólo para notas del formulario, ciudad del perfil aplicada a Inicio y regla móvil de una columna desbloqueada al quitar estilo en línea. Pasaron 14 pruebas de interfaz y luego dos focalizadas de Inicio tras ajustar CSS.
+- [ ] EN CURSO CARBON revalidar notas y localidad, suite final. LUNA comprobar notas multilínea en navegador y persistencia tras reinicio.
+- [ ] BLOQUEADA aceptación móvil sin emulación disponible. No relajar protecciones de marcos. ASTRA consolidar evidencias y documentar límites.

@@ -31,3 +31,35 @@ Limitaciones: falta la pasada en viewport móvil. El PDF directo funciona; el fa
 ## Evidencia
 
 Capturas PNG y copia del PDF sintético están en `evidence/`.
+
+
+## Segunda aceptación H5 · 42b1a00 · vuelta de seguimiento
+
+Fecha: 2026-12-27, Buenos Aires. Rama `feature/jobbot-3.1`, HEAD `42b1a00`. Caso sintético aislado `/tmp/jobbot-acceptance31-h52-5hTeWO`; reutilicé `launch-commands.txt` con el lanzador habitual, `HOME` y datos bajo `/tmp`, `PYTHON_DOTENV_DISABLED=1`, guard de red y sólo loopback `127.0.0.1:18766`. No se usaron trabajadores.
+
+| Verificación corregida | Resultado observado |
+|---|---|
+| Mantener favorita y nota, recordatorio y próxima acción | Guardadas conservó ★ favorita, la nota de una línea, recordatorio `2026-12-30`, próxima acción «Revisar respuesta y confirmar disponibilidad» y CV `CV_Caja_Reposicion`. |
+| Pasar a Por preparar | El detalle mostró estado Por preparar y añadió evento al historial, conservando campos anteriores. |
+| Vista previa Typst incrustada | Tras reinicio, `/preparar` mostró el visor PDF incrustado con página renderizada del perfil sintético, estado configurado, y el mensaje explícito «Solo preparación local… nunca envía». |
+| Estado Postulada simulado | Se guardó con fecha `2026-12-27`, canal `Correo`, sin hacer clic en enviar ni copiar/enviar borrador. El historial registró evento Postulada y fecha/canal. |
+| Favorita postulada en Guardadas | Visible como ★, con estado Postulada y recordatorio, sin perder CV o nota. La tarjeta ofrece «Preparar CV» y «Notas / historial»; no tiene formulario de edición rápida incrustado. |
+| Edición de nota | El detalle aceptó una nota sintética de una línea y creó otro evento Postulada. Esto fue edición del formulario de seguimiento, no una acción rápida en la tarjeta Guardadas. |
+| Reinicio e historial | Detuve y relancé el lanzador sobre la misma base temporal. Volvieron estado Postulada, fecha/canal, favorita, CV, recordatorio, próxima acción, nota nueva e historial completo de seis eventos. |
+| Estado de fuentes / posible corrupción | `/inicio` mostró el fallo simulado de CIT con caché conservada y «Web · Sin sitios configurados». No apareció aviso de base corrupta. Esos dos avisos describen las fuentes del fixture, no integridad SQLite. |
+| Integridad y envíos | `PRAGMA integrity_check` dio `ok` en `cit.sqlite`, `catalogo.sqlite` y `jobbot-search.sqlite`; `cit_attempts=0`, `cit_outbox=0`. Puerto cerrado después de la aceptación. |
+
+### Pendientes reproducibles / límites
+
+- **Defecto reproducible:** guardar una nota multilínea desde el textarea de seguimiento mostró `Texto de seguimiento inválido.` (también falló en Guardadas). No cambió la versión/datos; el reintento con texto de una línea sí se guardó. Reproducir con una nota sintética que contenga un salto de línea y verificar aceptación/persistencia; no se atribuye causa sin traza adicional.
+- **Edición rápida de nota postulada:** la fila favorita postulada aparece correctamente en Guardadas, pero la página sólo ofrece Preparar CV y Notas / historial; no muestra control de nota rápida. Pude editar en detalle. El paso de edición rápida, específicamente desde la tarjeta Guardadas ya postulada, queda sin verificar/no disponible en esa vista.
+- **Móvil:** perfil `mobile` no está montado en Browser. Probé un iframe temporal de 360 px dentro del origen local; la superficie lo bloqueó con `SecurityError` al leer el contexto del marco y mostró página de error, así que no lo considero prueba adaptable ni prueba móvil. Falta viewport móvil real.
+
+### Evidencia nueva
+
+- `evidence/h52-postulada-reinicio.png` — detalle posterior al reinicio con seis eventos y campos conservados.
+- `evidence/h52-guardadas-favorita-postulada.png` — favorita postulada presente en Guardadas.
+- `evidence/h52-inicio-sin-falso-aviso.png` — estados de fuentes sin aviso de corrupción.
+- `evidence/h52-preparar-pdf-incrustado.png` — vista Typst PDF real incrustada y protección sin envíos.
+
+Esta sección reemplaza para el commit `42b1a00` las conclusiones anteriores de PDF incrustado fallido y ausencia de postulada/reinicio; conserva como pendiente el fallo de nota multilínea y la falta de viewport móvil.

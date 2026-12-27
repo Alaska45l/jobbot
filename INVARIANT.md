@@ -81,3 +81,10 @@ Objetivo diario en Mar del Plata. Primero buscar, explicar compatibilidad, guard
 - [x] ASTRA retomó el relevamiento de LUNA con demo aislada activa, confirmó guardado, edición, preparación, registro manual, persistencia y vista previa CIT sin confirmar. Corrigió jerarquía de acciones, título CIT, avisos y disposición móvil. 276 pruebas aprobadas, un aviso de Starlette. Cero intentos de envío y ninguna publicación.
 - [x] ASTRA revisó las capturas comparativas y 252 medidas de maquetación en Browser en cuatro resoluciones con 0, 2, 20 y 100 vacantes. Sin desbordes del documento. Evidencia en tests/acceptance311/.
 - [ ] BLOQUEADA Aceptación interactiva en los cuatro tamaños solicitados. Browser sólo permite 1280×720 en esta conversación. Las mediciones estáticas no cubren gestos ni teclado móvil. Falta la captura original de Alaska.
+
+## JobBot 3.2 · 27/12/2026 · base d5ae7a4
+- [ ] EN CURSO P0 CARBON identidad estable y compatibilidad con seguimiento previo. HELIUM extracción OCR y requisitos. LUNA diagnóstico de configuración de CV con datos sintéticos. SOL descarte reversible separado de archivar.
+- [ ] BLOQUEADA Vinculación con archivos personales de otra instalación por alcance de acceso. Sin inspección ni copia de datos privados.
+- [ ] AUTORIZADA Integración y pruebas sintéticas de corrección de títulos, recarga de fuentes, deshacer y restaurar sin perder historial. Distinguir datos inciertos de incompatibilidad.
+- [ ] AUTORIZADA P1 perfil compartido y gestión de CV, elección persistente, lista y detalle con regreso al mismo lugar en móvil. Conservar identidad costera, reducir bordes, etiquetas y jerga.
+- [ ] AUTORIZADA P2 evaluar OCR alternativo e importación PDF/DOCX. Motivos opcionales de descarte para más adelante.

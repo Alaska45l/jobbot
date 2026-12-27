@@ -262,7 +262,10 @@ async def _once(store: Store, profiles: frozenset[str]) -> None:
 
 def run_cit(args) -> None:
     load_dotenv()
-    profiles = profiles_from_env(args.cit_auto)
+    no_workers = bool(getattr(args, "sin_trabajadores", False))
+    if no_workers and args.cit_auto:
+        raise ValueError("--cit-auto es incompatible con --sin-trabajadores")
+    profiles = profiles_from_env(args.cit_auto and not no_workers)
     if args.dry_run:
         with TemporaryDirectory(prefix="jobbot-cit-") as directory:
             store = Store(Path(directory) / "preview.sqlite")
@@ -287,6 +290,6 @@ def run_cit(args) -> None:
     from jobbot.cit.web import create_app
 
     uvicorn.run(
-        create_app(store, profiles, port=args.cit_port), host="127.0.0.1",
+        create_app(store, profiles, port=args.cit_port, start_workers=not no_workers), host="127.0.0.1",
         port=args.cit_port, proxy_headers=False, access_log=False,
     )

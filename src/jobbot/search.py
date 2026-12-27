@@ -198,13 +198,16 @@ def columns(db, table, wanted):
     return ",".join(k for k in wanted.split() if k in fields)
 
 
-def local_cit(path):
+def _read_cit(path):
+    items = []
+    by_fingerprint = {}
     with closing(connect(path)) as db:
         names = columns(
             db,
             "cit_notices",
-            "id role text employer profile email phone whatsapp address physical_only evidence discarded reason historical discovered",
+            "id fingerprint role text employer profile email phone whatsapp address physical_only evidence discarded reason historical discovered",
         )
+        has_fingerprint = "fingerprint" in names.split(",")
         # Discovery and publication come from separate records.
         linked = (
             db.execute(
@@ -215,25 +218,67 @@ def local_cit(path):
         links = defaultdict(list)
         if linked:
             for row in db.execute("""SELECT n.notice_id, p.published, p.url
-                FROM cit_post_notices n JOIN cit_posts p ON p.id=n.post_id WHERE p.ready=1 ORDER BY p.published DESC"""):
+                FROM cit_post_notices n JOIN cit_posts p ON p.id=n.post_id WHERE p.ready=1 ORDER BY p.published DESC, p.id"""):
                 links[row[0]].append((row[1], row[2]))
+        outbox = {}
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='cit_outbox'"
+        ).fetchone():
+            for notice_id, status in db.execute(
+                "SELECT notice_id, status FROM cit_outbox"
+            ):
+                if type(notice_id) is int and notice_id > 0 and isinstance(status, str):
+                    outbox[notice_id] = text(status)
         for row in db.execute(f"SELECT {names} FROM cit_notices ORDER BY id"):
             record = dict(row)
+            notice_id = record.get("id")
+            valid_id = type(notice_id) is int and notice_id > 0
+            fp = text(record.get("fingerprint")) if has_fingerprint else ""
+            status = outbox.get(notice_id, "") if valid_id else ""
+            posts = links.get(notice_id, [] if linked else [(None, "")])
+            other_urls = [
+                normalize_http_url(u)
+                for _, u in posts[1:]
+                if normalize_http_url(u)
+            ]
+            if valid_id and fp and record.get("reason") != "Publicidad":
+                if fp in by_fingerprint:
+                    by_fingerprint[fp] = None
+                else:
+                    by_fingerprint[fp] = {
+                        "notice_id": notice_id,
+                        "application_status": status,
+                        "other_urls": [
+                            normalize_http_url(u)
+                            for _, u in posts
+                            if normalize_http_url(u)
+                        ],
+                    }
             if (
                 record.get("discarded")
                 or record.get("reason") == "Publicidad"
                 or not text(record.get("role"))
             ):
                 continue
-            posts = links.get(record["id"], [] if linked else [(None, "")])
             if posts:
                 item = listing(
                     "CIT", dict(record, published=posts[0][0]), url=posts[0][1]
                 )
-                item["other_urls"] = [
-                    normalize_http_url(u) for _, u in posts[1:] if normalize_http_url(u)
-                ]
-                yield item
+                item["other_urls"] = other_urls
+                if valid_id:
+                    item["notice_id"] = notice_id
+                    item["application_status"] = status
+                if fp:
+                    item["fingerprint"] = fp
+                items.append(item)
+    return items, {fp: meta for fp, meta in by_fingerprint.items() if meta is not None}
+
+
+def local_cit(path):
+    items, _ = _read_cit(path)
+    for item in items:
+        item.pop("fingerprint", None)
+        yield item
 
 
 def local_catalogue(path):
@@ -310,6 +355,24 @@ def consolidate(rows, today):
                 for k in ("role", "employer", "location", "shift", "reference")
             }
         )
+        app_rank = (
+            "aceptado",
+            "enviando",
+            "pendiente",
+            "incierto",
+            "borrador",
+            "rechazado",
+            "obsoleto",
+        )
+        cit_origins = [o for o in origins if o.get("notice_id") is not None]
+        app_status = next(
+            (s for s in app_rank if any(o.get("application_status") == s for o in cit_origins)),
+            "",
+        )
+        primary_notice = next(
+            (o["notice_id"] for o in cit_origins if app_status and o.get("application_status") == app_status),
+            cit_origins[0]["notice_id"] if cit_origins else None,
+        )
         group.update(
             sources=values("source"),
             channels=choices("channels") or [UNKNOWN],
@@ -320,6 +383,8 @@ def consolidate(rows, today):
             status=status,
             review=group["review"] or status == "Revisar",
             days=(today - date.fromisoformat(published)).days if published else None,
+            notice_id=primary_notice,
+            application_status=app_status,
         )
     return groups
 
@@ -350,13 +415,18 @@ def search(
         raise ValueError("Filtro inválido")
     cit, catalog, cache = paths()
     rows, warnings = [], []
+    cit_by_fp = {}
     for path, reader, label in (
-        (cit_path if cit_path is not None else cit, local_cit, "CIT"),
+        (cit_path if cit_path is not None else cit, _read_cit, "CIT"),
         (catalog, local_catalogue, "Web y ATICMA"),
     ):
         try:
             if path.is_file():
-                rows.extend(list(reader(path)))
+                if reader is _read_cit:
+                    cit_items, cit_by_fp = reader(path)
+                    rows.extend(cit_items)
+                else:
+                    rows.extend(list(reader(path)))
             else:
                 warnings.append(label + " sin base local.")
         except (sqlite3.Error, OSError, ValueError):
@@ -379,8 +449,121 @@ def search(
             v["evidence"],
         )
 
-    refreshed = {origin_key(v) for v in extra if v["url"]}
-    rows = [v for v in rows if origin_key(v) not in refreshed] + extra
+    def _merge_other_urls(primary, extra_urls):
+        return list(
+            dict.fromkeys(
+                u
+                for u in (primary.get("other_urls") or []) + list(extra_urls)
+                if u and u != primary["url"]
+            )
+        )
+
+    refreshed_non_cit = {
+        origin_key(v) for v in extra if v["source"] != "CIT" and v["url"]
+    }
+    local_cit_by_key = defaultdict(list)
+    for v in rows:
+        if v["source"] == "CIT":
+            local_cit_by_key[origin_key(v)].append(v)
+
+    refreshed_fps = set()
+    refreshed_cit_keys = set()
+    cit_extra_by_fp = {}
+    unfp_cit_extra = []
+    other_extra = []
+
+    for v in extra:
+        if v["source"] != "CIT":
+            other_extra.append(v)
+            continue
+        item = dict(v)
+        fp = item.get("fingerprint", "")
+        if fp:
+            meta = cit_by_fp.get(fp)
+            if meta:
+                item["notice_id"] = meta["notice_id"]
+                item["application_status"] = meta["application_status"]
+                item["other_urls"] = _merge_other_urls(item, meta["other_urls"])
+                refreshed_fps.add(fp)
+            if fp in cit_extra_by_fp:
+                prev = cit_extra_by_fp[fp]
+                newer, older = (
+                    (item, prev)
+                    if (item["published"], item["detected"])
+                    >= (prev["published"], prev["detected"])
+                    else (prev, item)
+                )
+                newer["other_urls"] = _merge_other_urls(
+                    newer,
+                    [older["url"], *(older.get("other_urls") or [])],
+                )
+                cit_extra_by_fp[fp] = newer
+            else:
+                cit_extra_by_fp[fp] = item
+        elif item["url"]:
+            unfp_cit_extra.append(item)
+        else:
+            other_extra.append(item)
+
+    legacy_extra_by_key = defaultdict(int)
+    for item in cit_extra_by_fp.values():
+        if item["fingerprint"] not in refreshed_fps and item["url"]:
+            legacy_extra_by_key[origin_key(item)] += 1
+    for item in unfp_cit_extra:
+        legacy_extra_by_key[origin_key(item)] += 1
+
+    def _attach_legacy(item, *, allow_fingerprinted):
+        if not item["url"]:
+            return False
+        key = origin_key(item)
+        if legacy_extra_by_key.get(key, 0) != 1:
+            return False
+        candidates = local_cit_by_key.get(key, [])
+        if len(candidates) != 1:
+            return False
+        local_row = candidates[0]
+        local_fp = local_row.get("fingerprint", "")
+        if local_fp and (not allow_fingerprinted or local_fp in refreshed_fps):
+            return False
+        if "notice_id" in local_row:
+            item["notice_id"] = local_row["notice_id"]
+            item["application_status"] = local_row.get("application_status", "")
+        if local_row.get("other_urls"):
+            item["other_urls"] = _merge_other_urls(item, local_row["other_urls"])
+        refreshed_cit_keys.add(key)
+        return True
+
+    for item in cit_extra_by_fp.values():
+        if item["fingerprint"] not in refreshed_fps:
+            _attach_legacy(item, allow_fingerprinted=False)
+
+    for item in unfp_cit_extra:
+        key = origin_key(item)
+        if _attach_legacy(item, allow_fingerprinted=True):
+            other_extra.append(item)
+        elif (
+            len(local_cit_by_key.get(key, ())) != 1
+            or legacy_extra_by_key.get(key, 0) > 1
+        ):
+            other_extra.append(item)
+
+    merged = []
+    for v in rows:
+        if v["source"] != "CIT":
+            if origin_key(v) not in refreshed_non_cit:
+                merged.append(v)
+            continue
+        fp = v.get("fingerprint", "")
+        if fp and fp in refreshed_fps:
+            continue
+        if origin_key(v) in refreshed_cit_keys:
+            continue
+        merged.append(v)
+    merged.extend(cit_extra_by_fp.values())
+    merged.extend(other_extra)
+    for v in merged:
+        v.pop("fingerprint", None)
+    rows = merged
     if not os.getenv("ATICMA_FILE") and not states.get("ATICMA", {}).get("error"):
         warnings.append("ATICMA sin archivo configurado para importar.")
     terms = [

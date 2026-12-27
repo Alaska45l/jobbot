@@ -52,6 +52,7 @@ button,.action{border-radius:6px;min-height:44px;white-space:nowrap}
 .row small,.row strong{display:block}.row strong{font-size:14px}
 .tag{display:inline-block;border-radius:4px;border:1px solid #494950;background:#25262c;color:#d6d5db;padding:3px 6px;margin:2px 0;font-size:11px}
 .tag.Vigente{border-color:#34544a;background:#1d302c;color:var(--mint)}.tag.Vencida,.warn{color:#ffac89}
+.app-state{color:var(--mint)}.app-state.warn{color:#ffac89}
 .more,.empty,.sources{padding:18px;border-top:1px solid var(--line);overflow-wrap:anywhere}
 .more{background:#141519;line-height:1.75}.more article+article{border-top:1px dashed #46474b;margin-top:14px;padding-top:14px}
 .more a,.paginator a{color:var(--mint);text-decoration:underline}.pick{width:auto;max-width:100%}
@@ -96,7 +97,7 @@ button,.action{border-radius:6px;min-height:44px;white-space:nowrap}
 <div class="actions">
 {% if enabled %}<form id="refresh" method="post" action="{{link(page=page)|replace('/buscar?', '/buscar/actualizar?')}}"><input type="hidden" name="token" value="{{token}}">
 <button class="action">↻ Actualizar fuentes</button>
-{% if 'ATICMA' in enabled %}<button class="action" name="only" value="ATICMA">Importar ATICMA</button>{% endif %}<span role="status" class="mint" hidden>Actualizando fuentes…</span></form>
+{% if enabled|length > 1 %}{% for src in enabled %}<button class="action" name="only" value="{{src}}">{{'Importar ATICMA' if src=='ATICMA' else 'Actualizar ' ~ src}}</button>{% endfor %}{% elif 'ATICMA' in enabled %}<button class="action" name="only" value="ATICMA">Importar ATICMA</button>{% endif %}<span role="status" class="mint" hidden>Actualizando fuentes…</span></form>
 <script nonce="{{request.state.search_nonce}}">
 const form = document.getElementById("refresh")
 const progress = form.querySelector('[role="status"]')
@@ -116,10 +117,12 @@ window.addEventListener("pageshow", () => {progress.hidden = true})
 </div>
 <div class="results"><div class="section-title"><h2>{{'Vacantes' if params.section=='jobs' else 'Empresas sin vacante'}}<em>_</em></h2><small>{{sources}} fuentes con datos</small></div>
 {% if rows %}<div class="labels"><span>Puesto / Empresa</span><span>Localidad</span><span>Estado</span><span>Origen</span><span>Canal</span><span></span></div>
+{% set app_labels = {'borrador':'Borrador','pendiente':'En cola','enviando':'Enviando','aceptado':'Postulado','rechazado':'Rechazado','incierto':'Envío incierto','obsoleto':'Obsoleto'} %}
 {% for row in rows %}
 <details class="row"><summary><span class="cells">
 <span><strong>{{row.role or row.employer}}</strong><small>{{row.employer if row.role else 'Sin puesto anunciado'}}{% if row.review %} · <em>Revisar coincidencia</em>{% endif %}</small>
-{% if row.role %}<small>CV · {{row.profile}}</small>{% endif %}</span>
+{% if row.role %}<small>CV · {{row.profile}}</small>{% endif %}
+{% if sections and row.application_status %}<small class="app-state{{' warn' if row.application_status in ['rechazado','incierto'] else ''}}">Postulación · {{app_labels.get(row.application_status, row.application_status)}}</small>{% endif %}</span>
 <span>{{row.location or unknown}}</span>
 <span><span class="tag {{row.status if row.status in ['Vigente','Vencida'] else ''}}">{{row.status if row.role else 'Directorio'}}</span><small>{{row.shift or unknown}}</small></span>
 <span class="mint">{{row.sources|join(' + ')}}</span>
@@ -132,13 +135,13 @@ window.addEventListener("pageshow", () => {progress.hidden = true})
 <p>Modalidad · {{item.modality or unknown}}　 Hasta · {{item.until or unknown}}</p>
 <p>Requisitos · {{item.requirements|join(' · ') or unknown}}</p>
 <p>{{item.evidence or 'Sin extracto disponible'}}</p>
-{% for href in [item.url,item.form] + (item.other_urls or []) %}{% if href %}<a href="{{href}}" target="_blank" rel="noopener noreferrer">{{'Abrir formulario' if href==item.form else 'Ver origen'}} ↗</a> {% endif %}{% endfor %}</article>
+{% if sections and item.notice_id %}<a href="/avisos/{{item.notice_id}}">Gestionar aviso →</a> {% endif %}{% for href in [item.url,item.form] + (item.other_urls or []) %}{% if href %}<a href="{{href}}" target="_blank" rel="noopener noreferrer">{{'Abrir formulario' if href==item.form else 'Ver origen'}} ↗</a> {% endif %}{% endfor %}</article>
 {% endfor %}
 {% if row.role and row.profiles|length!=1 %}<label>Elegir perfil para esta vista (no se guarda)<input class="pick" autocomplete="off" list="profiles-{{loop.index}}" maxlength="64"><datalist id="profiles-{{loop.index}}">{% for profile in row.profiles %}<option>{{profile}}</option>{% endfor %}</datalist></label>{% endif %}
 </div>
 </details>{% endfor %}
 {% else %}<div class="empty"><h3>{{'Sin coincidencias' if jobs or companies else 'Todavía no hay avisos locales'}}</h3>
-<p>Probá con otro puesto, quitá filtros o revisá las fuentes disponibles.</p><a href="/buscar?city=" class="mint">Ver todas las vacantes →</a></div>{% endif %}
+<p>Probá con otro puesto, quitá filtros o revisá las fuentes disponibles.</p><a href="/buscar?section={{params.section}}&amp;city=" class="mint">{{'Ver todas las empresas →' if params.section=='companies' else 'Ver todas las vacantes →'}}</a></div>{% endif %}
 {% if pages>1 %}<div class="paginator">{% if page>1 %}<a href="{{link(page=page-1)}}">← Anterior</a>{% endif %}{{page}} / {{pages}}{% if page<pages %}<a href="{{link(page=page+1)}}">Siguiente →</a>{% endif %}</div>{% endif %}
 </div>
 <section id="fuentes" class="sources"><h2>Fuentes locales</h2>

@@ -41,3 +41,8 @@ Objetivo diario en Mar del Plata. Primero buscar, explicar compatibilidad, guard
 - [ ] EN CURSO H5 CARBON validar suite, migraciones, integridad y paridad. LUNA validar escenario corregido y 14 pasos en escritorio y móvil con PDF real, capturas y reinicio. ASTRA revisará hallazgos para completar H4. Sin liberación ni publicación.
 - [x] H5 preparación LUNA corregida y revisada por ASTRA. El comando generado acepta rutas con espacios y se detiene si falla el cambio de directorio. sh -n y verify_scenario.py pasaron con entorno temporal aislado. Caja CIT y Reposición Web visibles tras fallo, filtros correctos, caché jobbot-search.sqlite conservada, ATICMA empresa sin aviso y cero intentos o borradores CIT.
 - [ ] EN CURSO H5 esperar resultados independientes de CARBON y LUNA ya asignados, revisar evidencia de navegador, PDF y reinicios antes de cerrar.
+
+### H5 · Primera auditoría del código 8b86ac5
+- [x] CARBON informó 230 aprobadas con OCR, sin omisiones ni fallos. SQLite, migración, recuperación, paridad con entorno exportado y cero envíos comprobados. LUNA verificó escritorio, PDF directo y reinicio hasta por_preparar.
+- [ ] BLOQUEADA aceptación por pérdida de datos al guardar parcialmente. HELIUM corregir formularios, alta espontánea emp-, localidad predeterminada y visor PDF. SOL distinguir catálogo sin inicializar de fallo real.
+- [ ] EN CURSO ASTRA revisar parches y pedir a CARBON regresiones focalizadas. LUNA debe probar estado postulada con fecha y canal sintéticos y reinicio, comprobar visor y completar móvil si es posible. Emulación nativa ausente en primera pasada.

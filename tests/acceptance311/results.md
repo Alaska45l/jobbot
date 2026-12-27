@@ -60,3 +60,54 @@ En `/inicio`, Browser reportó `window.innerWidth × innerHeight = 1280 × 720`,
 5. Abrir Historial, Descartados, Teléfono y Entregas presenciales; no usar acciones POST. Detener el proceso con Ctrl+C y comprobar que 18767 se cerró.
 
 Esta fase es sólo referencia visual y preparación. No incluye rediseño, viewport móvil, ni aprobación funcional de la versión completa.
+
+## Validación posterior 3.1.1 · intento del 27/12/2026
+
+Rama observada: `feature/jobbot-3.1.1`, HEAD `5c9bcf3`. El árbol estaba limpio al iniciar. No se repitió la suite automatizada.
+
+### Acceso visual y capturas
+
+- La pestaña Browser integrada abrió `about:blank`, pero al navegar a `http://127.0.0.1:18767/inicio` devolvió `Navigation failed: net::ERR_SOCKS_CONNECTION_FAILED`.
+- El perfil del Browser montado es `core`; no expone control de viewport. La lista local de la superficie tampoco reporta herramienta de emulación/tamaño. La llamada previa a perfiles indica que `mobile` existe pero no está activo y que activarlo requiere reiniciar el servidor MCP. No se cambió esa configuración ni se usó navegador alternativo.
+- La página `about:blank` informó viewport real `1280×720`, pantalla `1920×1080`, `devicePixelRatio=1`. La resolución física no se tomó como viewport de escritorio.
+- En el host, el puerto `18767` no tenía proceso escuchando al comprobarlo. No se inició ni detuvo otro proceso.
+- No se generaron capturas posteriores ni copias estáticas de respuestas: sin acceso al HTML renderizado actual, una maqueta manual no serviría como evidencia de la implementación. Las seis capturas `*-antes.png` permanecen intactas; no prueban el estado posterior.
+- En consecuencia, no hay mediciones posteriores para `1920×1080`, `1366×768`, `390×844` ni `360×800`; tampoco se verificaron scroll horizontal, posición de la primera vacante, acciones visibles, recorrido interactivo ni persistencia en esta pasada.
+
+### Defectos reproducibles pendientes de validación visual
+
+Los siguientes pasos y resultados fueron reportados por la auditoría funcional de CARBON sobre `3d4ace2..d6bc756`, antes de `5c9bcf3`. No se reprodujeron de nuevo en Browser durante este intento, por lo que conviene confirmar que el commit correctivo los resolvió:
+
+1. **Ficha muestra vencimiento de una fuente en vez del consolidado.** Datos sintéticos: una oferta con origen viejo `until=2026-12-10` y republicación más reciente `until=2027-01-15`. CARBON reportó que la búsqueda consolidaba `row.until=2027-01-15`, pero la ficha mostraba la fecha vieja desde `origins[0]`. Abrir `/buscar?q=repositora` y comparar vigencia con “Vence”. Caso contradictorio: orígenes `2026-12-15`/`2027-01-20`; el consolidado debe quedar sin fecha y la ficha no debe presentar una como confirmada.
+2. **Edición rápida desde `por_preparar` descarta el cambio de estado.** Con fixture sintético `state=por_preparar`, `version=1`, desde `/buscar?q=cajera` cambiar el selector de ficha a `Guardada` y enviar el formulario con retorno a Buscar. CARBON observó respuesta 303 de éxito, pero SQLite quedó `por_preparar`, `version=2` e historial repetido. Confirmar tras el arreglo que el estado cambie una sola vez o que la transición se bloquee con explicación; nunca reportar éxito si se descartó.
+3. **Vistas CIT sin nonce para atajos.** CARBON reportó `<script nonce>` en `/inicio` pero no en `/` ni `/avisos/1` (vistas con `data-nav-item`/`details.disclosure`), por lo que atajos de shell podían faltar bajo CSP. Comprobar presencia del script autorizado en `/`, `/avisos/1`, `/telefono`, `/presenciales`, `/historial` y `/descartados`, y que la política CSP continúe activa.
+
+### Recorrido para retomar
+
+1. Abrir la instancia sintética de `vacantes-002` con el Browser integrado y corregir primero la ruta `127.0.0.1:18767` o la conectividad del proxy del Browser; no reutilizar el puerto 18766.
+2. Habilitar el perfil móvil mediante el mecanismo administrado por OpenMausBot, si está disponible, y medir viewport real en las cuatro resoluciones. Si no se habilita, crear sólo entonces una página local de medición con copias estáticas de respuestas sintéticas observadas en el Browser, sin scripts de producto ni formularios; probar cada copia en `iframe srcdoc` y medir `scrollWidth` contra `clientWidth`. Etiquetar ese resultado como CSS estático, no como validación funcional.
+3. Repetir el recorrido sin POST de envío: Inicio → Explorar → ficha → Guardadas → Preparar → Postulaciones/seguimiento; abrir CIT y su vista previa con perfil sintético completo, detenerse antes de “Confirmar envío”; inspeccionar Empresas, CV, Fuentes, Configuración, Teléfono, Presencial, Historial y Descartados.
+4. Guardar capturas posteriores de Inicio, Explorar, Postulaciones, ficha y vista móvil bajo `evidence/`, indicando ruta, caso sintético y resolución. Verificar explícitamente que no se produjo ningún envío.
+
+**Estado de aceptación:** incompleta. Sin evidencia visual posterior ni medidas verificables; los tres defectos enumerados requieren confirmación en el commit actual.
+
+## Revisión final de ASTRA · 27/12/2026
+
+El bloqueo de conexión del intento anterior se resolvió al iniciar la instancia aislada. Los tres defectos anteriores tienen regresiones aprobadas desde 5c9bcf3. Comprobé además el cambio de Por preparar a Guardada después de recargar y la navegación con j en la lista CIT. La fecha consolidada se verificó en las pruebas de rutas.
+
+### Recorrido interactivo en Browser a 1280×720
+
+- Escenario de 20 vacantes. Sin localidad aparecen las 20. Con Mar del Plata quedan 13. El directorio de empresas muestra una empresa sin vacante.
+- Guardé desde Inicio, pasé por Guardadas y preparé el CV. Volví a la ficha, cambié Por preparar a Guardada, recargué y registré una postulación ficticia con fecha y canal Correo. Comprobé Activas, detalle e historial y persistencia tras reiniciar.
+- Busqué Caja desde Inicio, abrí la ficha compartida, revisé la ficha CIT y el borrador con CV_Caja_Reposicion. Confirmar envío quedó visible y sin pulsar. Se usó una dirección ficticia de example.org sin contraseña ni transporte habilitado.
+- Revisé Empresas, Mis CV, Configuración, Fuentes, Por revisar, Teléfono, Presencial, Historial y Descartados. La barra lateral conserva los seis destinos. Los cuatro escenarios pasaron la comprobación de integridad de SQLite CIT. Cero intentos y un único borrador manual. Instancias de prueba detenidas.
+- En la revisión visual reduje la altura de los avisos, prioricé Ver oportunidad, junté los botones en móvil y destaqué el seguimiento para las candidaturas ya registradas. El puesto almacenado se conserva como título cuando el análisis de texto no lo reconoce, sin alterar la selección del perfil.
+- 276 pruebas aprobadas sin omisiones. Una advertencia de Starlette por httpx.
+
+### Maquetación en Browser
+
+Las imágenes 01 a 06 son anteriores, con dos vacantes. Las imágenes 07 a 12 corresponden a la aplicación interactiva con 20 vacantes, con recortes de la ficha y la vista previa. Las imágenes 13 a 18 corresponden a copias estáticas, con 100 vacantes en 13 y 20 en las demás. No se recibió la captura original de Alaska.
+
+layout.csv contiene 63 vistas y escenarios por cuatro tamaños, 252 mediciones sin desbordes de documento. Los cuatro indicadores quedan en una fila o dos de dos. En Inicio y Explorar con resultados, los dos botones de la primera tarjeta entran en pantalla. En Explorar a 360×800 quedan sólo dos píxeles de margen con el texto más largo de la prueba. La ausencia de desborde no descarta recortes internos.
+
+El navegador integrado permite interacción a 1280×720. Falta probar la aplicación interactiva a 1920×1080, 1366×768, 390×844 y 360×800, incluidos gestos y teclado móvil. La aceptación completa queda pendiente.

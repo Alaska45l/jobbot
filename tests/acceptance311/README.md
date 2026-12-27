@@ -27,3 +27,17 @@ Al terminar, detener la instancia con Ctrl+C y comprobar que 18767 quedó cerrad
 ## Relevamiento visual anterior
 
 La guía de recorrido y medidas reales queda en `results.md`. Capturas iniciales mínimas en `evidence/`: Inicio, Buscar, Postulaciones y ficha CIT. Se documentan también límites de viewport y páginas/formularios secundarios. El Browser integrado de OpenMausBot es la única superficie permitida; no usar Chromium, Playwright local ni cambiar protecciones del navegador.
+
+## Medidas de diseño
+
+Después de generar la matriz y de recorrer la demo, ejecutar desde la raíz del proyecto con CASE_DIR apuntando al directorio temporal de la matriz.
+
+```sh
+env -i PATH="$PATH" HOME="$CASE_DIR" PYTHON_DOTENV_DISABLED=1 PYTHONDONTWRITEBYTECODE=1 \
+  PYTHONPATH="$PWD/tests/acceptance31:$PWD/tests/acceptance311" \
+  .venv/bin/python tests/acceptance311/layout.py "$CASE_DIR"
+```
+
+En Browser abrir http://127.0.0.1:18768/20-inicio y repetir con cada clave de la primera columna de layout.csv. Los casos 20-previa y 20-seguimiento-detalle requieren un borrador vigente y una postulación registrada en la demo sintética. El generador usa sólo respuestas locales con los trabajadores desactivados. Sustituye formularios por contenedores y quita scripts, campos ocultos, enlaces y acciones antes de mostrar cada copia en un marco aislado. Detener con Ctrl+C al terminar.
+
+Para cada marco medir innerWidth, innerHeight, scrollWidth menos clientWidth del documento, cantidad de enlaces de la barra lateral, borde inferior de la primera acción Ver y del primer Guardar, posiciones verticales de los indicadores y cantidad de tarjetas. Cero en una acción indica que no se encontró. La ficha desplegada se mide aparte de la lista cerrada.

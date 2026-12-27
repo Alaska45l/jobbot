@@ -62,3 +62,10 @@ Objetivo diario en Mar del Plata. Primero buscar, explicar compatibilidad, guard
 - [x] H2 a H4 integrados. H5 aprobado en escritorio sobre código bdeab59. CARBON informó 243 pruebas aprobadas con OCR español, ninguna fallida ni omitida y una advertencia de Starlette/httpx.
 - [x] ASTRA revisó el código de localidad y normalización de notas, el informe de LUNA y la captura h53-crlf-buscar-reinicio.png. Tras el reinicio se ven las dos líneas editadas, cuatro eventos, favorita, Postulada, fecha, canal, CV, recordatorio y próxima acción. SQLite íntegro y cero intentos o borradores CIT según LUNA. Sin publicación.
 - [ ] BLOQUEADA H5 móvil. Faltan los 14 pasos a 360 px cuando haya emulación nativa en el navegador integrado. Mantener protecciones de marcos y usar sólo el escenario sintético.
+
+## JobBot 3.1.1 · 27/12/2026 · Finish Together
+- [x] Rama local feature/jobbot-3.1.1 desde 3d4ace2 con árbol limpio. Sin publicación, gastos, datos personales, red externa, trabajadores ni envíos. Sólo escenarios sintéticos aislados.
+- [ ] EN CURSO Investigación previa al código. LUNA documenta el recorrido 3.1 y prepara escenarios. NEON define jerarquía y navegación. ASTRA revisa personalmente en navegador. Falta localizar la captura de Alaska.
+- [ ] AUTORIZADA Una intervención de SONNET 5.5 sobre capturas, hasta cinco recomendaciones en 400 palabras, previa verificación de cuota incluida. OPUS en reserva.
+- [ ] AUTORIZADA HELIUM unifica plantillas y componentes. SOL mantiene rutas, estados y formularios. Inicio, Explorar, Guardadas, Postulaciones, Mis CV y Configuración. Mantener identidad, funciones y confirmación humana. Sin ampliar producto.
+- [ ] AUTORIZADA CARBON audita regresiones, integridad y seguridad. LUNA compara capturas y recorridos. ASTRA integra y revisa visualmente. Matriz 1920×1080, 1366×768, 390×844 y 360×800 con 0, 2, 20 y 100 vacantes, textos largos, datos incompletos y varias fuentes. Documentar límites sin dar por aprobadas vistas sin verificar.

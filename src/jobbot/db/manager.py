@@ -171,6 +171,7 @@ def init_db(db_path: Path | None = None) -> None:
     de rendimiento una sola vez por base de datos.
     """
     from jobbot.db.applications import init_applications
+    from jobbot.db.tracking import init_tracking
 
     db_path = db_path if db_path is not None else ruta_base()
     descriptor = os.open(db_path, os.O_CREAT | os.O_RDWR, 0o600)
@@ -210,6 +211,7 @@ def init_db(db_path: Path | None = None) -> None:
             if column not in legacy_campaign:
                 conn.execute(f"ALTER TABLE campanas_envios ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
         init_applications(conn)
+        init_tracking(conn)
 
         if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise sqlite3.IntegrityError("La migración encontró relaciones inválidas en SQLite")

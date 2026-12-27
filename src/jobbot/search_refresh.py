@@ -9,7 +9,8 @@ from contextlib import closing
 from dataclasses import asdict
 from datetime import datetime
 
-from .search import SOURCES, ZONE, catalogue, connect, listing, paths, text
+from .matching import target_key
+from .search import _EXTRA_FIELDS, SOURCES, ZONE, catalogue, columns, connect, listing, paths, text
 from .utils.domain import normalize_http_url, url_publicada
 
 _busy = threading.Lock()
@@ -24,55 +25,66 @@ def enabled():
     return [name for name in SOURCES if name.lower() in {s.strip() for s in selected}]
 
 
+def _decode_items(source, payload):
+    items = json.loads(payload)
+    if source not in SOURCES or not isinstance(items, list):
+        raise ValueError
+    template = listing(source, {})
+    required = template.keys() - _EXTRA_FIELDS
+    allowed_extra = {"fingerprint"} if source == "CIT" else set()
+    for item in items:
+        if (
+            not isinstance(item, dict) or item.get("source") != source
+            or not required <= item.keys() or item.keys() - template.keys() - allowed_extra
+        ):
+            raise ValueError
+        for key, expected in template.items():
+            value = item.setdefault(key, expected)
+            if isinstance(expected, list):
+                if not isinstance(value, list) or any(
+                    not isinstance(v, str) or v != text(v) for v in value
+                ):
+                    raise ValueError
+            elif key == "experience_months":
+                if value is not None and (type(value) is not int or not 0 <= value <= 1200):
+                    raise ValueError
+            elif not isinstance(value, str) or value != text(value):
+                raise ValueError
+        if "fingerprint" in item:
+            fp = item["fingerprint"]
+            if not isinstance(fp, str) or fp != text(fp):
+                raise ValueError
+        for key in ("url", "form"):
+            item[key] = normalize_http_url(item[key])
+        for key in ("published", "detected", "until"):
+            if item[key] and datetime.fromisoformat(item[key]).date().isoformat() != item[key]:
+                raise ValueError
+    return items
+
+
 def cached(path):
     entries, states = [], {}
     if not path.is_file():
         return entries, states
     try:
         with closing(connect(path)) as db:
-            for source, stamp, error, payload in db.execute(
-                "SELECT source, stamp, error, items FROM public_search"
-            ):
-                states[source] = {"stamp": stamp, "error": error}
-                items = json.loads(payload)
-                template = listing(source, {})
-                for item in items:
-                    if (
-                        source not in SOURCES
-                        or not isinstance(item, dict)
-                        or item.get("source") != source
-                    ):
-                        raise ValueError
-                    extra_keys = item.keys() - template.keys()
-                    allowed_extra = {"fingerprint"} if source == "CIT" else set()
-                    if not (template.keys() <= item.keys()) or not (
-                        extra_keys <= allowed_extra
-                    ):
-                        raise ValueError
-                    for key, expected in template.items():
-                        value = item[key]
-                        if isinstance(expected, list):
-                            if not isinstance(value, list) or any(
-                                not isinstance(v, str) or v != text(v) for v in value
-                            ):
-                                raise ValueError
-                        elif not isinstance(value, str) or value != text(value):
-                            raise ValueError
-                    if "fingerprint" in item:
-                        fp = item["fingerprint"]
-                        if not isinstance(fp, str) or fp != text(fp):
-                            raise ValueError
-                    for key in ("url", "form"):
-                        item[key] = normalize_http_url(item[key])
-                    for key in ("published", "detected", "until"):
-                        if (
-                            item[key]
-                            and datetime.fromisoformat(item[key]).date().isoformat()
-                            != item[key]
-                        ):
-                            raise ValueError
-                    entries.append(item)
-    except (OSError, sqlite3.Error, ValueError, TypeError):
+            fields = columns(db, "public_search", "source stamp error items last_attempt")
+            for row in db.execute(f"SELECT {fields} FROM public_search ORDER BY source"):
+                source, stamp, error, payload = (row[key] for key in ("source", "stamp", "error", "items"))
+                if source not in SOURCES:
+                    continue
+                state = states[source] = {
+                    "stamp": stamp, "error": error,
+                    "last_attempt": row["last_attempt"] if "last_attempt" in row.keys() else stamp,
+                }
+                try:
+                    entries.extend(_decode_items(source, payload))
+                except (ValueError, TypeError, RecursionError):
+                    state["error"] = "No se pudo leer la copia local de esta fuente."
+            if not entries and states and all(state["error"] for state in states.values()):
+                if any(state["error"].startswith("No se pudo leer la copia") for state in states.values()):
+                    states["Actualización"] = {"stamp": "", "error": "No se pudo leer la copia local."}
+    except (OSError, sqlite3.Error):
         return [], {
             "Actualización": {"stamp": "", "error": "No se pudo leer la copia local."}
         }
@@ -161,6 +173,8 @@ def enrich(score, documents, today):
                         ref = ad.get("identifier")
                         if isinstance(ref, dict):
                             ref = ref.get("value")
+                        if type(ref) is int:
+                            ref = str(ref)
                         org = ad.get("hiringOrganization")
                         employer = (
                             text(org.get("name")) if isinstance(org, dict) else ""
@@ -176,18 +190,26 @@ def enrich(score, documents, today):
                             if isinstance(address, dict)
                             else ""
                         )
+                        experience = ad.get("experienceRequirements")
+                        months = experience.get("monthsOfExperience") if isinstance(experience, dict) else None
+                        if isinstance(months, str) and months.isdecimal() and len(months) <= 4:
+                            months = int(months)
+                        work_mode = text(ad.get("jobLocationType"))
                         details = dict(
                             vacancy,
                             reference=text(ref),
                             employer=employer,
                             location=city,
+                            modality="Remota" if work_mode.casefold() == "telecommute" else work_mode,
+                            experience_months=months,
+                            skills=ad.get("skills"),
+                            requirements=ad.get("requirements") or ad.get("qualifications"),
                             **{
                                 k: text(ad.get(k))
                                 for k in (
                                     "datePosted",
                                     "validThrough",
                                     "employmentType",
-                                    "requirements",
                                 )
                             },
                         )
@@ -219,7 +241,7 @@ async def collect(source):
     from .utils.domain import extract_domain
 
     if source == "ATICMA":
-        from .aticma.loader import parse_aticma_json
+        from .aticma.loader import _synthetic_domains, parse_aticma_json
 
         records = parse_aticma_json(os.environ["ATICMA_FILE"])
     else:
@@ -244,6 +266,9 @@ async def collect(source):
             "ubicacion": record.get("ubicacion"),
             "origen_url": site,
             "fecha_scraping": datetime.now(ZONE).isoformat(),
+            "dominio": extract_domain(site) if site else (
+                _synthetic_domains(record["empresa"])[0] if source == "ATICMA" else ""
+            ),
         }
         if raw:
             if not site:
@@ -271,20 +296,41 @@ async def collect(source):
     return result
 
 
-def save(path, source, entries, error):
+def save(path, source, entries, error, *, retain=False):
     fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     os.close(fd)
     with closing(sqlite3.connect(path)) as db, db:
+        db.row_factory = sqlite3.Row
         db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("BEGIN IMMEDIATE")
         db.execute("""CREATE TABLE IF NOT EXISTS public_search(
-            source TEXT PRIMARY KEY, stamp TEXT, error TEXT, items TEXT)""")
-        stamp = datetime.now(ZONE).isoformat(timespec="minutes") if not error else ""
+            source TEXT PRIMARY KEY, stamp TEXT, error TEXT, items TEXT, last_attempt TEXT)""")
+        if not columns(db, "public_search", "last_attempt"):
+            db.execute("ALTER TABLE public_search ADD COLUMN last_attempt TEXT")
+        attempt = datetime.now(ZONE).isoformat(timespec="seconds")
+        if retain and not error:
+            previous = db.execute("SELECT items FROM public_search WHERE source=?", (source,)).fetchone()
+            if previous:
+                try:
+                    older = _decode_items(source, previous[0])
+                except (ValueError, TypeError, RecursionError):
+                    older = []
+                def observation(entry):
+                    return target_key(entry), entry["url"], entry["published"]
+                seen = {observation(item) for item in entries}
+                entries = [
+                    *entries, *(
+                        item for item in older if item["role"] and observation(item)[0]
+                        and observation(item) not in seen
+                    ),
+                ]
         db.execute(
-            """INSERT INTO public_search VALUES(?,?,?,?) ON CONFLICT(source) DO UPDATE SET
-                   error=excluded.error,
+            """INSERT INTO public_search(source,stamp,error,items,last_attempt) VALUES(?,?,?,?,?)
+               ON CONFLICT(source) DO UPDATE SET
+                   error=excluded.error, last_attempt=excluded.last_attempt,
                    items=CASE WHEN excluded.error='' THEN excluded.items ELSE items END,
                    stamp=CASE WHEN excluded.error='' THEN excluded.stamp ELSE stamp END""",
-            (source, stamp, error, json.dumps(entries, ensure_ascii=False)),
+            (source, attempt if not error else "", error, json.dumps(entries, ensure_ascii=False), attempt),
         )
 
 
@@ -331,6 +377,6 @@ async def refresh(only=None, *, cit_path=None):
                     error = (
                         "Falló la consulta. Se conserva la última lectura disponible."
                     )
-            save(path, source, entries, error)
+            save(path, source, entries, error, retain=True)
     finally:
         _busy.release()

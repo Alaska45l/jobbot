@@ -64,6 +64,7 @@
         {% if row.modality %}<dt>Modalidad</dt><dd>{{ row.modality }}</dd>{% endif %}
         {% if row.until %}<dt>Vence</dt><dd>{{ row.until }}</dd>{% endif %}
       </dl>
+      {% for condition in row.conditions or [] %}<p>{{ condition }}</p>{% endfor %}
     </section>
 
     <section class="opp-section">
@@ -97,6 +98,7 @@
       <summary>Compatibilidad{% if sc is number %} · {{ sc|int }}/100{% endif %}</summary>
       <div class="disclosure-body">
         <p class="quiet" style="margin-bottom:8px;font-size:11.5px">El puntaje compara el aviso con tus preferencias. No predice si te van a contratar. La falta de datos no implica rechazo ni probabilidad de selección.</p>
+        {% if row.uncertain_title %}<p>Revisá el puesto en el aviso original. Omitimos el puntaje porque la lectura es incierta.</p>{% endif %}
         {% if rs %}
         <ul class="reasons">
           {% for reason in rs %}

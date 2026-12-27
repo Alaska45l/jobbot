@@ -88,3 +88,5 @@ Objetivo diario en Mar del Plata. Primero buscar, explicar compatibilidad, guard
 - [ ] AUTORIZADA Integración y pruebas sintéticas de corrección de títulos, recarga de fuentes, deshacer y restaurar sin perder historial. Distinguir datos inciertos de incompatibilidad.
 - [ ] AUTORIZADA P1 perfil compartido y gestión de CV, elección persistente, lista y detalle con regreso al mismo lugar en móvil. Conservar identidad costera, reducir bordes, etiquetas y jerga.
 - [ ] AUTORIZADA P2 evaluar OCR alternativo e importación PDF/DOCX. Motivos opcionales de descarte para más adelante.
+- [x] ASTRA verificó las cuatro entregas iniciales, corrigió requisitos en texto plano y conectó el modelo de lectura CIT con búsqueda y ficha. Prueba de caché sintética con tres requisitos, horario, título corregido y puntaje omitido ante incertidumbre. 199 pruebas focalizadas aprobadas, una advertencia Starlette.
+- [ ] EN CURSO SOL integra identidad y descarte en búsqueda y recarga. LUNA integra formularios web de descarte. ASTRA revisará integración, conciliación CIT y persistencia tras corregir y recargar. Sin reescribir el historial existente.

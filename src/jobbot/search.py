@@ -518,6 +518,30 @@ def consolidate(rows, today, tracking=None):
     return groups
 
 
+def _review_cit(group):
+    """Enrich only the read model, after resolving tracking identity."""
+    from .cit.extract import extract_details, review_stored_title
+
+    conditions = []
+    for origin in group["origins"]:
+        if origin["source"] != "CIT" or not origin["role"]:
+            continue
+        original = origin["role"]
+        evidence = origin["evidence"]
+        title, uncertain = review_stored_title(original, evidence)
+        if uncertain and group["role"] == original:
+            group.update(role=title, review=True, uncertain_title=True)
+        details = extract_details(evidence)
+        origin["requirements"] = strings([*origin["requirements"], *details.requirements])
+        conditions.extend(details.conditions)
+        if original.lower().startswith("persona resolutiva"):
+            origin["requirements"] = strings([*origin["requirements"], original])
+        elif original.lower().startswith("jornada "):
+            conditions.append(original)
+    if conditions:
+        group["conditions"] = strings(conditions)
+
+
 def query_key(value):
     # Search synonyms never provide evidence for merging two roles.
     return re.sub(r"\brepositor(?:a|as|es)?\b", "reposicion", role_key(value))
@@ -730,6 +754,10 @@ def search(
     ]
     groups = consolidate(rows, today, tracking)
 
+    for group in groups:
+        if "CIT" in group["sources"]:
+            _review_cit(group)
+
     def keep(g):
         if bool(g["role"]) != (section == "jobs"):
             return False
@@ -771,7 +799,7 @@ def search(
         reverse=True,
     )
     for item in items:
-        item.update(rank(item, profile) if item["role"] else {
+        item.update(rank(item, profile) if item["role"] and not item.get("uncertain_title") else {
             "score": None, "reasons": [], "score_coverage": None,
             "score_blocked": False, "score_version": 1,
         })

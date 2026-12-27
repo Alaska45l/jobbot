@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from contextlib import closing, contextmanager
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -18,6 +18,7 @@ STATES = (
     "entrevista", "rechazada", "contratada", "archivada",
 )
 KINDS = ("vinculada", "espontanea")
+DISCARD_UNDO_SECONDS = 30
 _APPLIED = {"postulada", "entrevista", "rechazada", "contratada"}
 _FIELDS = {
     "employer": 250, "role": 250, "notes": 8000, "next_action": 1000,
@@ -46,6 +47,24 @@ _DDL = (
     ) STRICT""",
     """CREATE INDEX IF NOT EXISTS jobbot_tracking_history_target
        ON jobbot_tracking_history(target_id, id)""",
+    """CREATE TABLE IF NOT EXISTS jobbot_discards (
+        target_id TEXT PRIMARY KEY,
+        discarded INTEGER NOT NULL CHECK (discarded IN (0, 1)),
+        version INTEGER NOT NULL CHECK (version > 0),
+        changed_at TEXT NOT NULL,
+        discard_operation_id TEXT,
+        undo_until TEXT,
+        CHECK (
+            (discarded = 0 AND discard_operation_id IS NULL AND undo_until IS NULL)
+            OR (discarded = 1 AND discard_operation_id IS NOT NULL AND undo_until IS NOT NULL)
+        )
+    ) STRICT""",
+    """CREATE TABLE IF NOT EXISTS jobbot_discard_ops (
+        operation_id TEXT PRIMARY KEY,
+        target_id TEXT NOT NULL REFERENCES jobbot_discards(target_id),
+        request TEXT NOT NULL,
+        snapshot TEXT NOT NULL
+    ) STRICT""",
 )
 
 
@@ -77,7 +96,7 @@ def _writer(db_path: Path | None):
 
 
 @contextmanager
-def _reader(db_path: Path | None):
+def _reader(db_path: Path | None, *, table: str = "jobbot_profile"):
     from ..search import connect
 
     path = _path(db_path)
@@ -86,7 +105,8 @@ def _reader(db_path: Path | None):
         return
     with closing(connect(path)) as conn:
         initialized = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobbot_profile'"
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            (table,),
         ).fetchone()
         yield conn if initialized else None
 
@@ -255,3 +275,138 @@ def save_tracking(target_id: str, data: dict, *, db_path: Path | None = None) ->
             (operation, record["target_id"], datetime.now(timezone.utc).isoformat(), request, snapshot),
         )
     return record
+
+
+def _discard_record(row: sqlite3.Row) -> dict:
+    record = dict(row)
+    record["discarded"] = bool(record["discarded"])
+    return record
+
+
+def list_discards(*, db_path: Path | None = None) -> dict[str, dict]:
+    """Read explicit decisions by identity, including restorations, without migrating."""
+    with _reader(db_path, table="jobbot_discards") as conn:
+        if conn is None:
+            return {}
+        return {
+            row["target_id"]: _discard_record(row)
+            for row in conn.execute("SELECT * FROM jobbot_discards")
+        }
+
+
+def _discard_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _discard_key(value: str, limit: int) -> str:
+    key = _text(value, limit)
+    if not key or not key.isprintable():
+        raise ValueError("Identificador de descarte inválido.")
+    return key
+
+
+def _apply_discard(
+    target_id: str,
+    discarded: bool,
+    *,
+    operation_id: str,
+    version: int,
+    undo_of: str | None,
+    db_path: Path | None,
+) -> dict:
+    target_id = _discard_key(target_id, 200)
+    operation_id = _discard_key(operation_id, 160)
+    if type(discarded) is not bool or type(version) is not int or version < 0:
+        raise ValueError("Estado o versión de descarte inválidos.")
+    request = _json([target_id, discarded, version, undo_of])
+
+    with _writer(db_path) as conn:
+        replay = conn.execute(
+            "SELECT request, snapshot FROM jobbot_discard_ops WHERE operation_id=?",
+            (operation_id,),
+        ).fetchone()
+        if replay is not None:
+            if replay["request"] != request:
+                raise RuntimeError("La operación de descarte ya se usó con otros datos.")
+            return json.loads(replay["snapshot"])
+
+        row = conn.execute(
+            "SELECT * FROM jobbot_discards WHERE target_id=?", (target_id,)
+        ).fetchone()
+        if version != (row["version"] if row is not None else 0):
+            raise RuntimeError("El descarte cambió. Volvé a cargarlo.")
+
+        now = _discard_now()
+        if undo_of is not None:
+            if row is None or row["discard_operation_id"] != undo_of:
+                raise RuntimeError("El descarte ya cambió o se restauró.")
+            changed_at = datetime.fromisoformat(row["changed_at"])
+            undo_until = datetime.fromisoformat(row["undo_until"])
+            if not changed_at <= now < undo_until:
+                raise RuntimeError("Venció el plazo para deshacer. Podés restaurar el aviso.")
+
+        if row is not None and bool(row["discarded"]) == discarded:
+            # The desired state was already set. A repeated click must not reopen the undo window.
+            result = _discard_record(row)
+        else:
+            result = {
+                "target_id": target_id,
+                "discarded": discarded,
+                "version": version + 1,
+                "changed_at": now.isoformat(),
+                "discard_operation_id": operation_id if discarded else None,
+                "undo_until": (
+                    (now + timedelta(seconds=DISCARD_UNDO_SECONDS)).isoformat()
+                    if discarded else None
+                ),
+            }
+            conn.execute(
+                """INSERT INTO jobbot_discards
+                   (target_id, discarded, version, changed_at, discard_operation_id, undo_until)
+                   VALUES (:target_id, :discarded, :version, :changed_at, :discard_operation_id, :undo_until)
+                   ON CONFLICT(target_id) DO UPDATE SET
+                       discarded=excluded.discarded, version=excluded.version,
+                       changed_at=excluded.changed_at, discard_operation_id=excluded.discard_operation_id,
+                       undo_until=excluded.undo_until""",
+                result,
+            )
+        conn.execute(
+            """INSERT INTO jobbot_discard_ops (operation_id, target_id, request, snapshot)
+               VALUES (?, ?, ?, ?)""",
+            (operation_id, target_id, request, _json(result)),
+        )
+    return result
+
+
+def set_discarded(
+    target_id: str,
+    discarded: bool,
+    *,
+    operation_id: str,
+    version: int,
+    db_path: Path | None = None,
+) -> dict:
+    """Store a discard or an explicit restoration, independent of application tracking.
+
+    Use version 0 if there is no decision for the identity. A false decision remains
+    available so it can override a legacy discard flag during search.
+    """
+    return _apply_discard(
+        target_id, discarded, operation_id=operation_id, version=version,
+        undo_of=None, db_path=db_path,
+    )
+
+
+def undo_discard(
+    target_id: str,
+    discard_operation_id: str,
+    *,
+    operation_id: str,
+    version: int,
+    db_path: Path | None = None,
+) -> dict:
+    """Restore only the specified current discard within its server-side undo window."""
+    return _apply_discard(
+        target_id, False, operation_id=operation_id, version=version,
+        undo_of=_discard_key(discard_operation_id, 160), db_path=db_path,
+    )

@@ -15,27 +15,104 @@ from jobbot.cv.routing import coincidencias_puesto
 
 _AD = re.compile(r"\bespacio\s+publicitario\b")
 _ROLE = re.compile(
-    r"(?:\b(?:estamos\s+buscando|busca(?:mos|n)?|incorporamos|solicitamos|contratamos|"
+    r"(?:\b(?:estamos\s+buscando|se\s+(?:busca|necesita|solicita|incorpora)|busca(?:mos|n)?|"
+    r"incorporamos|incorporar|necesitamos|requerimos|seleccionamos|solicitamos|contratamos|"
     r"b[uú]squeda\s+de|vacantes?\s+(?:de|para))\b|^\s*puestos?\b(?=\s*[:\-]|\s*$))"
     r"\s*[:\-]?\s*(?:(?:incorporar|contratar)\s+)?(?:(?:un/a|un|una)\s+)?(.*?)\s*!?$",
     re.IGNORECASE,
 )
 _TITLE_END = re.compile(
-    r"\s+(?:con\s+(?:o\s+sin\s+)?experiencia|sin experiencia|para\s+(?:incorporarse|trabajar|turno|jornada)|"
+    r"\s+(?:con\s+(?:o\s+sin\s+)?experiencia|sin experiencia|para\s+(?:venta\s+ambulante\b|incorporarse|trabajar|turno|jornada)|"
     r"turno (?:ma[nñ]ana|tarde|noche)|jornada\s+|disponibilidad\s+)", re.IGNORECASE,
 )
 _TITLE_CONTINUES = re.compile(r"\b(?:de|en|para)$", re.IGNORECASE)
 _GENERIC_TITLE = re.compile(r"(?:personal|gente|perfil|talento)(?:$|\s+(?:para|con|tecnico|proactivo|femenino|masculino)\b)")
 _CONTEXT_LINE = re.compile(
-    r"\b(?:requisitos|requerimientos|experiencia|asunto|referencia|referencias|enviar|ofrecemos|licencia|horario)\b"
+    r"\b(?:requisitos|requerimientos|experiencia|asunto|referencia|referencias|enviar|ofrecemos|condiciones|beneficios|licencia|horario)\b"
 )
 _MULTIPLE = re.compile(r"\b(?:y|o|tambien|ademas)\b|[,;/&+]")
-_TITLE_TRIM = " \t.!¡:-•✓+~=|,;»«‘’“”\"_%"
-_SCAN_NOISE = re.compile(r"[dilsy|\s]+")
+_TITLE_TRIM = " \t.!¡¿?:-•·▪▸►✓+~=|,;»«‘’“”\"_%@£€$*#^°¬§¤©®™–—[](){}<>"
+_SCAN_NOISE = re.compile(r"[dilsty|@£€$*#•·✓~=_:\-,;.\s]+")
+_NOISE_EDGE_TOKEN = re.compile(r"^(?:[^\w]+|[tilsd|@£])$", re.IGNORECASE)
+_SHIFT_TITLE = re.compile(
+    r"^(?:full[\s-]?time|part[\s-]?time|media\s+jornada|"
+    r"jornada(?:\s+(?:completa|parcial|rotativa|reducida|extendida|diurna|nocturna|laboral|mixta|fija))?|"
+    r"turno(?:\s+(?:manana|tarde|noche|rotativo|fijo|partido|corrido|fines?\s+de\s+semana))?|"
+    r"horarios?(?:\s+(?:rotativos?|fijos?|corridos?|cortados?|flexibles?|a\s+convenir))?|"
+    r"disponibilidad(?:\s+(?:horaria|inmediata|full[\s-]?time|part[\s-]?time|rotativa|para\s+viajar))?|"
+    r"lunes\s+a\s+(?:viernes|sabado|domingo)|fines?\s+de\s+semana|"
+    r"francos?(?:\s+(?:semanal|rotativo))?|presencial|hibrid[oa]|remoto|home\s+office|a\s+convenir)$"
+)
+_TRAIT_TITLE = re.compile(
+    r"^(?:(?:muy\s+)?(?:buena|excelente)\s+presencia|proactiv[oa]s?|responsables?|responsabilidad|"
+    r"compromiso|comprometid[oa]s?|dinamic[oa]s?|puntual(?:idad)?|predisposicion|"
+    r"trabajo\s+en\s+equipo|ganas\s+de\s+trabajar|(?:buen|excelente)\s+trato|"
+    r"actitud\s+positiva|iniciativa|empatia|honest[oa]s?|cordial(?:idad)?|amable|"
+    r"organizad[oa]s?|detallista|flexible|flexibilidad|adaptabilidad|liderazgo|comunicacion|"
+    r"edad.*|mayor\s+de\s+\d+.*|menor\s+de\s+\d+.*|hasta\s+\d+\s+anos|de\s+\d+\s+a\s+\d+\s+anos|"
+    r"sexo\s+(?:femenino|masculino|indistinto)|(?:con|sin)\s+experiencia(?:\s+previa|\s+comprobable)?|"
+    r"experiencia(?:\s+(?:previa|comprobable|minima|excluyente))?|"
+    r"secundario(?:\s+completo)?|referencias(?:\s+comprobables)?|movilidad\s+propia|"
+    r"libreta\s+sanitaria|carnet(?:\s+de\s+\w+)?|licencia(?:\s+de\s+\w+)?|"
+    r"zona\s+\w+|mar\s+del\s+plata|urgente|incorporacion\s+inmediata|inmediata|"
+    r"sueldo.*|remuneracion.*|(?:muy\s+buen|excelente)\s+(?:ambiente|clima).*|"
+    r"capacitacion.*|beneficios|requisitos|requerimientos|ofrecemos|condiciones|"
+    r"interesad[oa]s|enviar\s+cv.*|contactar|mas\s+info|informes|consultas|"
+    r"incorporar|contratar|buscar|buscamos|necesitamos|requerimos|seleccionamos|"
+    r"puestos?|vacantes?|para\s+venta\s+ambulante.*)$"
+)
+_KNOWN_SHORT_ROLES = frozenset({"qa", "it", "ux", "ui"})
 _OTHER_TITLE = re.compile(
     r"(?:ayudantes?(?: de (?:cocina|pasteleria|panaderia))?|cociner[oa]s?|"
-    r"(?:bachero|bacher[oa]|limpiador[oa]|cadete|chofer|repartidor)[aeo]?s?|"
-    r"(?:fiambrer|pizzer|pasteler|panader)[oa]s?|personal (?:de cocina|de limpieza|de mantenimiento))"
+    r"(?:bachero|bacher[oa]|limpiador[oa]|cadete|chofer|repartidor|delivery|mensajer[oa])[aeo]?s?|"
+    r"(?:fiambrer|pizzer|pasteler|panader)[oa]s?|personal (?:de cocina|de limpieza|de mantenimiento)|"
+    r"enfermer[oa]s?(?: (?:profesional(?:es)?|universitari[oa]s?|auxiliar(?:es)?))?|"
+    r"vendedor(?:a|as|es)?(?:/(?:a|as|o|os))?(?: ambulantes?)?|"
+    r"auxiliar(?:es)?(?: de (?:enfermeria|farmacia)| contable| administrativ[oa])?|"
+    r"operari[oa]s?|vigilador(?:es|a|as)?|seren[oa]s?|guardia(?: de seguridad)?|"
+    r"tecnic[oa]s?(?: (?:de mantenimiento|electromecanic[oa]|electronic[oa]|en refrigeracion))?|"
+    r"electricista|plomer[oa]|mecanic[oa]|costurer[oa]|modista|peluquer[oa]|"
+    r"promotor(?:es|a|as)?|encargad[oa]s?(?: de (?:local|turno|sucursal))?|"
+    r"cuidador(?:es|a|as)?|niner[oa]s?|albanil(?:es)?|pintor(?:es|a|as)?|"
+    r"carpinter[oa]s?|herrer[oa]s?|soldador(?:es|a|as)?|jardiner[oa]s?|"
+    r"farmaceutic[oa]s?|kinesiolog[oa]s?|odontolog[oa]s?|psicolog[oa]s?|masajista|manicur[ae]s?)"
+)
+_VENDEDOR_BASE = re.compile(r"^vendedor(?:a|as|es)?(?:/(?:a|as|o|os))?$", re.IGNORECASE)
+_VENTA_AMBULANTE = re.compile(r"\bventa\s+ambulante\b")
+_REQ_HEADING = re.compile(
+    r"^\s*(?:requisitos|requerimientos|perfil\s+buscado|se\s+requiere|se\s+valora|valoramos|"
+    r"excluyente(?:s)?|deseable(?:s)?|necesitamos\s+que\s+tengas)\s*[:\-]?\s*(.*)$",
+    re.IGNORECASE,
+)
+_COND_HEADING = re.compile(
+    r"^\s*(?:condiciones|ofrecemos|beneficios|se\s+ofrece|horario(?:s)?|jornada|modalidad|"
+    r"turno|zona|lugar(?:\s+de\s+trabajo)?|sueldo|remuneraci[oó]n|disponibilidad)\s*[:\-]?\s*(.*)$",
+    re.IGNORECASE,
+)
+_BULLET_PREFIX = re.compile(r"^\s*(?:[-•·▪▸►✓*+]|\d+[.)])\s+")
+_REQ_CUE = re.compile(
+    r"\b(?:con\s+experiencia|sin\s+experiencia|experiencia\s+(?:previa|comprobable|minima|excluyente|en\b)|"
+    r"secundario\s+completo|terciario|universitario|estudios|licencia\s+de\s+conducir|"
+    r"carnet\s+(?:de\s+conducir|sanitario|de\s+manipulacion)|libreta\s+sanitaria|"
+    r"movilidad\s+propia|residir\s+en|vivir\s+en|mayor\s+de\s+\d+|manejo\s+de|"
+    r"conocimiento(?:s)?\s+(?:en|de)|excluyente|referencias\s+comprobables|buena\s+presencia|"
+    r"disponibilidad\s+para\s+viajar)\b"
+)
+_COND_CUE = re.compile(
+    r"\b(?:jornada\s+(?:completa|parcial|rotativa|reducida|extendida|diurna|nocturna|fija)|"
+    r"full[\s-]?time|part[\s-]?time|media\s+jornada|"
+    r"turno\s+(?:manana|tarde|noche|rotativo|fijo|partido|corrido)|"
+    r"horario(?:s)?\s*(?:rotativos?|fijos?|corridos?|cortados?|de\s+\d|a\s+convenir)|"
+    r"lunes\s+a\s+(?:viernes|sabado|domingo)|fines?\s+de\s+semana|franco(?:s)?|"
+    r"presencial|hibrid[oa]|remoto|home\s+office|"
+    r"disponibilidad\s+(?:horaria|inmediata|full[\s-]?time|part[\s-]?time)|"
+    r"relacion\s+de\s+dependencia|en\s+blanco|sueldo|remuneracion|comisiones|viaticos|"
+    r"incorporacion\s+inmediata)\b"
+)
+_FULL_TIME = re.compile(r"\b(?:full[\s-]?time|jornada\s+completa)\b")
+_PART_TIME = re.compile(r"\b(?:part[\s-]?time|media\s+jornada|jornada\s+parcial)\b")
+_NON_DETAIL_LINE = re.compile(
+    r"\b(?:envi\w*|mand\w*|remit\w*|adjunt\w*|acerc\w*|present\w*|postul\w*|consultas|informes)\b.{0,25}\b(?:cv|curriculum|mail|correo|whatsapp|tel|link|formulario)\b"
 )
 _SEND_CV = re.compile(
     r"\b(?:envi\w*|mand\w*|remit\w*|adjunt\w*|recib\w*)\s+(?:tu |su |el )?"
@@ -339,27 +416,70 @@ class RoleMatch:
     confidence: float = 0.0
 
 
+def _clean_role_candidate(raw: str) -> str:
+    tokens = [tok.strip(_TITLE_TRIM) for tok in raw.strip(_TITLE_TRIM).split()]
+    tokens = [tok for tok in tokens if tok]
+    while tokens and _NOISE_EDGE_TOKEN.fullmatch(tokens[0]):
+        tokens.pop(0)
+    while tokens and _NOISE_EDGE_TOKEN.fullmatch(tokens[-1]):
+        tokens.pop()
+    return " ".join(tokens).strip(_TITLE_TRIM)
+
+
+def _is_rejected_title(canonical: str, raw: str) -> bool:
+    if not canonical or not re.search(r"[a-z]", canonical):
+        return True
+    if _EMAIL.search(raw) or "@" in canonical or "£" in canonical:
+        return True
+    alpha_len = sum(ch.isalpha() for ch in canonical)
+    if alpha_len < 3 and canonical not in _KNOWN_SHORT_ROLES:
+        return True
+    if _GENERIC_TITLE.match(canonical) or _TITLE_CONTINUES.search(canonical):
+        return True
+    if re.match(r"^(?:jornada\b|persona\s+resolutiva\b|horarios?\s*:)", canonical):
+        return True
+    if _SHIFT_TITLE.fullmatch(canonical) or _TRAIT_TITLE.fullmatch(canonical):
+        return True
+    return False
+
+
+def _has_venta_ambulante(lines: tuple[Line, ...], index: int, raw_line: str) -> tuple[bool, float]:
+    if _VENTA_AMBULANTE.search(normalize(raw_line)):
+        return True, lines[index].confidence
+    for following in lines[index + 1:index + 3]:
+        norm = normalize(following.text)
+        if _CONTEXT_LINE.search(norm) or _SEND_CV.search(norm) or _EMAIL.search(following.text):
+            break
+        if _VENTA_AMBULANTE.search(norm):
+            return True, following.confidence
+    return False, 100.0
+
+
 def detect_role(lines: tuple[Line, ...], employer: str = "") -> RoleMatch:
     candidates: dict[str, RoleMatch] = {}
     context = f"{employer} " + " ".join(line.text for line in lines)
     is_context_line = False
     for index, line in enumerate(lines):
-        match = _ROLE.search(line.text.strip(_TITLE_TRIM))
-        if not match and _CONTEXT_LINE.search(normalize(line.text)):
+        raw_line = line.text.strip()
+        match = _ROLE.search(raw_line.strip(_TITLE_TRIM))
+        if not match and _CONTEXT_LINE.search(normalize(raw_line)):
             is_context_line = True
             continue
         confidence = line.confidence
-        candidate = match[1] if match else line.text
-        fragment = _TITLE_END.split(candidate, maxsplit=1)[0].strip(_TITLE_TRIM)
+        candidate = match[1] if match else raw_line
+        split_head = _TITLE_END.split(candidate, maxsplit=1)[0]
+        fragment = _clean_role_candidate(split_head)
         empty_heading = not fragment or bool(match and _SCAN_NOISE.fullmatch(fragment.casefold()))
         if empty_heading or _TITLE_CONTINUES.search(fragment):
             for following in lines[index + 1:index + 3]:
-                suffix = following.text.strip(_TITLE_TRIM)
+                suffix = _clean_role_candidate(following.text)
                 if not suffix or _SCAN_NOISE.fullmatch(suffix.casefold()):
                     continue
-                if not _CONTEXT_LINE.search(normalize(suffix)):
-                    fragment = f"{'' if empty_heading else fragment} {suffix}".strip()
-                    confidence = min(confidence, following.confidence)
+                norm_suffix = normalize(suffix)
+                if _CONTEXT_LINE.search(norm_suffix) or _SHIFT_TITLE.fullmatch(norm_suffix) or _TRAIT_TITLE.fullmatch(norm_suffix):
+                    break
+                fragment = _clean_role_candidate(f"{'' if empty_heading else fragment} {suffix}")
+                confidence = min(confidence, following.confidence)
                 break
         if not fragment or len(fragment) > 90:
             continue
@@ -368,7 +488,13 @@ def detect_role(lines: tuple[Line, ...], employer: str = "") -> RoleMatch:
         if len(parts) == 2 and _SCAN_NOISE.fullmatch(parts[-1]) and coincidencias_puesto(parts[0], context, titulo_completo=True):
             canonical = parts[0]
             fragment = fragment.rsplit(maxsplit=1)[0]
-        if _GENERIC_TITLE.match(canonical) or _TITLE_CONTINUES.search(canonical) or canonical in {"incorporar", "contratar"}:
+        if _VENDEDOR_BASE.fullmatch(normalize(fragment)):
+            is_ambulante, amb_conf = _has_venta_ambulante(lines, index, candidate)
+            if is_ambulante:
+                canonical = "vendedor/a ambulante"
+                fragment = "Vendedor/a ambulante"
+                confidence = min(confidence, amb_conf)
+        if _is_rejected_title(canonical, fragment):
             continue
         combined = canonical in {"caja y reposicion", "cajera y repositora", "cajero y repositor"}
         profiles = coincidencias_puesto(canonical, context, titulo_completo=not match and not combined)
@@ -376,6 +502,10 @@ def detect_role(lines: tuple[Line, ...], employer: str = "") -> RoleMatch:
             # Después de un encabezado de requisitos, una habilidad suelta no es una vacante.
             # Una línea que enumera otro oficio sí vuelve ambigua una búsqueda anterior.
             if is_context_line or not (candidates and _MULTIPLE.search(canonical) and coincidencias_puesto(canonical, context)):
+                continue
+        if match and not (profiles or _OTHER_TITLE.fullmatch(canonical)):
+            # Conservador: si el verbo precede sólo a una condición/ruido desconocido, descartar.
+            if not re.fullmatch(r"[a-záéíóúüñ/ ]{3,60}", canonical):
                 continue
         is_context_line = False
         profile = ""
@@ -385,6 +515,147 @@ def detect_role(lines: tuple[Line, ...], employer: str = "") -> RoleMatch:
         if current is None or current.confidence < confidence:
             candidates[canonical] = RoleMatch(fragment, profile, confidence)
     return next(iter(candidates.values())) if len(candidates) == 1 else RoleMatch()
+
+
+@dataclass(frozen=True, slots=True)
+class NoticeDetails:
+    requirements: tuple[str, ...] = ()
+    conditions: tuple[str, ...] = ()
+    uncertain: bool = False
+    uncertainty_reasons: tuple[str, ...] = ()
+    source_format: str = "structured"
+
+
+def _split_items(raw: str) -> list[str]:
+    cleaned = raw.strip(" \t.;:-•·▪▸►*")
+    if not cleaned:
+        return []
+    parts = re.split(r"\s*;\s*|\s+[•·▪▸►]\s+", cleaned)
+    return [part.strip(" \t.;:-•·▪▸►*") for part in parts if part.strip(" \t.;:-•·▪▸►*")]
+
+
+def _as_lines(text_or_lines: str | tuple[Line, ...]) -> tuple[Line, ...]:
+    if isinstance(text_or_lines, str):
+        return tuple(Line(row.strip()) for row in text_or_lines.splitlines() if row.strip())
+    return tuple(line for line in text_or_lines if line.text and line.text.strip())
+
+
+def extract_details(text_or_lines: str | tuple[Line, ...]) -> NoticeDetails:
+    """Extrae requisitos y condiciones desde líneas OCR o texto plano guardado."""
+    if isinstance(text_or_lines, str):
+        # Stored OCR often collapsed all headings and contact lines into one.
+        text_or_lines = re.sub(
+            r"(?i)[ \t]+(?=(?:requisitos|requerimientos|condiciones|ofrecemos|horario|jornada|modalidad)\s*:|enviar\s+cv\b)",
+            "\n", text_or_lines,
+        )
+    lines = _as_lines(text_or_lines)
+    if not lines:
+        return NoticeDetails(
+            uncertain=True,
+            uncertainty_reasons=("Sin texto legible",),
+            source_format="empty",
+        )
+
+    requirements: list[str] = []
+    conditions: list[str] = []
+    uncertainty: list[str] = []
+    low_conf = False
+    section: str | None = None
+    saw_structure = False
+
+    def add(bucket: list[str], value: str, confidence: float) -> None:
+        nonlocal low_conf
+        item = " ".join(value.split()).strip(" \t.;:-•·▪▸►*")
+        norm = normalize(item)
+        if not item or len(item) < 3 or _SCAN_NOISE.fullmatch(norm):
+            return
+        if _EMAIL.search(item) or _NON_DETAIL_LINE.search(norm) or is_advertisement(item):
+            return
+        if confidence < _MIN_CONFIDENCE:
+            low_conf = True
+        if not any(normalize(existing) == norm for existing in bucket):
+            bucket.append(item[:240])
+
+    for line in lines:
+        raw = line.text.strip()
+        norm = normalize(raw)
+        if _EMAIL.search(raw) or _NON_DETAIL_LINE.search(norm) or _ADDRESS_LABEL.search(raw):
+            section = None
+            continue
+        req_match = _REQ_HEADING.match(raw)
+        cond_match = _COND_HEADING.match(raw) if not req_match else None
+        is_bullet = bool(_BULLET_PREFIX.match(raw))
+        if req_match:
+            saw_structure = True
+            section = "req"
+            inline = req_match[1].strip()
+            for part in _split_items(re.sub(r"\.\s+(?=[A-ZÁÉÍÓÚÑ])", "; ", inline)):
+                add(requirements, part, line.confidence)
+            continue
+        if cond_match:
+            saw_structure = True
+            section = "cond"
+            inline = cond_match[1].strip()
+            # Keep the heading label when the line is e.g. "Horario: Lunes a viernes 8 a 16".
+            label_part = raw.split(":", 1)[0].strip() if ":" in raw else ""
+            for part in _split_items(inline):
+                item = f"{label_part}: {part}" if label_part and normalize(label_part) in {"horario", "horarios", "jornada", "modalidad", "turno", "zona", "lugar", "sueldo", "remuneracion", "disponibilidad"} else part
+                add(conditions, item, line.confidence)
+            continue
+        if is_bullet:
+            saw_structure = True
+            clean_bullet = _BULLET_PREFIX.sub("", raw)
+            if section == "cond" or (section is None and _COND_CUE.search(normalize(clean_bullet)) and not _REQ_CUE.search(normalize(clean_bullet))):
+                add(conditions, clean_bullet, line.confidence)
+            else:
+                add(requirements, clean_bullet, line.confidence)
+            continue
+        if section == "req":
+            if _COND_CUE.search(norm) and not _REQ_CUE.search(norm):
+                add(conditions, raw, line.confidence)
+            else:
+                add(requirements, raw, line.confidence)
+            continue
+        if section == "cond":
+            if _REQ_CUE.search(norm) and not _COND_CUE.search(norm):
+                add(requirements, raw, line.confidence)
+            else:
+                add(conditions, raw, line.confidence)
+            continue
+
+    source_format = "structured" if (saw_structure and (requirements or conditions)) else "plain"
+    if source_format == "plain":
+        full_text = "\n".join(line.text for line in lines)
+        min_conf = min(line.confidence for line in lines)
+        for clause in re.split(r"[.;\n]+", full_text):
+            piece = clause.strip()
+            norm_piece = normalize(piece)
+            if not piece or _EMAIL.search(piece) or _NON_DETAIL_LINE.search(norm_piece):
+                continue
+            if _REQ_CUE.search(norm_piece):
+                add(requirements, piece, min_conf)
+            if _COND_CUE.search(norm_piece):
+                add(conditions, piece, min_conf)
+
+    all_norm = normalize(" ".join(line.text for line in lines))
+    if low_conf:
+        uncertainty.append("Baja confianza OCR en requisitos o condiciones")
+    if _AMBIGUOUS_REQUIREMENT.search(all_norm):
+        uncertainty.append("Hay requisitos excluyentes o ambiguos para revisar")
+    if _FULL_TIME.search(all_norm) and _PART_TIME.search(all_norm):
+        uncertainty.append("Condiciones de jornada contradictorias")
+    if not requirements and not conditions:
+        uncertainty.append("No se identificaron requisitos ni condiciones explícitos")
+    elif source_format == "plain":
+        uncertainty.append("Extraído desde texto plano sin estructura de secciones")
+
+    return NoticeDetails(
+        requirements=tuple(requirements),
+        conditions=tuple(conditions),
+        uncertain=bool(uncertainty),
+        uncertainty_reasons=tuple(uncertainty),
+        source_format=source_format,
+    )
 
 
 def _extract(lines: tuple[Line, ...]) -> Notice:
@@ -461,12 +732,19 @@ def extract_notice(first: tuple[Line, ...], second: tuple[Line, ...] | None = No
     if alternative.actionable and not notice.actionable:
         return replace(alternative, actionable=False, reason="El OCR no coincidió en ambas pasadas")
     if not notice.actionable and not alternative.actionable and (
-        (not notice.email and alternative.email) or (not notice.phone and alternative.phone)
+        (not notice.email and alternative.email)
+        or (not notice.phone and alternative.phone)
+        or (not notice.role and alternative.role)
     ):
         notice = replace(
-            notice, email=notice.email or alternative.email, phone=notice.phone or alternative.phone,
+            notice,
+            role=notice.role or alternative.role,
+            profile=notice.profile or (alternative.profile if not notice.role else ""),
+            email=notice.email or alternative.email,
+            phone=notice.phone or alternative.phone,
             whatsapp=notice.whatsapp if notice.phone else alternative.whatsapp,
-            address=notice.address or alternative.address, evidence=notice.evidence or alternative.evidence,
+            address=notice.address or alternative.address,
+            evidence=notice.evidence or alternative.evidence,
         )
     if notice.physical_only and read_channels(alternative.text).remote:
         notice = replace(notice, physical_only=False, reason="Canales de postulación por confirmar")
@@ -477,3 +755,13 @@ def extract_notice(first: tuple[Line, ...], second: tuple[Line, ...] | None = No
     if notice.email_hint and alternative.email_hint and notice.email_hint != alternative.email_hint:
         return replace(notice, email_hint="", reason="El OCR produjo correos distintos")
     return notice
+
+
+def review_stored_title(title: str, evidence: str) -> tuple[str, bool]:
+    """Keep original identifiers and contacts separate from display corrections."""
+    if not _is_rejected_title(normalize(title), title) and not re.match(
+        r"(?i)^incorporar\s+", title
+    ):
+        return title, False
+    candidate = detect_role(_as_lines(evidence or title))
+    return candidate.title or "Puesto por identificar", True

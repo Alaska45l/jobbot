@@ -2,11 +2,49 @@
 
 import argparse
 import asyncio
+import inspect
 import json
 import sqlite3
 import sys
 
 from .search import CITY, FILTERS, UNKNOWN, search
+
+_SORTS = ("date", "score")
+
+
+def _safe(value) -> str:
+    return "".join(c for c in str(value) if c.isprintable())
+
+
+def _run_search(args):
+    kwargs = {"hide_expired": args.ocultar_vencidas}
+    supports_sort = "sort" in inspect.signature(search).parameters
+    if supports_sort:
+        kwargs["sort"] = args.sort
+    data = search(
+        args.q,
+        args.city,
+        args.source,
+        args.channel,
+        args.shift,
+        args.age,
+        "companies" if args.empresas else "jobs",
+        **kwargs,
+    )
+    if not supports_sort and args.sort == "score":
+        items = sorted(
+            data.get("items", []),
+            key=lambda g: (
+                g.get("score") is not None,
+                g.get("score") if isinstance(g.get("score"), (int, float)) else -1,
+                g.get("published") or g.get("detected") or "",
+                g.get("role") or "",
+                g.get("employer") or "",
+            ),
+            reverse=True,
+        )
+        data = {**data, "items": items}
+    return data
 
 
 def run(argv):
@@ -22,6 +60,13 @@ def run(argv):
         ("antiguedad", "age"),
     ):
         parser.add_argument("--" + option, dest=key, choices=FILTERS[key], default="")
+    parser.add_argument(
+        "--orden",
+        dest="sort",
+        choices=_SORTS,
+        default="date",
+        help="Ordenar resultados por fecha (date) o compatibilidad (score)",
+    )
     parser.add_argument("--empresas", action="store_true")
     parser.add_argument(
         "--ocultar-vencidas", action="store_true",
@@ -64,16 +109,7 @@ def run(argv):
                 if isinstance(exc, ValueError)
                 else "No se pudo actualizar la copia local."
             )
-    data = search(
-        args.q,
-        args.city,
-        args.source,
-        args.channel,
-        args.shift,
-        args.age,
-        "companies" if args.empresas else "jobs",
-        hide_expired=args.ocultar_vencidas,
-    )
+    data = _run_search(args)
     if args.json:
         print(json.dumps(data, ensure_ascii=False))
         return
@@ -81,31 +117,42 @@ def run(argv):
         print(warning, file=sys.stderr)
     print(f"{data['total']} resultados")
     for item in data["items"]:
-        print(
-            " · ".join(
-                (
-                    item["role"] or "Empresa",
-                    item["employer"] or UNKNOWN,
-                    item["location"] or UNKNOWN,
-                    ", ".join(item["sources"]),
-                    item["status"],
-                )
-            )
-        )
-        print(
-            "  "
-            + ", ".join(item["channels"])
-            + " · "
-            + (item["shift"] or UNKNOWN)
-            + " · CV "
-            + item["profile"]
-        )
+        score = item.get("score")
+        score_text = f"Puntaje {score}/100" if isinstance(score, (int, float)) else ""
+        parts = [
+            item["role"] or "Empresa",
+            item["employer"] or UNKNOWN,
+            item["location"] or UNKNOWN,
+            ", ".join(item["sources"]),
+            item["status"],
+        ]
+        if score_text:
+            parts.append(score_text)
+        print(" · ".join(_safe(part) for part in parts))
+        tracking = item.get("tracking") if isinstance(item.get("tracking"), dict) else None
+        meta = [
+            ", ".join(item["channels"]),
+            item["shift"] or UNKNOWN,
+            "CV " + item["profile"],
+        ]
+        if tracking and tracking.get("state"):
+            meta.append("Seguimiento " + str(tracking["state"]))
+        if item.get("target_id"):
+            meta.append("ID " + str(item["target_id"]))
+        print("  " + " · ".join(_safe(m) for m in meta))
         print(
             "  Publicado "
-            + (item["published"] or UNKNOWN)
+            + _safe(item["published"] or UNKNOWN)
             + " · Detectado "
-            + (item["detected"] or UNKNOWN)
+            + _safe(item["detected"] or UNKNOWN)
         )
+        for reason in (item.get("reasons") or [])[:4]:
+            if isinstance(reason, dict):
+                criterion = _safe(reason.get("criterion") or "")
+                status = _safe(reason.get("status") or "")
+                detail = _safe(reason.get("detail") or "")
+                if criterion or detail:
+                    print(f"  [{status}] {criterion}: {detail}".strip())
         for origin in item["origins"]:
             for value in (
                 *origin["requirements"],
@@ -114,4 +161,4 @@ def run(argv):
                 origin["form"],
             ):
                 if value:
-                    print("  " + "".join(c for c in value if c.isprintable()))
+                    print("  " + _safe(value))

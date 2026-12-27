@@ -1,0 +1,101 @@
+{% extends "shell.html" %}
+{% block title %}Configuración{% endblock %}
+{% block crumb %}configuracion{% endblock %}
+{% block content %}
+<div class="hero">
+  {% include "coast.html" %}
+  <div class="eyebrow">// PERFIL Y PESOS DE COMPATIBILIDAD</div>
+  <h1>Configuración<em>_</em></h1>
+  <p>Editá tu perfil de búsqueda en Mar del Plata y ajustá cuánto pesa cada criterio al ordenar por compatibilidad.</p>
+</div>
+
+{% if flash_ok %}<div class="flash ok" role="status">{{ flash_ok }}</div>{% endif %}
+{% if flash_err %}<div class="flash err" role="alert">{{ flash_err }}</div>{% endif %}
+{% if profile_error %}<div class="flash warn" role="status">{{ profile_error }}</div>{% endif %}
+
+<form method="post" action="/configuracion" data-guard-submit>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+
+  <section class="panel">
+    <div class="panel-head"><h2>Perfil de búsqueda</h2></div>
+    <div class="field-grid-3">
+      <label>Localidad objetivo
+        <input name="city" maxlength="120" value="{{ form.city }}" placeholder="Mar del Plata">
+      </label>
+      <label>Experiencia (meses, vacío si sin declarar)
+        <input type="number" name="experience_months" min="0" max="1200" step="1" value="{{ form.experience_months }}">
+      </label>
+      <label>Antigüedad máxima (días)
+        <input type="number" name="max_age_days" min="0" max="3650" step="1" value="{{ form.max_age_days }}">
+      </label>
+    </div>
+    <div class="field-grid" style="margin-top:12px">
+      <div class="span-2">
+        <label for="profile-roles">Roles buscados (separados por comas)</label>
+        <input id="profile-roles" name="roles" maxlength="500" value="{{ form.roles_text }}" placeholder="Caja, Reposición, Atención al cliente">
+        <div class="btn-row" style="margin-top:8px">
+          <small>Presets Mar del Plata:</small>
+          {% for role in preset_roles %}
+          <button type="button" class="btn-ghost btn-sm" data-role-chip="{{ role }}">+ {{ role }}</button>
+          {% endfor %}
+        </div>
+      </div>
+      <label class="span-2">Habilidades (separadas por comas)
+        <input name="skills" maxlength="1000" value="{{ form.skills_text }}" placeholder="Atención al público, manejo de caja, POS, stock">
+      </label>
+      <div class="span-2">
+        <small>Jornadas preferidas</small>
+        <div class="chip-group">
+          {% for opt in shift_options %}
+          <label class="chip-check"><input type="checkbox" name="shifts" value="{{ opt }}"{% if opt in form.shifts %} checked{% endif %}> {{ opt }}</label>
+          {% endfor %}
+        </div>
+      </div>
+      <div>
+        <small>Modalidades</small>
+        <div class="chip-group">
+          {% for opt in modality_options %}
+          <label class="chip-check"><input type="checkbox" name="modalities" value="{{ opt }}"{% if opt in form.modalities %} checked{% endif %}> {{ opt }}</label>
+          {% endfor %}
+        </div>
+      </div>
+      <div>
+        <small>Disponibilidad</small>
+        <div class="chip-group">
+          {% for opt in availability_options %}
+          <label class="chip-check"><input type="checkbox" name="availability" value="{{ opt }}"{% if opt in form.availability %} checked{% endif %}> {{ opt }}</label>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="span-2">
+        <small>Canales preferidos</small>
+        <div class="chip-group">
+          {% for opt in channel_options %}
+          <label class="chip-check"><input type="checkbox" name="channels" value="{{ opt }}"{% if opt in form.channels %} checked{% endif %}> {{ opt }}</label>
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>Pesos configurables de compatibilidad</h2>
+      <small>Valores numéricos no negativos</small>
+    </div>
+    <div class="weight-grid">
+      {% for key, label in weight_fields %}
+      <label class="weight-box">{{ label }}
+        <input type="number" name="weight__{{ key }}" min="0" max="100" step="any" value="{{ form.weights.get(key, '') }}" placeholder="0">
+      </label>
+      {% endfor %}
+    </div>
+  </section>
+
+  <div class="btn-row">
+    <button type="submit"{% if not tracking_available %} disabled{% endif %}>Guardar configuración</button>
+    <a class="btn btn-ghost" href="/buscar?sort=score">Ir a Buscar por compatibilidad →</a>
+    <span role="status" class="mint" hidden>Guardando…</span>
+  </div>
+</form>
+{% endblock %}

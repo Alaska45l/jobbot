@@ -41,6 +41,10 @@
         {% endif %}
       </div>
       <details><summary>Texto extraído</summary><p class="preserve scroll">{{ notice.text or "Sin texto extraído." }}</p></details>
+      <p class="muted-box quiet">Preparar un CV o borrador local nunca registra envío automático.</p>
+      <div class="actions">
+        <a href="/preparar?role={{ (notice.role or '')|urlencode }}&amp;employer={{ (notice.employer or '')|urlencode }}&amp;profile={{ (selected_profile or '')|urlencode }}&amp;notice_id={{ notice.id }}">Estudio de preparación →</a>
+      </div>
     </section>
     {% if notice.queued_recipient and notice.status not in ('borrador', 'obsoleto') %}
       <section class="panel">

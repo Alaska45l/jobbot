@@ -1,0 +1,146 @@
+{% extends "shell.html" %}
+{% block title %}Seguimiento{% endblock %}
+{% block crumb %}seguimiento{% endblock %}
+{% block content %}
+<div class="hero">
+  {% include "coast.html" %}
+  <div class="eyebrow">// SEGUIMIENTO SQLITE LOCAL</div>
+  <h1>Seguimiento de postulaciones<em>_</em></h1>
+  <p>Separá postulaciones vinculadas a vacantes y espontáneas. Registrar manualmente exige fecha y canal cuando marcás Postulada.</p>
+</div>
+
+{% if flash_ok %}<div class="flash ok" role="status">{{ flash_ok }}</div>{% endif %}
+{% if flash_err %}<div class="flash err" role="alert">{{ flash_err }}</div>{% endif %}
+{% if conflict_record %}
+<div class="flash warn" role="alert">
+  <strong>Conflicto de versión detectado.</strong> El registro cambió mientras editabas. Último estado guardado:
+  {{ state_labels.get(conflict_record.state, conflict_record.state) }} (v{{ conflict_record.version }}).
+  <a class="mint" href="/seguimiento/detalle?target_id={{ (conflict_record.target_id or '')|urlencode }}">Recargar detalle actualizado →</a>
+</div>
+{% endif %}
+{% if tracking_error %}<div class="flash warn" role="status">{{ tracking_error }}</div>{% endif %}
+
+<div class="stats">
+  <div class="stat"><span><i>≡</i>Total</span><strong class="mint">{{ counts.total }}</strong></div>
+  <div class="stat"><span><i>▤</i>Vinculadas</span><strong>{{ counts.vinculada }}</strong></div>
+  <div class="stat"><span><i>▦</i>Espontáneas</span><strong>{{ counts.espontanea }}</strong></div>
+  <div class="stat"><span><i>↗</i>Postuladas</span><strong class="orange">{{ counts.postulada }}</strong></div>
+  <div class="stat"><span><i>★</i>Entrevistas</span><strong class="mint">{{ counts.entrevista }}</strong></div>
+</div>
+
+<div class="tabs" role="navigation" aria-label="Filtrar por tipo">
+  <a href="/seguimiento{% if state_filter %}?state={{ state_filter }}{% endif %}"{% if not kind_filter %} aria-current="page"{% endif %}>Todas ({{ counts.total }})</a>
+  <a href="/seguimiento?kind=vinculada{% if state_filter %}&amp;state={{ state_filter }}{% endif %}"{% if kind_filter == 'vinculada' %} aria-current="page"{% endif %}>Vinculadas ({{ counts.vinculada }})</a>
+  <a href="/seguimiento?kind=espontanea{% if state_filter %}&amp;state={{ state_filter }}{% endif %}"{% if kind_filter == 'espontanea' %} aria-current="page"{% endif %}>Espontáneas ({{ counts.espontanea }})</a>
+  {% for st in tracking_states %}
+  <a href="/seguimiento?state={{ st }}{% if kind_filter %}&amp;kind={{ kind_filter }}{% endif %}"{% if state_filter == st %} aria-current="page"{% endif %}>{{ state_labels[st] }}</a>
+  {% endfor %}
+</div>
+
+<div class="grid-2">
+  <section class="panel flush">
+    <div class="panel-head">
+      <h2>Registros ({{ items|length }})</h2>
+      <a class="mint" href="/buscar">Buscar vacantes →</a>
+    </div>
+    {% if items %}
+      {% for rec in items %}
+      <div class="list-row" data-nav-item tabindex="0">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <strong>{% if rec.favorite %}★ {% endif %}{{ rec.role or rec.employer or 'Sin título' }}</strong>
+            <span class="tag {{ 'mint' if rec.state in ['postulada','entrevista','contratada'] else '' }}">{{ state_labels.get(rec.state, rec.state) }}</span>
+            <span class="tag {{ 'orange' if rec.kind == 'espontanea' else '' }}">{{ kind_labels.get(rec.kind, rec.kind) }}</span>
+            {% if rec.reminder %}<span class="tag amber">◷ {{ rec.reminder }}</span>{% endif %}
+          </div>
+          <small>
+            {{ rec.employer or 'Empresa sin informar' }}
+            {% if rec.applied_on %} · Postulada {{ rec.applied_on }}{% endif %}
+            {% if rec.channel %} · {{ rec.channel }}{% endif %}
+            {% if rec.cv %} · CV {{ rec.cv }}{% endif %}
+            {% if rec.version is defined %} · v{{ rec.version }}{% endif %}
+          </small>
+          {% if rec.next_action %}<p class="quiet" style="font-size:12px;margin-top:3px">Próximo paso: {{ rec.next_action }}</p>{% endif %}
+          {% if rec.notes %}<p class="quiet preserve" style="font-size:12px;margin-top:3px">{{ rec.notes }}</p>{% endif %}
+        </div>
+        <div class="btn-row">
+          <a class="btn btn-ghost btn-sm" href="/seguimiento/detalle?target_id={{ (rec.target_id or '')|urlencode }}">Editar / historial →</a>
+          <a class="btn btn-sm" href="/preparar?target_id={{ (rec.target_id or '')|urlencode }}&amp;role={{ (rec.role or '')|urlencode }}&amp;employer={{ (rec.employer or '')|urlencode }}&amp;channel={{ (rec.channel or '')|urlencode }}&amp;profile={{ (rec.cv or '')|urlencode }}">CV</a>
+        </div>
+      </div>
+      {% endfor %}
+    {% else %}
+      <div class="empty">
+        <h3>Sin registros en este filtro</h3>
+        <p>Cargá una postulación manual a la derecha o guardá una vacante desde Buscar.</p>
+      </div>
+    {% endif %}
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><h2>+ Alta manual</h2></div>
+    <p class="quiet" style="margin-bottom:12px">Usá este formulario para registrar una postulación vinculada o espontánea (no envía ningún mensaje).</p>
+    <form method="post" action="/seguimiento" data-guard-submit>
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="operation_id" value="{{ draft.operation_id }}">
+      <input type="hidden" name="target_id" value="">
+      <input type="hidden" name="next" value="/seguimiento">
+      <div class="field-grid">
+        <label>Tipo
+          <select name="kind">
+            <option value="espontanea"{% if draft.kind == 'espontanea' %} selected{% endif %}>Espontánea</option>
+            <option value="vinculada"{% if draft.kind == 'vinculada' %} selected{% endif %}>Vinculada a vacante</option>
+          </select>
+        </label>
+        <label>Estado
+          <select name="state">
+            {% for st in tracking_states %}
+            <option value="{{ st }}"{% if draft.state == st %} selected{% endif %}>{{ state_labels[st] }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Empresa <span class="req">*</span>
+          <input name="employer" required maxlength="200" value="{{ draft.employer }}" placeholder="Ej.: Costa Sur">
+        </label>
+        <label>Puesto (sólo vinculada)
+          <input name="role" maxlength="200" value="{{ draft.role }}" placeholder="Vacío si es espontánea">
+        </label>
+        <label>Fecha de postulación (ISO)
+          <input type="date" name="applied_on" value="{{ draft.applied_on }}">
+        </label>
+        <label>Canal
+          <select name="channel">
+            <option value="">Sin especificar</option>
+            {% for ch in channel_options %}
+            <option value="{{ ch }}"{% if draft.channel == ch %} selected{% endif %}>{{ ch }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>CV utilizado
+          <select name="cv">
+            <option value="">Sin elegir</option>
+            {% for code, prof in profiles.items() %}
+            <option value="{{ code }}"{% if draft.cv == code %} selected{% endif %}>{{ prof.title }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Recordatorio (ISO)
+          <input type="date" name="reminder" value="{{ draft.reminder }}">
+        </label>
+        <label class="span-2">Próxima acción
+          <input name="next_action" maxlength="240" value="{{ draft.next_action }}" placeholder="Ej.: Consultar en 7 días">
+        </label>
+        <label class="span-2">Notas
+          <textarea name="notes" maxlength="2000" placeholder="Detalles de la postulación, contacto, requisitos…">{{ draft.notes }}</textarea>
+        </label>
+        <label class="check-inline span-2"><input type="checkbox" name="favorite" value="1"{% if draft.favorite %} checked{% endif %}> Marcar como favorita</label>
+      </div>
+      <p class="quiet" style="margin:10px 0">Si el estado es <strong>Postulada</strong>, <strong>Entrevista</strong>, <strong>Rechazada</strong> o <strong>Contratada</strong>, completá <strong>Fecha de postulación</strong> y <strong>Canal</strong>.</p>
+      <div class="btn-row">
+        <button type="submit"{% if not tracking_available %} disabled{% endif %}>Guardar seguimiento</button>
+        <span role="status" class="mint" hidden>Guardando…</span>
+      </div>
+    </form>
+  </section>
+</div>
+{% endblock %}

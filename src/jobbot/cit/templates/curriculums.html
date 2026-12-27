@@ -1,0 +1,33 @@
+{% extends "shell.html" %}
+{% block title %}Currículums{% endblock %}
+{% block crumb %}curriculums{% endblock %}
+{% block content %}
+<div class="hero">
+  {% include "coast.html" %}
+  <div class="eyebrow">// PERFILES TYPST LOCALES</div>
+  <h1>Currículums<em>_</em></h1>
+  <p>Catálogo de perfiles disponibles para generar PDFs con Typst sin exponer datos personales en la vista.</p>
+</div>
+
+<div class="card-grid">
+  {% for item in items %}
+  <article class="card">
+    <div class="panel-head" style="margin-bottom:2px">
+      <h3>{{ item.title }}</h3>
+      <span class="tag {{ 'mint' if item.configured else 'amber' }}">{{ 'Configurado' if item.configured else 'Demo' }}</span>
+    </div>
+    <small>Código: <code>{{ item.code }}</code></small>
+    {% if item.emphasis %}
+    <div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:2px">
+      {% for kw in item.emphasis[:6] %}<span class="tag">{{ kw }}</span>{% endfor %}
+    </div>
+    {% endif %}
+    <div class="btn-row" style="margin-top:auto;padding-top:6px">
+      <a class="btn btn-sm" href="/curriculums/{{ item.code }}/pdf" target="_blank" rel="noopener">Vista previa PDF ↗</a>
+      <a class="btn btn-ghost btn-sm" href="/curriculums/{{ item.code }}/pdf?descargar=true">Descargar</a>
+      <a class="btn btn-mint btn-sm" href="/preparar?profile={{ item.code }}">Usar en borrador</a>
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% endblock %}

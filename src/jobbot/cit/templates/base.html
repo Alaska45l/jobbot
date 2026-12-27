@@ -7,9 +7,9 @@
   <style>
     :root {
       color-scheme: dark;
-      --surface: #18181b; --background: #141416; --line: #3f3f46;
-      --ink: #d4d4d8; --quiet: #a1a1aa;
-      --orange: #ff6b35; --yellow: #ffcc00; --blue: #67b0ff; --red: #ff7169;
+      --surface: #1b1c20; --background: #111214; --line: #34353b;
+      --ink: #efece7; --quiet: #b0afb4;
+      --orange: #ff783e; --yellow: #ffcc66; --blue: #84debd; --red: #ff8c82;
     }
     * {box-sizing:border-box}
     body {
@@ -141,11 +141,20 @@
 <body>
 {% block layout %}
 <header class="shell toolbar">
-  <a class="brand" href="/">JOB-BOT <span>//</span> CIT</a>
-  <span class="station">Mar del Plata</span>
+  <a class="brand" href="/inicio">^•ᴥ•^ JOB<span>BOT</span></a>
+  <span class="station">Mar del Plata · Sin envíos automáticos</span>
 </header>
+<nav class="shell sections" aria-label="Navegación general">
+  <a href="/inicio">Inicio</a>
+  <a href="/buscar">Buscar</a>
+  <a href="/guardadas">Guardadas</a>
+  <a href="/buscar?section=companies">Empresas</a>
+  <a href="/seguimiento">Seguimiento</a>
+  <a href="/curriculums">Currículums</a>
+  <a href="/fuentes">Fuentes</a>
+  <a href="/configuracion">Configuración</a>
+</nav>
 <nav class="shell sections" aria-label="Secciones de Postulaciones">
-  <a href="/buscar">Buscar en todas</a>
   {% for key, (path, label) in sections.items() %}
     <a href="{{ path }}"{% if section == key %} aria-current="page"{% endif %}>{{ label }}</a>
   {% endfor %}

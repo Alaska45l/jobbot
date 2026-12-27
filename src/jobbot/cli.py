@@ -22,14 +22,14 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Ejemplos\n"
-            '  jobbot search "caja, reposición"\n'
+            '  jobbot search "caja, reposición" --orden score\n'
             "  jobbot search --serve\n"
             "  jobbot --dork-scrape --concurrencia 2\n"
             "  jobbot --mail --dry-run --min-score 55\n"
             "  jobbot --mail --empresa 42\n"
             "  jobbot --mail --empresa 42 --enviar --confirmar TOKEN\n"
             "  jobbot --aticma --aticma-file socios.json --dry-run\n"
-            "  jobbot --cit-serve"
+            "  jobbot --cit-serve --sin-trabajadores"
         ),
     )
     mode = parser.add_mutually_exclusive_group(required=True)

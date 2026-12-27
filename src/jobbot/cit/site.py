@@ -10,6 +10,22 @@ from fastapi.templating import Jinja2Templates
 _TEMPLATES = Path(__file__).with_name("templates")
 
 
+_NONCE_PATHS = frozenset(
+    {
+        "/inicio",
+        "/buscar",
+        "/guardadas",
+        "/seguimiento",
+        "/seguimiento/detalle",
+        "/preparar",
+        "/curriculums",
+        "/fuentes",
+        "/configuracion",
+    }
+)
+_FRAME_PDF_PATHS = frozenset({"/preparar", "/curriculums"})
+
+
 def local_app(port, lifespan=None):
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     views = Jinja2Templates(directory=str(_TEMPLATES))
@@ -24,21 +40,23 @@ def local_app(port, lifespan=None):
             or request.headers.get("sec-fetch-site") == "cross-site"
         ):
             return PlainTextResponse("Origen del formulario inválido.", status_code=403)
-        if request.url.path == "/buscar":
+        needs_nonce = request.url.path in _NONCE_PATHS
+        if needs_nonce:
             request.state.search_nonce = secrets.token_urlsafe(24)
         response = await call_next(request)
+        csp = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+        if needs_nonce:
+            csp += f"; script-src 'nonce-{request.state.search_nonce}'"
+        if request.url.path in _FRAME_PDF_PATHS:
+            csp += "; frame-src 'self'"
         response.headers.update(
             {
                 "Cache-Control": "no-store",
-                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+                "Content-Security-Policy": csp,
                 "X-Content-Type-Options": "nosniff",
                 "Referrer-Policy": "same-origin",
             }
         )
-        if request.url.path == "/buscar":
-            response.headers["Content-Security-Policy"] += (
-                f"; script-src 'nonce-{request.state.search_nonce}'"
-            )
         return response
 
     return app, views

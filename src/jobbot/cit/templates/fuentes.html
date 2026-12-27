@@ -1,0 +1,61 @@
+{% extends "shell.html" %}
+{% block title %}Fuentes{% endblock %}
+{% block crumb %}fuentes{% endblock %}
+{% block content %}
+<div class="hero">
+  {% include "coast.html" %}
+  <div class="eyebrow">// FUENTES PÚBLICAS LOCALES</div>
+  <h1>Estado de fuentes<em>_</em></h1>
+  <p>La consulta local nunca actualiza por red al abrir una página. Ante un fallo se conservan los últimos datos válidos.</p>
+</div>
+
+{% if enabled %}
+<section class="panel">
+  <div class="panel-head"><h2>Actualización manual</h2></div>
+  <form method="post" action="/buscar/actualizar" data-guard-submit class="btn-row">
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="next" value="/fuentes">
+    <button type="submit">↻ Actualizar todas las habilitadas</button>
+    {% for src in enabled %}
+      <button type="submit" class="btn-ghost" name="only" value="{{ src }}">{{ 'Importar ATICMA' if src=='ATICMA' else 'Actualizar ' ~ src }}</button>
+    {% endfor %}
+    <span role="status" class="mint" hidden>Actualizando fuentes…</span>
+  </form>
+  <p class="quiet" style="margin-top:10px">Habilitadas por entorno: <strong>{{ enabled|join(' · ') }}</strong></p>
+</section>
+{% else %}
+<div class="flash warn" role="status">Actualización desactivada. Definí <code>JOBBOT_SEARCH_SOURCES</code> (por ejemplo <code>cit,aticma</code>) al iniciar JobBot para habilitar los botones manuales.</div>
+{% endif %}
+
+<div class="card-grid">
+  {% for src in all_sources %}
+  {% set st = states.get(src) %}
+  <article class="card">
+    <div class="panel-head" style="margin-bottom:2px">
+      <h3>{{ src }}</h3>
+      <span class="tag {{ 'mint' if src in enabled else '' }}">{{ 'Habilitada' if src in enabled else 'Solo lectura local' }}</span>
+    </div>
+    <p class="quiet">Última lectura correcta: <strong>{{ st.stamp if st and st.stamp else 'Sin registro' }}</strong></p>
+    {% if st and st.error %}
+      <p class="err-text">▲ {{ st.error }}</p>
+    {% elif st and st.stamp %}
+      <p class="mint">● Última actualización sin errores.</p>
+    {% else %}
+      <p class="quiet">Sin caché reciente para esta fuente.</p>
+    {% endif %}
+  </article>
+  {% endfor %}
+</div>
+
+<section class="panel" style="margin-top:16px">
+  <div class="panel-head"><h2>Avisos actuales ({{ warnings|length }})</h2></div>
+  {% if warnings %}
+    <ul style="display:grid;gap:6px">
+      {% for w in warnings %}<li class="warn">{{ w }}</li>{% endfor %}
+    </ul>
+  {% else %}
+    <p class="mint">● No hay avisos de fuentes en este momento.</p>
+  {% endif %}
+  <p class="quiet" style="margin-top:10px">Resumen del índice local: {{ jobs }} vacantes · {{ companies }} empresas sin vacante · {{ sources }} fuentes con datos.</p>
+</section>
+{% endblock %}

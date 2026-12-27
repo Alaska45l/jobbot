@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import os
 import secrets
+import sqlite3
 from contextlib import asynccontextmanager
 from datetime import datetime
-from urllib.parse import parse_qs
+from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException, Request
@@ -17,11 +19,34 @@ from jobbot.cit.application import (
     MANUAL_PROFILE, compile_application_cv, notice_keywords, prepare_draft,
     review_notice, sender_address, suggested_filename, suggested_message, suggested_whatsapp, whatsapp_url,
 )
+from jobbot.cit.search_web import (
+    APPLIED_STATES,
+    AVAILABILITY_OPTIONS,
+    CHANNEL_OPTIONS,
+    KIND_LABELS,
+    MODALITY_OPTIONS,
+    PRESET_ROLES,
+    REASON_LABELS,
+    SHIFT_OPTIONS,
+    STATE_LABELS,
+    TRACKING_STATES,
+    WEIGHT_FIELDS,
+    call_search,
+    install_search,
+    new_operation_id,
+    parse_form_urlencoded,
+    read_history_safe,
+    read_profile_safe,
+    read_tracking_safe,
+    tracking_module,
+)
 from jobbot.cit.service import DAILY_LIMIT, SEND_INTERVAL, collect_forever, dispatch_forever
 from jobbot.cit.store import MOVE_SECTIONS, Conflict, Store
-from jobbot.cv.builder import CVCompilationError
+from jobbot.cv.builder import CVCompilationError, compilar_cv_dinamico
 from jobbot.cv.profiles import CONTACT, PROFILES, perfil_configurado
 from jobbot.db.applications import esta_excluido
+from jobbot.search import CITY, SOURCES, UNKNOWN
+from jobbot.search_refresh import enabled
 
 _ZONE = ZoneInfo("America/Argentina/Buenos_Aires")
 _EDITABLE = {None, "borrador", "rechazado", "obsoleto"}
@@ -34,13 +59,156 @@ _SECTIONS = {
     "descartados": ("/descartados", "Descartados"),
 }
 _SECTION_BY_PATH = {path: section for section, (path, _) in _SECTIONS.items()}
+_SAFE_NEXT_PREFIXES = (
+    "/inicio",
+    "/buscar",
+    "/guardadas",
+    "/seguimiento",
+    "/preparar",
+    "/configuracion",
+)
 
 
 def _date(microseconds: int | None) -> str:
     return datetime.fromtimestamp(microseconds / 1_000_000, tz=_ZONE).strftime("%d/%m/%Y %H:%M") if microseconds else ""
 
 
-def create_app(store: Store, profiles: frozenset[str], *, port: int, start_workers: bool = True) -> FastAPI:
+def _split_list(raw: str) -> list[str]:
+    return list(dict.fromkeys(part.strip() for part in raw.replace("\n", ",").split(",") if part.strip()))
+
+
+def _safe_redirect(raw: str, fallback: str) -> str:
+    if not raw or not raw.startswith("/") or raw.startswith("//"):
+        return fallback
+    parsed = urlsplit(raw)
+    if parsed.scheme or parsed.netloc:
+        return fallback
+    if any(parsed.path == prefix or parsed.path.startswith(prefix + "/") for prefix in _SAFE_NEXT_PREFIXES):
+        return raw
+    return fallback
+
+
+def _with_ok(url: str, value: str = "1") -> str:
+    sep = "&" if "?" in url else "?"
+    return f"{url}{sep}{urlencode({'ok': value})}"
+
+
+def _profile_form_from(profile: dict | None) -> dict:
+    data = profile if isinstance(profile, dict) else {}
+    roles = list(data.get("roles") or [])
+    skills = list(data.get("skills") or [])
+    weights_raw = data.get("weights") if isinstance(data.get("weights"), dict) else {}
+    weights = {key: weights_raw.get(key, "") for key, _ in WEIGHT_FIELDS}
+    for key, val in weights_raw.items():
+        if key not in weights:
+            weights[key] = val
+    return {
+        "city": str(data.get("city") or CITY),
+        "roles_text": ", ".join(str(r) for r in roles),
+        "skills_text": ", ".join(str(s) for s in skills),
+        "experience_months": "" if data.get("experience_months") is None else data.get("experience_months"),
+        "max_age_days": 30 if data.get("max_age_days") is None else data.get("max_age_days"),
+        "shifts": [str(x) for x in (data.get("shifts") or [])],
+        "modalities": [str(x) for x in (data.get("modalities") or [])],
+        "availability": [str(x) for x in (data.get("availability") or [])],
+        "channels": [str(x) for x in (data.get("channels") or [])],
+        "weights": weights,
+    }
+
+
+def _empty_tracking_draft(*, kind: str = "espontanea", employer: str = "", role: str = "") -> dict:
+    return {
+        "operation_id": new_operation_id(),
+        "kind": kind if kind in ("vinculada", "espontanea") else "espontanea",
+        "employer": employer[:200],
+        "role": role[:200],
+        "state": "guardada" if kind == "vinculada" else "nueva",
+        "favorite": False,
+        "notes": "",
+        "applied_on": "",
+        "reminder": "",
+        "next_action": "",
+        "channel": "",
+        "cv": "",
+    }
+
+
+def _tracking_counts(items: list[dict]) -> dict[str, int]:
+    return {
+        "total": len(items),
+        "vinculada": sum(1 for r in items if r.get("kind") == "vinculada"),
+        "espontanea": sum(1 for r in items if r.get("kind") == "espontanea"),
+        "postulada": sum(1 for r in items if r.get("state") == "postulada"),
+        "entrevista": sum(1 for r in items if r.get("state") == "entrevista"),
+    }
+
+
+def _guardadas_counts(items: list[dict]) -> dict[str, int]:
+    return {
+        "todas": sum(1 for r in items if r.get("favorite") or r.get("state") in ("guardada", "por_preparar")),
+        "favoritas": sum(1 for r in items if r.get("favorite")),
+        "guardada": sum(1 for r in items if r.get("state") == "guardada"),
+        "por_preparar": sum(1 for r in items if r.get("state") == "por_preparar"),
+    }
+
+
+def _local_draft_for_channel(channel: str, *, role: str, employer: str, profile_code: str) -> tuple[str, str]:
+    cv = PROFILES[profile_code]
+    name = os.getenv("SENDER_NAME") or CONTACT["nombre"]
+    sender = ""
+    try:
+        sender = sender_address(os.getenv("SMTP_USER"))
+    except ValueError:
+        sender = ""
+    target_role = role or cv.title
+    subject = f"Postulación - {target_role}" + (f" · {employer}" if employer else "")
+    greeting = f"Hola, equipo de {employer}," if employer else "Hola,"
+    if channel == "WhatsApp":
+        body = (
+            f"{greeting} te escribo por la búsqueda de {target_role}. "
+            f"Te adjunto mi CV en PDF ({cv.title}) para que puedan revisarlo. "
+            f"¡Muchas gracias!\n{name}"
+        )
+        return subject, body
+    if channel == "Teléfono":
+        body = (
+            f"Guion breve para llamar a {employer or 'la empresa'} por {target_role}:\n\n"
+            f"\"Hola, mi nombre es {name}. Llamaba por la búsqueda de {target_role} "
+            f"para consultar si siguen recibiendo CV y por qué medio prefieren recibirlo.\""
+        )
+        return f"Llamada - {target_role}", body
+    if channel == "Presencial":
+        body = (
+            f"Entrega presencial para {employer or 'la empresa'} ({target_role}):\n\n"
+            f"Llevar CV impreso ({cv.title}). Presentación sugerida: "
+            f"\"Hola, buen día. Vengo a acercar mi CV para el puesto de {target_role}. Quedo a disposición.\""
+        )
+        return f"Entrega presencial - {target_role}", body
+    if channel == "Formulario":
+        body = (
+            f"Presentación breve para formulario ({target_role}):\n\n"
+            f"Me interesa postularme al puesto de {target_role}"
+            + (f" en {employer}." if employer else ".")
+            + f" Adjunto mi CV ({cv.title}) y quedo a disposición para una entrevista. Saludos, {name}."
+        )
+        return subject, body
+    body = "\n\n".join(filter(None, (
+        greeting,
+        f"Les escribo con interés en postularme para {target_role}." if role else "Les acerco mi CV para futuras búsquedas laborales.",
+        f"Adjunto mi CV en PDF ({cv.title}). Quedo a disposición para conversar sobre la oportunidad. Muchas gracias por su tiempo.",
+        "\n".join(filter(None, (name, sender))),
+    )))
+    return subject, body
+
+
+def create_app(
+    store: Store,
+    profiles: frozenset[str],
+    *,
+    port: int,
+    start_workers: bool = True,
+    tracking_db: Path | None = None,
+) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         tasks = []
@@ -58,19 +226,39 @@ def create_app(store: Store, profiles: frozenset[str], *, port: int, start_worke
             await asyncio.gather(*tasks, return_exceptions=True)
 
     from .site import local_app
-    from .search_web import install_search
 
     app, views = local_app(port, lifespan)
     views.env.filters["date"] = _date
     csrf = secrets.token_urlsafe(32)
-    install_search(app, views, cit_path=store.path, sections=_SECTIONS)
+    install_search(
+        app,
+        views,
+        cit_path=store.path,
+        sections=_SECTIONS,
+        integrated=True,
+        tracking_db=tracking_db,
+        csrf=csrf,
+    )
 
     def view(request: Request, template: str, *, status_code: int = 200, **context):
         return views.TemplateResponse(
-            request=request, name=template,
+            request=request,
+            name=template,
             context={
-                "csrf": csrf, "profiles": PROFILES, "fallback_profile": MANUAL_PROFILE, "sections": _SECTIONS,
-                "daily_limit": DAILY_LIMIT, **context,
+                "csrf": csrf,
+                "token": csrf,
+                "profiles": PROFILES,
+                "fallback_profile": MANUAL_PROFILE,
+                "sections": _SECTIONS,
+                "integrated": True,
+                "daily_limit": DAILY_LIMIT,
+                "tracking_states": TRACKING_STATES,
+                "state_labels": STATE_LABELS,
+                "kind_labels": KIND_LABELS,
+                "reason_labels": REASON_LABELS,
+                "channel_options": CHANNEL_OPTIONS,
+                "op_id_factory": new_operation_id,
+                **context,
             },
             status_code=status_code,
         )
@@ -146,6 +334,559 @@ def create_app(store: Store, profiles: frozenset[str], *, port: int, start_worke
             whatsapp_body=whatsapp_body, whatsapp_link=whatsapp_url(notice["phone"], whatsapp_body) if whatsapp_body else "",
             section=notice["section"], dispatch_pause=pause, regenerated=regenerate,
         )
+
+    def _safe_search_snapshot(*, section: str = "jobs", sort: str = "date") -> dict:
+        try:
+            return call_search(
+                params={
+                    "q": "",
+                    "city": "",
+                    "source": "",
+                    "channel": "",
+                    "shift": "",
+                    "age": "",
+                    "section": section,
+                },
+                hide_expired=False,
+                cit_path=store.path,
+                sort=sort,
+            )
+        except (ValueError, sqlite3.Error, OSError):
+            return {
+                "items": [],
+                "warnings": ["No se pudo leer el índice de búsqueda local."],
+                "states": {},
+                "total": 0,
+                "jobs": 0,
+                "companies": 0,
+                "sources": 0,
+            }
+
+    @app.get("/inicio", response_class=HTMLResponse)
+    def inicio(request: Request):
+        snapshot = _safe_search_snapshot(section="jobs", sort="score")
+        tracked, tracking_error = read_tracking_safe(db_path=tracking_db)
+        rows = tracked or []
+        today_iso = datetime.now(_ZONE).date().isoformat()
+        reminders = []
+        for rec in rows:
+            rem = str(rec.get("reminder") or "")
+            if rem:
+                reminders.append({**rec, "reminder": rem, "overdue": rem < today_iso})
+        reminders.sort(key=lambda r: r["reminder"])
+        saved_count = sum(1 for r in rows if r.get("favorite") or r.get("state") in ("guardada", "por_preparar"))
+        applied_count = sum(1 for r in rows if r.get("state") in ("postulada", "entrevista"))
+        counts = store.status_counts()
+        return view(
+            request,
+            "inicio.html",
+            active_nav="inicio",
+            default_city=CITY,
+            unknown=UNKNOWN,
+            jobs=snapshot["jobs"],
+            companies=snapshot["companies"],
+            warnings=snapshot["warnings"],
+            top_items=snapshot["items"][:6],
+            saved_count=saved_count,
+            applied_count=applied_count,
+            reminders=reminders[:6],
+            tracking_error=tracking_error,
+            counts=counts,
+        )
+
+    @app.get("/guardadas", response_class=HTMLResponse)
+    def guardadas(request: Request, filtro: str = "todas", ok: str = ""):
+        if filtro not in ("todas", "favoritas", "guardada", "por_preparar"):
+            raise HTTPException(400, "Filtro inválido.")
+        tracked, tracking_error = read_tracking_safe(db_path=tracking_db)
+        all_rows = tracked or []
+        counts = _guardadas_counts(all_rows)
+        if filtro == "favoritas":
+            items = [r for r in all_rows if r.get("favorite")]
+        elif filtro == "guardada":
+            items = [r for r in all_rows if r.get("state") == "guardada"]
+        elif filtro == "por_preparar":
+            items = [r for r in all_rows if r.get("state") == "por_preparar"]
+        else:
+            items = [r for r in all_rows if r.get("favorite") or r.get("state") in ("guardada", "por_preparar")]
+        return view(
+            request,
+            "guardadas.html",
+            active_nav="guardadas",
+            filtro=filtro,
+            items=items,
+            counts=counts,
+            tracking_available=tracked is not None,
+            tracking_error=tracking_error,
+            flash_ok="Seguimiento actualizado." if ok else "",
+            flash_err="",
+        )
+
+    def _render_seguimiento_board(
+        request: Request,
+        *,
+        kind: str = "",
+        state: str = "",
+        draft: dict | None = None,
+        flash_ok: str = "",
+        flash_err: str = "",
+        conflict_record: dict | None = None,
+        status_code: int = 200,
+    ):
+        tracked, tracking_error = read_tracking_safe(db_path=tracking_db)
+        all_rows = tracked or []
+        counts = _tracking_counts(all_rows)
+        filtered = [
+            r
+            for r in all_rows
+            if (not kind or r.get("kind") == kind) and (not state or r.get("state") == state)
+        ]
+        return view(
+            request,
+            "seguimiento.html",
+            status_code=status_code,
+            active_nav="seguimiento",
+            kind_filter=kind,
+            state_filter=state,
+            items=filtered,
+            counts=counts,
+            tracking_available=tracked is not None,
+            tracking_error=tracking_error,
+            draft=draft or _empty_tracking_draft(),
+            flash_ok=flash_ok,
+            flash_err=flash_err,
+            conflict_record=conflict_record,
+        )
+
+    @app.get("/seguimiento", response_class=HTMLResponse)
+    def seguimiento(
+        request: Request,
+        kind: str = "",
+        state: str = "",
+        employer: str = "",
+        role: str = "",
+        ok: str = "",
+    ):
+        if kind and kind not in ("vinculada", "espontanea"):
+            raise HTTPException(400, "Tipo de seguimiento inválido.")
+        if state and state not in TRACKING_STATES:
+            raise HTTPException(400, "Estado de seguimiento inválido.")
+        draft = _empty_tracking_draft(kind=kind or "espontanea", employer=employer, role=role)
+        return _render_seguimiento_board(
+            request,
+            kind=kind,
+            state=state,
+            draft=draft,
+            flash_ok="Seguimiento guardado." if ok else "",
+        )
+
+    def _render_seguimiento_detail(
+        request: Request,
+        target_id: str,
+        *,
+        form_data: dict | None = None,
+        flash_ok: str = "",
+        flash_err: str = "",
+        conflict_err: str = "",
+        status_code: int = 200,
+    ):
+        tracked, tracking_error = read_tracking_safe(db_path=tracking_db)
+        record = next((r for r in (tracked or []) if r.get("target_id") == target_id), None) or {
+            "target_id": target_id,
+            "kind": "vinculada",
+            "employer": "",
+            "role": "",
+            "state": "nueva",
+            "favorite": False,
+            "notes": "",
+            "applied_on": "",
+            "reminder": "",
+            "next_action": "",
+            "channel": "",
+            "cv": "",
+        }
+        entries, hist_error = read_history_safe(target_id, db_path=tracking_db)
+        default_form = {
+            "kind": str(record.get("kind") or "vinculada"),
+            "state": str(record.get("state") or "nueva"),
+            "employer": str(record.get("employer") or ""),
+            "role": str(record.get("role") or ""),
+            "applied_on": str(record.get("applied_on") or ""),
+            "channel": str(record.get("channel") or ""),
+            "cv": str(record.get("cv") or ""),
+            "reminder": str(record.get("reminder") or ""),
+            "next_action": str(record.get("next_action") or ""),
+            "notes": str(record.get("notes") or ""),
+            "favorite": bool(record.get("favorite")),
+        }
+        return view(
+            request,
+            "seguimiento_detalle.html",
+            status_code=status_code,
+            active_nav="seguimiento",
+            target_id=target_id,
+            record=record,
+            form_data=form_data or default_form,
+            entries=entries,
+            op_id=new_operation_id(),
+            tracking_available=tracked is not None,
+            tracking_error=tracking_error or hist_error,
+            flash_ok=flash_ok,
+            flash_err=flash_err,
+            conflict_err=conflict_err,
+        )
+
+    @app.get("/seguimiento/detalle", response_class=HTMLResponse)
+    def seguimiento_detalle(request: Request, target_id: str = "", ok: str = ""):
+        if not target_id or len(target_id) > 240:
+            raise HTTPException(400, "Identificador de seguimiento inválido.")
+        return _render_seguimiento_detail(
+            request,
+            target_id,
+            flash_ok="Cambios guardados." if ok else "",
+        )
+
+    @app.post("/seguimiento")
+    async def save_tracking_route(request: Request):
+        fields = await parse_form_urlencoded(
+            request, csrf, max_bytes=_MAX_FORM, max_fields=30, token_field="csrf"
+        )
+        mod = tracking_module()
+        if mod is None:
+            return _render_seguimiento_board(
+                request,
+                flash_err="Seguimiento local no disponible todavía en este backend.",
+                status_code=503,
+            )
+
+        def val(name: str, default: str = "") -> str:
+            return fields.get(name, [default])[0].strip()
+
+        target_id = val("target_id")
+        kind = val("kind", "espontanea" if not target_id else "vinculada")
+        state = val("state", "guardada")
+        employer = val("employer")
+        role = val("role")
+        notes = val("notes")
+        applied_on = val("applied_on")
+        reminder = val("reminder")
+        next_action = val("next_action")
+        channel = val("channel")
+        cv = val("cv")
+        favorite = val("favorite") in ("1", "true", "on")
+        op_id = val("operation_id") or new_operation_id()
+        version_raw = val("version")
+        next_dest = _safe_redirect(val("next"), "/seguimiento")
+
+        submitted = {
+            "operation_id": new_operation_id(),
+            "kind": kind,
+            "state": state,
+            "employer": employer,
+            "role": role,
+            "notes": notes,
+            "applied_on": applied_on,
+            "reminder": reminder,
+            "next_action": next_action,
+            "channel": channel,
+            "cv": cv,
+            "favorite": favorite,
+        }
+
+        def render_err(message: str, *, status_code: int = 422, conflict: bool = False):
+            if target_id:
+                return _render_seguimiento_detail(
+                    request,
+                    target_id,
+                    form_data=submitted,
+                    flash_err="" if conflict else message,
+                    conflict_err=message if conflict else "",
+                    status_code=status_code,
+                )
+            return _render_seguimiento_board(
+                request,
+                draft=submitted,
+                flash_err=message,
+                status_code=status_code,
+            )
+
+        if kind not in ("vinculada", "espontanea"):
+            return render_err("Tipo de seguimiento inválido.")
+        if kind == "espontanea":
+            role = ""
+            submitted["role"] = ""
+        if state not in TRACKING_STATES:
+            return render_err("Estado de seguimiento inválido.")
+        if cv and cv not in PROFILES:
+            return render_err("Perfil de CV inválido.")
+        if state in APPLIED_STATES and (not applied_on or not channel):
+            return render_err("Para registrar Postulada, Entrevista, Rechazada o Contratada debés indicar fecha de postulación y canal.")
+        if not target_id and not employer:
+            return render_err("Indicá la empresa para el alta manual.")
+        if not target_id and kind == "vinculada" and not role:
+            return render_err("Indicá el puesto para una vacante vinculada manual.")
+
+        payload = {
+            "operation_id": op_id,
+            "kind": kind,
+            "employer": employer,
+            "role": role,
+            "state": state,
+            "favorite": favorite,
+            "notes": notes,
+            "applied_on": applied_on,
+            "reminder": reminder,
+            "next_action": next_action,
+            "channel": channel,
+            "cv": cv,
+        }
+        if version_raw:
+            try:
+                payload["version"] = int(version_raw)
+            except ValueError:
+                return render_err("Versión de seguimiento inválida.")
+
+        kwargs = {"db_path": tracking_db} if tracking_db is not None else {}
+        try:
+            saved = await asyncio.to_thread(mod.save_tracking, target_id, payload, **kwargs)
+        except ValueError as exc:
+            return render_err(str(exc) or "Datos de seguimiento inválidos.", status_code=422)
+        except RuntimeError as exc:
+            return render_err(str(exc) or "Conflicto de versión al guardar.", status_code=409, conflict=True)
+
+        if next_dest == "/seguimiento/detalle" and isinstance(saved, dict) and saved.get("target_id"):
+            next_dest = "/seguimiento/detalle?" + urlencode({"target_id": saved["target_id"]})
+        return RedirectResponse(_with_ok(next_dest), status_code=303)
+
+    @app.get("/preparar", response_class=HTMLResponse)
+    def preparar(
+        request: Request,
+        target_id: str = "",
+        role: str = "",
+        employer: str = "",
+        channel: str = "",
+        profile: str = "",
+        notice_id: str = "",
+    ):
+        selected_profile = profile if profile in PROFILES else MANUAL_PROFILE
+        active_channel = channel if channel in CHANNEL_OPTIONS else "Correo"
+        parsed_notice_id = int(notice_id) if notice_id.isdigit() else None
+        if parsed_notice_id is not None and store.get_notice(parsed_notice_id) is None:
+            parsed_notice_id = None
+        draft_subject, draft_body = _local_draft_for_channel(
+            active_channel,
+            role=role[:200],
+            employer=employer[:200],
+            profile_code=selected_profile,
+        )
+        pdf_url = f"/curriculums/{selected_profile}/pdf?" + urlencode(
+            {"puesto": role[:120], "empresa": employer[:120]}
+        )
+        tracked, _ = read_tracking_safe(db_path=tracking_db)
+        existing = (
+            next((r for r in (tracked or []) if r.get("target_id") == target_id), None)
+            if target_id
+            else None
+        )
+        return view(
+            request,
+            "preparar.html",
+            active_nav="buscar",
+            target_id=target_id[:240],
+            role=role[:200],
+            employer=employer[:200],
+            channel=channel[:40],
+            active_channel=active_channel,
+            selected_profile=selected_profile,
+            profile_configured=perfil_configurado(selected_profile),
+            notice_id=parsed_notice_id,
+            draft_subject=draft_subject,
+            draft_body=draft_body,
+            pdf_url=pdf_url,
+            tracking_available=tracked is not None,
+            existing_version=existing.get("version") if existing else None,
+            op_id=new_operation_id(),
+        )
+
+    @app.get("/curriculums", response_class=HTMLResponse)
+    def curriculums(request: Request):
+        items = [
+            {
+                "code": code,
+                "title": prof.title,
+                "configured": perfil_configurado(code),
+                "emphasis": list(prof.emphasis),
+            }
+            for code, prof in PROFILES.items()
+        ]
+        return view(request, "curriculums.html", active_nav="curriculums", items=items)
+
+    @app.get("/curriculums/{code}/pdf")
+    async def curriculum_pdf(
+        code: str,
+        puesto: str = "",
+        empresa: str = "",
+        descargar: bool = False,
+    ):
+        if code not in PROFILES:
+            raise HTTPException(404, "Perfil de CV inexistente.")
+        try:
+            pdf = await compilar_cv_dinamico(
+                empresa[:120] or "Vista previa",
+                [],
+                perfil_cv=code,
+                puesto_objetivo=puesto[:120],
+                priorizar_requisitos=True,
+            )
+        except (CVCompilationError, OSError) as exc:
+            raise HTTPException(422, "No se pudo generar el PDF con Typst.") from exc
+        disposition = "attachment" if descargar else "inline"
+        return Response(
+            pdf,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'{disposition}; filename="{code}.pdf"'},
+        )
+
+    @app.get("/fuentes", response_class=HTMLResponse)
+    def fuentes(request: Request):
+        snapshot = _safe_search_snapshot(section="jobs", sort="date")
+        return view(
+            request,
+            "fuentes.html",
+            active_nav="fuentes",
+            all_sources=SOURCES,
+            enabled=enabled(),
+            states=snapshot["states"],
+            warnings=snapshot["warnings"],
+            jobs=snapshot["jobs"],
+            companies=snapshot["companies"],
+            sources=snapshot["sources"],
+        )
+
+    def _render_configuracion(
+        request: Request,
+        *,
+        form_state: dict | None = None,
+        flash_ok: str = "",
+        flash_err: str = "",
+        status_code: int = 200,
+    ):
+        profile, profile_error = read_profile_safe(db_path=tracking_db)
+        return view(
+            request,
+            "configuracion.html",
+            status_code=status_code,
+            active_nav="configuracion",
+            form=form_state if form_state is not None else _profile_form_from(profile),
+            tracking_available=profile is not None,
+            profile_error=profile_error,
+            flash_ok=flash_ok,
+            flash_err=flash_err,
+            preset_roles=PRESET_ROLES,
+            shift_options=SHIFT_OPTIONS,
+            modality_options=MODALITY_OPTIONS,
+            availability_options=AVAILABILITY_OPTIONS,
+            weight_fields=WEIGHT_FIELDS,
+        )
+
+    @app.get("/configuracion", response_class=HTMLResponse)
+    def configuracion(request: Request, ok: str = ""):
+        return _render_configuracion(
+            request,
+            flash_ok="Configuración guardada." if ok else "",
+        )
+
+    @app.post("/configuracion")
+    async def save_configuracion(request: Request):
+        fields = await parse_form_urlencoded(
+            request, csrf, max_bytes=_MAX_FORM, max_fields=60, token_field="csrf"
+        )
+        mod = tracking_module()
+        if mod is None:
+            return _render_configuracion(
+                request,
+                flash_err="Perfil configurable no disponible todavía en este backend.",
+                status_code=503,
+            )
+
+        city = fields.get("city", [CITY])[0].strip()
+        roles_raw = fields.get("roles", [""])[0]
+        skills_raw = fields.get("skills", [""])[0]
+        exp_raw = fields.get("experience_months", [""])[0].strip()
+        max_age_raw = fields.get("max_age_days", ["30"])[0].strip() or "30"
+        shifts = [v for v in fields.get("shifts", []) if v in SHIFT_OPTIONS]
+        modalities = [v for v in fields.get("modalities", []) if v in MODALITY_OPTIONS]
+        availability = [v for v in fields.get("availability", []) if v in AVAILABILITY_OPTIONS]
+        channels = [v for v in fields.get("channels", []) if v in CHANNEL_OPTIONS]
+        weights_raw = {
+            key: fields.get(f"weight__{key}", [""])[0].strip()
+            for key, _ in WEIGHT_FIELDS
+        }
+        submitted = {
+            "city": city,
+            "roles_text": roles_raw,
+            "skills_text": skills_raw,
+            "experience_months": exp_raw,
+            "max_age_days": max_age_raw,
+            "shifts": shifts,
+            "modalities": modalities,
+            "availability": availability,
+            "channels": channels,
+            "weights": weights_raw,
+        }
+        try:
+            experience_months = None if exp_raw == "" else int(exp_raw)
+            if experience_months is not None and not 0 <= experience_months <= 1200:
+                raise ValueError("La experiencia en meses debe estar entre 0 y 1200.")
+            max_age_days = int(max_age_raw)
+            if not 0 <= max_age_days <= 3650:
+                raise ValueError("La antigüedad máxima debe estar entre 0 y 3650 días.")
+            weights = {}
+            for key, raw_val in weights_raw.items():
+                if raw_val == "":
+                    continue
+                num = float(raw_val)
+                if num < 0 or num > 100:
+                    raise ValueError(f"El peso de {key} debe estar entre 0 y 100.")
+                weights[key] = int(num) if num.is_integer() else num
+        except ValueError as exc:
+            return _render_configuracion(
+                request,
+                form_state=submitted,
+                flash_err=str(exc) or "Revisá los valores numéricos ingresados.",
+                status_code=422,
+            )
+
+        payload = {
+            "city": city,
+            "roles": _split_list(roles_raw),
+            "skills": _split_list(skills_raw),
+            "experience_months": experience_months,
+            "max_age_days": max_age_days,
+            "shifts": shifts,
+            "modalities": modalities,
+            "availability": availability,
+            "channels": channels,
+            "weights": weights,
+        }
+        kwargs = {"db_path": tracking_db} if tracking_db is not None else {}
+        try:
+            await asyncio.to_thread(mod.save_profile, payload, **kwargs)
+        except ValueError as exc:
+            return _render_configuracion(
+                request,
+                form_state=submitted,
+                flash_err=str(exc) or "Configuración inválida.",
+                status_code=422,
+            )
+        except RuntimeError as exc:
+            return _render_configuracion(
+                request,
+                form_state=submitted,
+                flash_err=str(exc) or "Conflicto al guardar la configuración.",
+                status_code=409,
+            )
+        return RedirectResponse("/configuracion?ok=1", status_code=303)
 
     @app.get("/", response_class=HTMLResponse)
     @app.get("/telefono", response_class=HTMLResponse)

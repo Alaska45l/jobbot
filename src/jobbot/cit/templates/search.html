@@ -10,7 +10,6 @@
   {% include "coast.html" %}
   <div class="eyebrow">// EXPLORAR</div>
   <h1>{{ 'Empresas sin vacante' if is_company else 'Explorar oportunidades' }}<em>_</em></h1>
-  <p>{{ 'Empresas locales para postulación espontánea.' if is_company else 'Separá varios puestos con comas para buscarlos juntos.' }}</p>
 </div>
 
 <nav class="tabs" aria-label="Tipo de resultado">
@@ -22,7 +21,7 @@
   <input type="hidden" name="section" value="{{ params.section }}">
   <div class="search-bar with-sort">
     <label>{{ '¿Qué empresa buscás?' if is_company else '¿Qué trabajo buscás?' }}
-      <input name="q" value="{{ params.q }}" placeholder="{{ 'Nombre de empresa' if is_company else 'Caja, reposición, atención' }}" maxlength="240" type="search">
+      <input name="q" value="{{ params.q }}" placeholder="{{ 'Nombre de empresa' if is_company else 'Caja, reposición' }}" maxlength="240" type="search">
     </label>
     <label>Localidad
       <input name="city" value="{{ params.city }}" placeholder="Todas" maxlength="240">
@@ -67,44 +66,15 @@
 <div class="flash err" role="alert">{{ tracking_error }}</div>
 {% endif %}
 {% if warnings %}
-<div class="flash warn" role="status">
-  <div style="display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;justify-content:space-between">
-    <span>{{ 'Una fuente tiene avisos pendientes. Se conservan los últimos datos locales.' if warnings|length == 1 else warnings|length ~ ' fuentes tienen avisos pendientes. Se conservan los últimos datos locales.' }}</span>
-    <a class="mint" href="{{ '/fuentes#diagnostico' if integrated else '#fuentes' }}">Ver diagnóstico en Configuración →</a>
-  </div>
-  <details class="disclosure" style="margin:8px 0 0;background:transparent">
-    <summary>Ver detalles técnicos</summary>
-    <div class="disclosure-body">
-      <ul style="display:grid;gap:4px">
-        {% for w in warnings %}<li>{{ w }}</li>{% endfor %}
-      </ul>
-    </div>
-  </details>
-</div>
+<p class="warn" role="status" style="margin-bottom:10px">
+  Avisos de fuentes ({{ warnings|length }}) ·
+  <a class="mint" href="{{ '/fuentes#diagnostico' if integrated else '#fuentes' }}">Ver diagnóstico →</a>
+</p>
 {% endif %}
-
-{% if enabled %}
-<details class="disclosure">
-  <summary>Actualizar fuentes locales ({{ enabled|join(' · ') }})</summary>
-  <div class="disclosure-body">
-    <form id="refresh" method="post" action="{{ link(page=page)|replace('/buscar?', '/buscar/actualizar?') }}" data-guard-submit class="btn-row">
-      <input type="hidden" name="token" value="{{ token }}">
-      <button class="btn-ghost btn-sm">↻ Actualizar fuentes</button>
-      {% if enabled|length > 1 %}
-        {% for src in enabled %}<button class="btn-ghost btn-sm" name="only" value="{{ src }}">{{ 'Importar ATICMA' if src=='ATICMA' else 'Actualizar ' ~ src }}</button>{% endfor %}
-      {% elif 'ATICMA' in enabled %}
-        <button class="btn-ghost btn-sm" name="only" value="ATICMA">Importar ATICMA</button>
-      {% endif %}
-      <span role="status" class="mint" hidden>Actualizando fuentes…</span>
-    </form>
-  </div>
-</details>
-{% endif %}
-
 <section>
   <div class="panel-head">
     <h2>{{ total }} {{ 'resultado' if total == 1 else 'resultados' }}</h2>
-    <small>{{ sources }} fuentes · Orden: {{ 'Compatibilidad' if sort=='score' else 'Fecha' }}</small>
+    {% if enabled %}<a class="mint" href="#actualizar">Actualizar fuentes ↓</a>{% endif %}
   </div>
 
   {% if rows %}
@@ -144,6 +114,24 @@
   </div>
   {% endif %}
 </section>
+
+{% if enabled %}
+<details class="disclosure" id="actualizar">
+  <summary>Actualizar fuentes locales</summary>
+  <div class="disclosure-body">
+    <form id="refresh" method="post" action="{{ link(page=page)|replace('/buscar?', '/buscar/actualizar?') }}" data-guard-submit class="btn-row">
+      <input type="hidden" name="token" value="{{ token }}">
+      <button class="btn-ghost btn-sm">↻ Actualizar fuentes</button>
+      {% if enabled|length > 1 %}
+        {% for src in enabled %}<button class="btn-ghost btn-sm" name="only" value="{{ src }}">{{ 'Importar ATICMA' if src=='ATICMA' else 'Actualizar ' ~ src }}</button>{% endfor %}
+      {% elif 'ATICMA' in enabled %}
+        <button class="btn-ghost btn-sm" name="only" value="ATICMA">Importar ATICMA</button>
+      {% endif %}
+      <span role="status" class="mint" hidden>Actualizando fuentes…</span>
+    </form>
+  </div>
+</details>
+{% endif %}
 
 {% if integrated %}
 <details class="disclosure quiet-bar">

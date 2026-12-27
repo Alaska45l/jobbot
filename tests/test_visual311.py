@@ -439,3 +439,17 @@ def test_opportunity_card_filters_unsafe_urls_and_contextual_channel_actions(tmp
         assert 'rel="noopener noreferrer"' in html
         assert "Preparar postulación →" in html
         assert "channel=Formulario" in html
+
+
+def test_cit_keeps_original_title_if_review_has_no_match(tmp_path, monkeypatch):
+    store, cit_db, catalog_db = _seed(tmp_path, vacancy_count=1)
+    monkeypatch.setenv("CIT_DB_PATH", str(cit_db))
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(catalog_db))
+    with store.connect() as db:
+        db.execute("UPDATE cit_notices SET role='Caja de temporada', text='Aviso sin título' WHERE id=1")
+    app = cit_web.create_app(store, frozenset(), port=8766, start_workers=False)
+    with TestClient(app, base_url=ORIGIN) as client:
+        page = client.get("/avisos/1")
+        assert page.status_code == 200
+        assert "<h1>Caja de temporada" in page.text
+        assert "SMTP_USER" not in page.text

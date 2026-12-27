@@ -96,7 +96,7 @@
     <details class="disclosure">
       <summary>Compatibilidad{% if sc is number %} · {{ sc|int }}/100{% endif %}</summary>
       <div class="disclosure-body">
-        <p class="quiet" style="margin-bottom:8px;font-size:11.5px">La falta de datos no implica rechazo ni probabilidad de selección.</p>
+        <p class="quiet" style="margin-bottom:8px;font-size:11.5px">El puntaje compara el aviso con tus preferencias. No predice si te van a contratar. La falta de datos no implica rechazo ni probabilidad de selección.</p>
         {% if rs %}
         <ul class="reasons">
           {% for reason in rs %}
@@ -119,7 +119,7 @@
       <dl class="facts">
         <dt>Fuentes</dt><dd class="mint">{{ row.sources|join(' + ') }}</dd>
         <dt>Canales</dt><dd>{{ row.channels|join(' · ') }}</dd>
-        {% if row.role %}<dt>CV sugerido</dt><dd>{{ row.profile }}</dd>{% endif %}
+        {% if row.role %}<dt>CV sugerido</dt><dd>{{ row.profile|replace("CV_", "")|replace("_", " ") }}</dd>{% endif %}
       </dl>
       {% for item in row.origins %}
       <div class="origin-card">
@@ -138,13 +138,13 @@
     <div class="opp-section">
       <div class="btn-row">
         {% if not is_company %}
-          <a class="btn btn-sm" href="/preparar?target_id={{ tid|urlencode }}&amp;role={{ (row.role or '')|urlencode }}&amp;employer={{ (row.employer or '')|urlencode }}&amp;channel={{ (row.channels[0] if row.channels else '')|urlencode }}&amp;profile={{ (row.profile if row.profile and row.profile != 'Elegir manualmente' else '')|urlencode }}&amp;notice_id={{ row.notice_id or '' }}">Preparar postulación →</a>
+          <a class="btn{% if tr_locked %} btn-ghost{% endif %} btn-sm" href="/preparar?target_id={{ tid|urlencode }}&amp;role={{ (row.role or '')|urlencode }}&amp;employer={{ (row.employer or '')|urlencode }}&amp;channel={{ (row.channels[0] if row.channels else '')|urlencode }}&amp;profile={{ (row.profile if row.profile and row.profile != 'Elegir manualmente' else '')|urlencode }}&amp;notice_id={{ row.notice_id or '' }}">Preparar postulación →</a>
         {% else %}
           <a class="btn btn-sm" href="/seguimiento?kind=espontanea&amp;employer={{ (row.employer or '')|urlencode }}">Registrar espontánea →</a>
           <a class="btn btn-ghost btn-sm" href="/preparar?target_id={{ tid|urlencode }}&amp;role=&amp;employer={{ (row.employer or '')|urlencode }}&amp;channel={{ (row.channels[0] if row.channels else '')|urlencode }}">Preparar CV</a>
         {% endif %}
         {% if tid %}
-          <a class="btn btn-ghost btn-sm" href="/seguimiento/detalle?target_id={{ tid|urlencode }}">Ver seguimiento e historial →</a>
+          <a class="btn{% if not tr_locked %} btn-ghost{% endif %} btn-sm" href="/seguimiento/detalle?target_id={{ tid|urlencode }}">Ver seguimiento e historial →</a>
         {% endif %}
       </div>
 
@@ -177,7 +177,7 @@
         </label>
         <input type="hidden" name="favorite" value="0">
         <label class="check-inline" style="flex:0;padding-bottom:6px"><input type="checkbox" name="favorite" value="1"{% if tr and tr.favorite %} checked{% endif %}> Favorita</label>
-        <button type="submit" class="btn-mint btn-sm">Guardar</button>
+        <button type="submit" class="btn-mint btn-sm">Guardar cambios</button>
         <span role="status" class="mint" hidden>Guardando…</span>
       </form>
       {% endif %}

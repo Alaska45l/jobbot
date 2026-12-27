@@ -276,7 +276,11 @@ def create_app(
         notice = store.get_notice(notice_id)
         if notice is None or notice["reason"] == "Publicidad":
             raise HTTPException(404, "Aviso inexistente")
-        return review_notice(notice)
+        reviewed = review_notice(notice)
+        # La segunda lectura puede no detectar el puesto. Sólo usar el
+        # título original para mostrarlo, nunca para elegir un CV o enviar.
+        reviewed["display_role"] = reviewed["role"] or notice["role"]
+        return reviewed
 
     def select_profile(notice, requested: str | None = None) -> str:
         profile = requested or notice["profile"] or MANUAL_PROFILE
@@ -318,7 +322,7 @@ def create_app(
             address = sender_address(mail)
         except ValueError:
             address = ""
-            sender_error = "Configurá una dirección válida en SMTP_USER."
+            sender_error = "Configurá una dirección de correo válida para el remitente."
         saved = store.preview(notice["id"]) if can_edit and notice["status"] == "borrador" else None
         stale = bool(saved and notice["profile"] and saved["profile"] != notice["profile"])
         profile = select_profile(notice, requested or (saved["profile"] if saved and not stale else None))

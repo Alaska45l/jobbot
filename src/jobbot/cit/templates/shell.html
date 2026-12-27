@@ -289,10 +289,10 @@
     .opp-actions { display: flex; align-items: center; gap: 7px; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end }
     .opp-toggle {
       display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; min-height: 29px;
-      border-radius: 6px; border: 1px solid var(--line-strong); background: var(--input);
-      color: var(--ink); font-size: 11.5px; font-weight: 600; white-space: nowrap;
+      border-radius: 6px; border: 1px solid var(--orange); background: var(--orange);
+      color: var(--bg); font-size: 11.5px; font-weight: 700; white-space: nowrap;
     }
-    .opp-card[open] .opp-toggle { border-color: var(--orange-line); color: var(--orange) }
+    .opp-card[open] .opp-toggle { background: var(--input); border-color: var(--orange-line); color: var(--orange) }
     .opp-card > summary .opp-toggle::after { content: ' +' }
     .opp-card[open] > summary .opp-toggle::after { content: ' −' }
     .opp-body {
@@ -396,15 +396,29 @@
       .search-bar, .search-bar.with-sort, .field-grid, .field-grid-3 { grid-template-columns: minmax(0, 1fr) }
       .opp-top { flex-direction: column; align-items: stretch }
       .opp-actions { justify-content: flex-start }
+      .opp-toggle, .opp-quick-save button, .mobile summary, .mobile nav a { min-height: 44px }
+      .search-bar:not(.with-sort) { grid-template-columns: minmax(0,1fr) auto }
+      .search-bar:not(.with-sort) label:first-child { grid-column: 1 / -1 }
       .opp-item.has-save .opp-card > summary { padding-right: 15px }
-      .opp-quick-save { position: static; padding: 0 15px 10px }
+      .opp-item.has-save .opp-card:not([open]) .opp-actions { padding-right: 96px }
+      .opp-quick-save { top: auto; bottom: 12px; right: 12px }
+      .opp-card[open] + .opp-quick-save { position: static; padding: 0 15px 10px }
+      .search-bar.with-sort { grid-template-columns: minmax(0,1fr) auto }
+      .search-bar.with-sort label:nth-child(2) { grid-column: 1 / -1 }
+      .stat { padding: 8px }
+      .panel-head { gap: 5px }
+      .panel-head > a { font-size: 11px }
       .facts { grid-template-columns: minmax(76px, max-content) minmax(0, 1fr) }
       input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),
       select, textarea { font-size: 16px }
       .pdf-frame { height: 340px }
     }
     @media (max-width: 440px) {
-      .hero > *:not(svg) { max-width: 100% }
+      .hero, .panel, .tabs { margin-bottom: 9px }
+      .hero { min-height: 62px }
+      .hero h1 { font-size: 18px }
+      .search-bar { gap: 6px }
+      .hero > *:not(svg) { max-width: 76% }
       .coast { opacity: .28; max-width: 72% }
       .stat strong { font-size: 19px }
       .btn, button { white-space: normal; text-align: center }

@@ -7,7 +7,6 @@
   {% include "coast.html" %}
   <div class="eyebrow">// POSTULACIONES</div>
   <h1>Postulaciones<em>_</em></h1>
-  <p>Seguí cada oportunidad vinculada o espontánea en un solo lugar.</p>
 </div>
 
 {% if flash_ok %}<div class="flash ok" role="status">{{ flash_ok }}</div>{% endif %}
@@ -36,13 +35,17 @@
   <a href="/seguimiento{% if state_filter %}?state={{ state_filter }}{% endif %}"{% if not kind_filter %} aria-current="page"{% endif %}>Todas</a>
   <a href="/seguimiento?kind=vinculada{% if state_filter %}&amp;state={{ state_filter }}{% endif %}"{% if kind_filter == 'vinculada' %} aria-current="page"{% endif %}>Vinculadas ({{ counts.vinculada }})</a>
   <a href="/seguimiento?kind=espontanea{% if state_filter %}&amp;state={{ state_filter }}{% endif %}"{% if kind_filter == 'espontanea' %} aria-current="page"{% endif %}>Espontáneas ({{ counts.espontanea }})</a>
-  <span style="margin-left:auto">Canales CIT:</span>
+</div>
+<details class="disclosure">
+  <summary>Por revisar, canales e historial</summary>
+  <div class="disclosure-body btn-row">
   <a href="/">Por revisar</a>
   <a href="/telefono">Teléfono</a>
   <a href="/presenciales">Presencial</a>
   <a href="/historial">Historial</a>
-  <a href="/descartados">Descartados</a>
-</div>
+    <a href="/descartados">Descartados</a>
+  </div>
+</details>
 
 <details class="disclosure"{% if open_manual %} open{% endif %}>
   <summary>+ Alta manual (vinculada o espontánea)</summary>
@@ -73,7 +76,7 @@
         <label>Puesto (sólo vinculada)
           <input name="role" maxlength="200" value="{{ draft.role }}" placeholder="Vacío si es espontánea">
         </label>
-        <label>Fecha de postulación (ISO)
+        <label>Fecha de postulación
           <input type="date" name="applied_on" value="{{ draft.applied_on }}">
         </label>
         <label>Canal
@@ -92,7 +95,7 @@
             {% endfor %}
           </select>
         </label>
-        <label>Recordatorio (ISO)
+        <label>Recordatorio
           <input type="date" name="reminder" value="{{ draft.reminder }}">
         </label>
         <label class="span-2">Próxima acción
@@ -132,14 +135,15 @@
           {{ rec.employer or 'Empresa sin informar' }}
           {% if rec.applied_on %} · Postulada {{ rec.applied_on }}{% endif %}
           {% if rec.channel %} · {{ rec.channel }}{% endif %}
-          {% if rec.cv %} · CV {{ rec.cv }}{% endif %}
+          {% if rec.cv %} · CV {{ rec.cv|replace("CV_", "")|replace("_", " ") }}{% endif %}
         </small>
         {% if rec.next_action %}<p class="quiet" style="font-size:12px;margin-top:3px">Próxima acción: {{ rec.next_action }}</p>{% endif %}
         {% if rec.notes %}<p class="quiet preserve" style="font-size:12px;margin-top:3px">{{ rec.notes }}</p>{% endif %}
       </div>
       <div class="btn-row">
-        <a class="btn btn-ghost btn-sm" href="/seguimiento/detalle?target_id={{ (rec.target_id or '')|urlencode }}">Editar / historial →</a>
-        <a class="btn btn-sm" href="/preparar?target_id={{ (rec.target_id or '')|urlencode }}&amp;role={{ (rec.role or '')|urlencode }}&amp;employer={{ (rec.employer or '')|urlencode }}&amp;channel={{ (rec.channel or '')|urlencode }}&amp;profile={{ (rec.cv or '')|urlencode }}">Preparar CV</a>
+        {% set preparing = rec.state in ('nueva','revisada','guardada','por_preparar') %}
+        <a class="btn{% if preparing %} btn-ghost{% endif %} btn-sm" href="/seguimiento/detalle?target_id={{ (rec.target_id or '')|urlencode }}">Editar / historial →</a>
+        <a class="btn{% if not preparing %} btn-ghost{% endif %} btn-sm" href="/preparar?target_id={{ (rec.target_id or '')|urlencode }}&amp;role={{ (rec.role or '')|urlencode }}&amp;employer={{ (rec.employer or '')|urlencode }}&amp;channel={{ (rec.channel or '')|urlencode }}&amp;profile={{ (rec.cv or '')|urlencode }}">Preparar CV</a>
       </div>
     </div>
     {% endfor %}

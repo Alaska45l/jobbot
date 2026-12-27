@@ -13,7 +13,7 @@
 <form class="panel" method="get" action="/buscar" style="padding:12px 14px">
   <div class="search-bar">
     <label>¿Qué trabajo buscás?
-      <input type="search" name="q" placeholder="Caja, reposición, atención al cliente" maxlength="240">
+      <input type="search" name="q" placeholder="Caja, reposición" maxlength="240">
     </label>
     <label>Localidad
       <input name="city" value="{{ default_city }}" maxlength="240">
@@ -35,18 +35,11 @@
 {% endif %}
 {% if warnings %}
 <div class="flash warn" role="status">
-  <div style="display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;justify-content:space-between">
-    <span>{{ 'Una fuente tiene avisos pendientes. Se conservan los últimos datos locales.' if warnings|length == 1 else warnings|length ~ ' fuentes tienen avisos pendientes. Se conservan los últimos datos locales.' }}</span>
-    <a class="mint" href="/fuentes#diagnostico">Ver diagnóstico en Configuración →</a>
+  <div style="display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;justify-content:space-between">
+    <span>{{ 'Aviso de fuentes' if warnings|length == 1 else warnings|length ~ ' avisos sobre tus fuentes.' }}</span>
+    <a class="mint" href="/fuentes#diagnostico">Ver diagnóstico →</a>
   </div>
-  <details class="disclosure" style="margin:8px 0 0;background:transparent">
-    <summary>Ver detalles técnicos</summary>
-    <div class="disclosure-body">
-      <ul style="display:grid;gap:4px">
-        {% for w in warnings %}<li>{{ w }}</li>{% endfor %}
-      </ul>
-    </div>
-  </details>
+
 </div>
 {% endif %}
 
@@ -119,5 +112,15 @@
     <a class="btn btn-ghost btn-sm" href="/historial">Historial</a>
     <a class="btn btn-ghost btn-sm" href="/descartados">Descartados</a>
   </div>
+{% if warnings %}
+  <details class="disclosure" style="margin:8px 0 0;background:transparent">
+    <summary>Ver detalles técnicos</summary>
+    <div class="disclosure-body">
+      <ul style="display:grid;gap:4px">
+        {% for w in warnings %}<li>{{ w }}</li>{% endfor %}
+      </ul>
+    </div>
+  </details>
+  {% endif %}
 </details>
 {% endblock %}

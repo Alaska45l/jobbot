@@ -32,3 +32,4 @@ Objetivo diario en Mar del Plata. Primero buscar, explicar compatibilidad, guard
 - [ ] AUTORIZADA H4 ASTRA al integrar, alinear versión de paquete, instalación editable y lanzador. Revisar navegación móvil, fechas locales y motivos sin evidencia. Las 213 pruebas previas corresponden únicamente a 3.0.1.
 - [ ] AUTORIZADA H5 LUNA preparar primero un escenario sintético reproducible para lanzamiento, CIT, ATICMA, perfil y PDF. Ejecutar aceptación después de integrar H2 y H3.
 - [ ] P2 Evaluar EmpleoMdP y La Capital sólo tras validar accesibilidad y condiciones. Las frecuencias, tarifas y viabilidad comercial de referencias de NEON quedan sin confirmar.
+- [ ] EN CURSO H5 LUNA preparó el escenario aislado. ASTRA detectó que el generador guarda catalogo-search.sqlite y search.paths() abre jobbot-search.sqlite. Corregir usando la ruta del servicio y comprobar ambos puestos desde search.search tras el fallo simulado. Aceptación en navegador pendiente de H4.

@@ -29,7 +29,7 @@ def role_key(value: str) -> str:
 
 def meaningful_role(value: str) -> bool:
     """True when the extracted title has alphabetic content (not OCR noise like '@' or '£')."""
-    return any(char.isalpha() for char in fold(value))
+    return fold(value) != "puesto por identificar" and any(char.isalpha() for char in fold(value))
 
 
 def reference_key(value: str) -> str:
@@ -112,7 +112,7 @@ def target_key(
     dimensions = _dimensions(item)
     if source == "CIT" and fp:
         if same_role_multi:
-            return _digest("vac-", ("cit-branch", fp, role, reference, dimensions))
+            return _digest("vac-", ("cit-branch", fp, employer, role, reference, dimensions))
         if stable_cit and not multi_notice:
             return _digest("vac-", ("cit-asset", fp))
         return _digest("vac-", ("cit", fp, role))
@@ -131,34 +131,57 @@ def target_key(
     return _digest("vac-", key)
 
 
+def _compatible_cit_roles(left: str, right: str) -> bool:
+    if left == right:
+        return True
+    # A generic OCR heading can be refined into a specific sales position.
+    generic = {"vendedor", "vendedora", "vendedores", "vendedoras", "vendedor/a", "vendedores/as"}
+    return (left in generic and right.split(" ", 1)[0] in generic) or (
+        right in generic and left.split(" ", 1)[0] in generic
+    )
+
+
 def _classify_cit_fingerprints(
     *collections: Iterable[Mapping[str, Any]],
 ) -> tuple[set[str], set[tuple[str, str]]]:
     multi: set[str] = set()
     same_role_multi: set[tuple[str, str]] = set()
-    for collection in collections:
-        by_fp: dict[str, list[tuple[tuple[str, str], tuple[str, str, tuple[str, str, str]]]]] = defaultdict(list)
+    slots = defaultdict(lambda: defaultdict(set))
+    for collection_index, collection in enumerate(collections):
         for item in collection:
-            if item.get("source") != "CIT":
-                continue
-            fp = item.get("fingerprint") or ""
-            raw_role = item.get("role") or ""
-            if not fp or not meaningful_role(raw_role):
-                continue
-            stamp = (str(item.get("published") or ""), str(item.get("detected") or ""))
-            by_fp[fp].append((stamp, _slot_signature(item)))
-        for fp, observations in by_fp.items():
-            latest_stamp = max(stamp for stamp, _ in observations)
-            latest_slots = {slot for stamp, slot in observations if stamp == latest_stamp}
-            if len(latest_slots) > 1:
-                multi.add(fp)
-                roles_count: dict[str, int] = defaultdict(int)
-                for role, _, _ in latest_slots:
-                    roles_count[role] += 1
-                for role, count in roles_count.items():
-                    if count > 1:
+            fp = item.get("fingerprint")
+            if item.get("source") == "CIT" and fp and meaningful_role(item.get("role") or ""):
+                employer, role, reference = identity(item)
+                slot = (role, employer, reference, *_dimensions(item))
+                stamp = (collection_index, item.get("published"), item.get("detected"))
+                slots[fp][slot].add(stamp)
+    for fp, observations in slots.items():
+        prior = []
+        for slot, stamps in observations.items():
+            for other, other_stamps in prior:
+                role, old_role = slot[0], other[0]
+                simultaneous = role != old_role and not stamps.isdisjoint(other_stamps)
+                if simultaneous or not _compatible_cit_roles(role, old_role) or any(
+                    new and old and new != old for new, old in zip(slot[1:], other[1:])
+                ):
+                    multi.add(fp)
+                    if role == old_role:
                         same_role_multi.add((fp, role))
+            prior.append((slot, stamps))
     return multi, same_role_multi
+
+
+def cit_asset_keys(
+    items: Sequence[Mapping[str, Any]], *,
+    collections: Sequence[Iterable[Mapping[str, Any]]],
+) -> list[str]:
+    """Comparable fingerprint slots for joining local and cached observations."""
+    multi, branches = _classify_cit_fingerprints(*collections)
+    return [
+        cit_target_key(item, multi_fingerprints=multi, same_role_multi=branches)
+        if item.get("source") == "CIT" and item.get("fingerprint") else ""
+        for item in items
+    ]
 
 
 def cit_multi_fingerprints(*collections: Iterable[Mapping[str, Any]]) -> set[str]:
@@ -292,8 +315,9 @@ def reconcile_cit_targets(
             if entry.get("source") == "CIT" and entry.get("fingerprint") and entry.get("role"):
                 fp = str(entry["fingerprint"])
                 role_val = str(entry["role"])
-                if role_val not in observed_roles_by_fp[fp]:
-                    observed_roles_by_fp[fp].append(role_val)
+                for role in (role_val, *entry.get("original_roles", ())):
+                    if role and role not in observed_roles_by_fp[fp]:
+                        observed_roles_by_fp[fp].append(role)
     if historical_roles_by_fp:
         for fp, roles in historical_roles_by_fp.items():
             for role_val in roles:
@@ -542,14 +566,11 @@ def retain_cit_entries(
 ) -> list[dict[str, Any]]:
     """Retain earlier CIT publication dates across title fixes without keeping stale '@' cards."""
     multi_fps, same_role_multi = _classify_cit_fingerprints(entries, older)
-    single_new_by_fp = {
-        str(item["fingerprint"]): item
-        for item in entries
-        if item.get("source") == "CIT"
-        and item.get("fingerprint")
-        and item["fingerprint"] not in multi_fps
-        and role_key(item.get("role") or "")
-    }
+    retained = [dict(item) for item in entries]
+    single_new_by_fp = defaultdict(list)
+    for item in retained:
+        if item.get("source") == "CIT" and item.get("fingerprint") and item["fingerprint"] not in multi_fps:
+            single_new_by_fp[str(item["fingerprint"])].append(item)
 
     def observation(entry: Mapping[str, Any]) -> tuple[str, str, str]:
         return (
@@ -558,7 +579,6 @@ def retain_cit_entries(
             str(entry.get("published") or ""),
         )
 
-    retained = [dict(item) for item in entries]
     seen = {observation(item) for item in retained}
     for prev in older:
         if not prev.get("role"):
@@ -568,7 +588,20 @@ def retain_cit_entries(
         if candidate.get("source") == "CIT" and fp and fp in single_new_by_fp:
             # Align older edition's title so same-(url,published) is dropped and
             # earlier reposts keep first_published without duplicating '@' as a separate role.
-            candidate["role"] = single_new_by_fp[fp]["role"]
+            replacements = single_new_by_fp[fp]
+            replacement = max(replacements, key=lambda item: (
+                meaningful_role(item["role"]), item.get("published", ""), item.get("detected", ""),
+            ))
+            old_roles = [*candidate.get("original_roles", ()), candidate["role"]]
+            for current in replacements:
+                current["original_roles"] = list(dict.fromkeys([
+                    *current.get("original_roles", ()), current["role"], *old_roles,
+                ]))
+                if not meaningful_role(current["role"]) and meaningful_role(candidate["role"]):
+                    current["role"] = candidate["role"]
+            if meaningful_role(replacement["role"]):
+                candidate["role"] = replacement["role"]
+            candidate["original_roles"] = list(dict.fromkeys(old_roles))
         obs = observation(candidate)
         if obs[0] and obs not in seen:
             seen.add(obs)

@@ -13,7 +13,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from .matching import fold, identity, matches, role_key, target_key
+from .matching import (
+    cit_asset_keys, fold, identity, matches, meaningful_role, reconcile_cit_targets, role_key, target_key,
+)
 from .utils.domain import normalize_http_url
 
 ZONE = ZoneInfo("America/Argentina/Buenos_Aires")
@@ -244,6 +246,19 @@ def columns(db, table, wanted):
     return ",".join(k for k in wanted.split() if k in fields)
 
 
+def cit_search_role(record):
+    """Keep unreadable vacancies searchable without promoting ads or empty scans."""
+    if record.get("reason") == "Publicidad":
+        return ""
+    role = text(record.get("role"))
+    if not role and re.search(
+        r"\b(?:buscamos|incorporamos|se busca|se necesita|enviar cv|postulate|requisitos)\b",
+        fold(text(record.get("text"))),
+    ):
+        return "Puesto por identificar"
+    return role
+
+
 def _read_cit(path):
     items = []
     by_fingerprint = {}
@@ -288,38 +303,22 @@ def _read_cit(path):
                 if normalize_http_url(u)
             ]
             publications = [dict(url=normalize_http_url(u), published=day(p)) for p, u in posts]
-            if valid_id and fp and text(record.get("role")) and record.get("reason") != "Publicidad":
-                if fp in by_fingerprint:
-                    by_fingerprint[fp] = None
-                else:
-                    by_fingerprint[fp] = {
-                        "notice_id": notice_id,
-                        "role": role_key(record["role"]),
-                        "application_status": status,
-                        "publications": publications,
-                        "other_urls": [
-                            normalize_http_url(u)
-                            for _, u in posts
-                            if normalize_http_url(u)
-                        ],
-                    }
-            if (
-                record.get("discarded")
-                or record.get("reason") == "Publicidad"
-                or not text(record.get("role"))
-            ):
+            record["role"] = cit_search_role(record)
+            if not record["role"]:
                 continue
-            if posts:
-                item = listing(
-                    "CIT", dict(record, published=posts[0][0]), url=posts[0][1]
-                )
-                item["other_urls"] = other_urls
-                item["publications"] = publications
+            item = listing(
+                "CIT", dict(record, published=posts[0][0] if posts else None),
+                url=posts[0][1] if posts else "",
+            )
+            item.update(other_urls=other_urls, publications=publications,
+                        _cit_discarded=bool(record.get("discarded")))
+            if valid_id:
+                item.update(notice_id=notice_id, application_status=status)
+            if fp:
+                item["fingerprint"] = fp
                 if valid_id:
-                    item["notice_id"] = notice_id
-                    item["application_status"] = status
-                if fp:
-                    item["fingerprint"] = fp
+                    by_fingerprint[fp] = None if fp in by_fingerprint else item
+            if posts:
                 items.append(item)
     return items, {fp: meta for fp, meta in by_fingerprint.items() if meta is not None}
 
@@ -327,8 +326,9 @@ def _read_cit(path):
 def local_cit(path):
     items, _ = _read_cit(path)
     for item in items:
-        item.pop("fingerprint", None)
-        yield item
+        if not item["_cit_discarded"]:
+            yield {key: value for key, value in item.items()
+                   if key not in ("fingerprint", "_cit_discarded")}
 
 
 def local_catalogue(path):
@@ -353,12 +353,24 @@ def local_catalogue(path):
             yield from catalogue(record, source)
 
 
-def consolidate(rows, today, tracking=None):
+def consolidate(rows, today, tracking=None, *, discards=None, discard_available=False):
     tracking = tracking or {}
+    discards = discards or {}
+    known = tracking.keys() | discards.keys()
+
+    def resolved(row):
+        return row["_target_id"] if "_target_id" in row else target_key(row)
+
+    def can_group(left, right):
+        if left["source"] == right["source"] == "CIT":
+            left_id, right_id = left.get("_canonical_id"), right.get("_canonical_id")
+            if left_id and right_id and left_id != right_id:
+                return False
+        return matches(left, right)
     groups, index, possible = [], defaultdict(list), defaultdict(list)
     companies = {}
     for row in rows:
-        digest = target_key(row)
+        digest = resolved(row)
         key = identity(row)
         if not row["role"] and digest and digest in companies:
             companies[digest]["origins"].append(row)
@@ -366,19 +378,19 @@ def consolidate(rows, today, tracking=None):
         candidates = (
             [
                 g for g in index[key]
-                if all(matches(old, row) for old in g["origins"])
-                and not (digest in tracking and g["saved"] - {digest})
+                if all(can_group(old, row) for old in g["origins"])
+                and not (digest in known and g["saved"] - {digest})
             ]
             if all(key)
             else []
         )
         if len(candidates) == 1:
             candidates[0]["origins"].append(row)
-            if digest in tracking:
+            if digest in known:
                 candidates[0]["saved"].add(digest)
             continue
         group = {"origins": [row], "review": bool(candidates),
-                 "saved": {digest} if digest in tracking else set()}
+                 "saved": {digest} if digest in known else set()}
         groups.append(group)
         if not row["role"] and digest:
             companies[digest] = group
@@ -417,10 +429,10 @@ def consolidate(rows, today, tracking=None):
         published = max(values("published"), default="")
         last_published = max(pub_dates, default="")
         keys = [
-            target_key(origin) for origin in sorted(
+            resolved(origin) for origin in sorted(
                 origins, key=lambda origin: (
                     origin["source"] != "CIT", not origin["published"],
-                    origin["published"], target_key(origin),
+                    origin["published"], resolved(origin),
                 )
             )
         ]
@@ -510,12 +522,57 @@ def consolidate(rows, today, tracking=None):
     for group in groups:
         if group["target_id"] and counts[group["target_id"]] > 1:
             group.update(target_id="", review=True)
-        group["tracking"] = tracking.get(group["target_id"], {})
+        target_id = group["target_id"]
+        origins = group["origins"]
+        decision = discards.get(target_id)
+        legacy_discarded = any(origin.get("_cit_discarded") for origin in origins)
+        ambiguous = any(origin.get("_discard_ambiguous") for origin in origins)
+        if decision is None and not ambiguous:
+            decision = next(
+                (origin["_discard_decision"] for origin in origins
+                 if origin.get("_discard_decision")), None
+            )
+        group.update(
+            review=group["review"] or ambiguous,
+            tracking=tracking.get(target_id, {}),
+            discarded=decision["discarded"] if decision else legacy_discarded,
+            discard_version=decision["version"] if decision else 0,
+            discard_available=bool(
+                discard_available and target_id.startswith("vac-") and not ambiguous
+                and (not decision or decision["target_id"] == target_id)
+            ),
+            discard_operation_id=decision.get("discard_operation_id") if decision else None,
+            discard_undo_until=decision.get("undo_until") if decision else None,
+        )
         group["origins"] = [
-            {k: v for k, v in origin.items() if k not in ("fingerprint", "catalog_key")}
-            for origin in group["origins"]
+            {k: v for k, v in origin.items() if not k.startswith("_")
+             and k not in ("fingerprint", "catalog_key", "original_roles")}
+            for origin in origins
         ]
     return groups
+
+
+def _resolve_cit_targets(rows, tracking, discards, *, collections):
+    plan = reconcile_cit_targets(rows, tracking, collections=collections, extra_known_ids=discards.keys())
+    for index, row in enumerate(rows):
+        if row["source"] != "CIT":
+            continue
+        canonical = plan.canonical_ids[index]
+        effective = plan.target_ids[index]
+        if index in plan.ambiguous_indices:
+            row.update(_canonical_id=canonical, _target_id="", _discard_ambiguous=True)
+            if any(discards.get(alias, {}).get("discarded")
+                   for alias in (canonical, *plan.aliases_by_canonical.get(canonical, ()))):
+                row["_cit_discarded"] = True
+            continue
+        historic = plan.historical_matches[index]
+        aliases = (effective, historic, canonical)
+        tracked = next((key for key in aliases if key in tracking), "")
+        decision = next((discards[key] for key in aliases if key in discards), None)
+        row.update(
+            _canonical_id=canonical, _target_id=tracked or effective,
+            _discard_decision=decision,
+        )
 
 
 def _review_cit(group):
@@ -564,8 +621,10 @@ def search(
     state="",
     favorite=False,
     compatible=False,
+    discarded=False,
+    tracking_db=None,
 ):
-    from .db.tracking import STATES, get_profile, list_tracking
+    from .db.tracking import STATES, get_profile, list_discards, list_tracking
     from .ranking import normalize_profile, profile_version, rank
 
     today = today or datetime.now(ZONE).date()
@@ -578,12 +637,23 @@ def search(
         raise ValueError("Filtro inválido")
     cit, catalog, cache = paths()
     rows, warnings = [], []
+    discard_available = True
+    db_path = tracking_db if tracking_db is not None else catalog
     try:
-        profile = get_profile(db_path=catalog)
-        tracking = {item["target_id"]: item for item in list_tracking(db_path=catalog)}
+        profile = get_profile(db_path=db_path)
     except (sqlite3.Error, OSError, ValueError):
-        profile, tracking = normalize_profile({}), {}
-        warnings.append("No se pudo leer el perfil o el seguimiento local.")
+        profile = normalize_profile({})
+        warnings.append("No se pudo leer el perfil local.")
+    try:
+        tracking = {item["target_id"]: item for item in list_tracking(db_path=db_path)}
+    except (sqlite3.Error, OSError, ValueError):
+        tracking, discard_available = {}, False
+        warnings.append("No se pudo leer el seguimiento local.")
+    try:
+        discards = list_discards(db_path=db_path)
+    except (sqlite3.Error, OSError, ValueError):
+        discards, discard_available = {}, False
+        warnings.append("No se pudieron leer los descartes locales.")
     cit_by_fp = {}
     for path, reader, label in (
         (cit_path if cit_path is not None else cit, _read_cit, "CIT"),
@@ -609,9 +679,16 @@ def search(
 
     # A partial public refresh must never erase other roles at this employer.
     def origin_key(v):
+        key = identity(v)
+        if v["source"] == "CIT" and v["evidence"]:
+            from .cit.extract import review_stored_title
+
+            corrected, _ = review_stored_title(v["role"], v["evidence"])
+            if corrected != "Puesto por identificar":
+                key = (key[0], role_key(corrected), key[2])
         return (
             v["source"],
-            identity(v),
+            key,
             v["url"],
             v["location"],
             v["shift"],
@@ -641,6 +718,14 @@ def search(
         if v["source"] == "CIT":
             local_cit_by_key[origin_key(v)].append(v)
 
+    local_origins = [*rows, *cit_by_fp.values()]
+    cit_sources = [*local_origins, *extra]
+    collections = (local_origins, extra)
+    assets = dict(zip(map(id, cit_sources), cit_asset_keys(cit_sources, collections=collections)))
+    local_by_asset = {
+        assets[id(item)]: item for item in cit_by_fp.values() if assets[id(item)]
+    }
+
     refreshed_fps = set()
     refreshed_cit_keys = set()
     cit_extra_by_fp = {}
@@ -654,21 +739,24 @@ def search(
         item = dict(v)
         fp = item.get("fingerprint", "")
         if fp:
-            role = role_key(item["role"])
-            asset = (fp, role)
-            meta = cit_by_fp.get(fp)
-            if meta and role == meta["role"]:
+            asset = assets[id(v)]
+            meta = local_by_asset.get(asset)
+            if meta:
                 item["notice_id"] = meta["notice_id"]
                 item["application_status"] = meta["application_status"]
-                item["other_urls"] = _merge_other_urls(item, meta["other_urls"])
+                item["other_urls"] = _merge_other_urls(item, [meta["url"], *meta["other_urls"]])
                 _merge_publications(item, meta)
+                item["_cit_discarded"] = meta["_cit_discarded"]
+                item["original_roles"] = strings([*item.get("original_roles", []), meta["role"]])
+                if meaningful_role(meta["role"]) and not meaningful_role(item["role"]):
+                    item["role"] = meta["role"]
                 refreshed_fps.add(asset)
             if asset in cit_extra_by_fp:
                 prev = cit_extra_by_fp[asset]
                 newer, older = (
                     (item, prev)
-                    if (item["published"], item["detected"])
-                    >= (prev["published"], prev["detected"])
+                    if (meaningful_role(item["role"]), item["published"], item["detected"])
+                    >= (meaningful_role(prev["role"]), prev["published"], prev["detected"])
                     else (prev, item)
                 )
                 newer["other_urls"] = _merge_other_urls(
@@ -676,6 +764,9 @@ def search(
                     [older["url"], *(older.get("other_urls") or [])],
                 )
                 _merge_publications(newer, older)
+                newer["original_roles"] = strings([
+                    *newer.get("original_roles", []), *older.get("original_roles", []), older["role"],
+                ])
                 cit_extra_by_fp[asset] = newer
             else:
                 cit_extra_by_fp[asset] = item
@@ -702,7 +793,7 @@ def search(
             return False
         local_row = candidates[0]
         local_fp = local_row.get("fingerprint", "")
-        local_asset = (local_fp, role_key(local_row["role"]))
+        local_asset = assets[id(local_row)]
         if local_fp and (not allow_fingerprinted or local_asset in refreshed_fps):
             return False
         if "notice_id" in local_row:
@@ -711,14 +802,21 @@ def search(
         if local_row.get("other_urls"):
             item["other_urls"] = _merge_other_urls(item, local_row["other_urls"])
         _merge_publications(item, local_row)
+        item["_cit_discarded"] = local_row["_cit_discarded"]
         if local_fp:
             item["fingerprint"] = local_fp
         refreshed_cit_keys.add(key)
         return True
 
+    def inherit_ambiguous_discard(item):
+        if any(row["_cit_discarded"] for row in local_cit_by_key.get(origin_key(item), [])):
+            item["_cit_discarded"] = True
+            item["_discard_ambiguous"] = True
+
     for asset, item in cit_extra_by_fp.items():
-        if asset not in refreshed_fps:
-            _attach_legacy(item, allow_fingerprinted=False)
+        if asset not in refreshed_fps and not _attach_legacy(item, allow_fingerprinted=False):
+            if not cit_by_fp.get(item["fingerprint"]):
+                inherit_ambiguous_discard(item)
 
     for item in unfp_cit_extra:
         key = origin_key(item)
@@ -728,6 +826,7 @@ def search(
             len(local_cit_by_key.get(key, ())) != 1
             or legacy_extra_by_key.get(key, 0) > 1
         ):
+            inherit_ambiguous_discard(item)
             other_extra.append(item)
 
     merged = []
@@ -736,8 +835,7 @@ def search(
             if origin_key(v) not in refreshed_non_cit:
                 merged.append(v)
             continue
-        fp = v.get("fingerprint", "")
-        if fp and (fp, role_key(v["role"])) in refreshed_fps:
+        if assets[id(v)] in refreshed_fps:
             continue
         if origin_key(v) in refreshed_cit_keys:
             continue
@@ -745,6 +843,7 @@ def search(
     merged.extend(cit_extra_by_fp.values())
     merged.extend(other_extra)
     rows = merged
+    _resolve_cit_targets(rows, tracking, discards, collections=collections)
     if not os.getenv("ATICMA_FILE") and not states.get("ATICMA", {}).get("error"):
         warnings.append("ATICMA sin archivo configurado para importar.")
     terms = [
@@ -752,7 +851,7 @@ def search(
         for term in re.split(r"[,;\n]|\s+o\s+", q, flags=re.IGNORECASE)
         if fold(term)
     ]
-    groups = consolidate(rows, today, tracking)
+    groups = consolidate(rows, today, tracking, discards=discards, discard_available=discard_available)
 
     for group in groups:
         if "CIT" in group["sources"]:
@@ -760,6 +859,10 @@ def search(
 
     def keep(g):
         if bool(g["role"]) != (section == "jobs"):
+            return False
+        if g["discarded"] != discarded:
+            return False
+        if not discarded and state != "archivada" and g["tracking"].get("state") == "archivada":
             return False
         if hide_expired and section == "jobs" and g["status"] == "Vencida":
             return False

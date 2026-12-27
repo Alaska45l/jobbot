@@ -3,22 +3,25 @@
 {% block title %}{{ 'Empresas' if params.section=='companies' else 'Explorar' }}{% endblock %}
 {% block crumb %}{{ 'explorar / empresas' if params.section=='companies' else 'explorar' }}{% endblock %}
 {% block content %}
+{% include "discard_feedback.html" %}
 {% if flash_ok %}<div class="flash ok" role="status">{{ flash_ok }}</div>{% endif %}
 {% set is_company = params.section == 'companies' %}
 {% set has_extra_filters = params.source or params.shift or params.age or params.channel or params.hide_expired %}
 <div class="hero">
   {% include "coast.html" %}
   <div class="eyebrow">// EXPLORAR</div>
-  <h1>{{ 'Empresas sin vacante' if is_company else 'Explorar oportunidades' }}<em>_</em></h1>
+  <h1>{{ 'Empresas sin vacante' if is_company else 'Oportunidades descartadas' if discarded else 'Explorar oportunidades' }}<em>_</em></h1>
 </div>
 
-<nav class="tabs" aria-label="Tipo de resultado">
+{% if not discarded %}<nav class="tabs" aria-label="Tipo de resultado">
   <a href="{{ link(section='jobs', page=1) }}"{% if not is_company %} aria-current="page"{% endif %}>Vacantes ({{ jobs }})</a>
   <a href="{{ link(section='companies', page=1) }}"{% if is_company %} aria-current="page"{% endif %}>Empresas ({{ companies }})</a>
-</nav>
+ </nav>{% endif %}
+{% if integrated %}<p style="margin:-4px 0 10px"><a class="mint" href="{{ '/buscar' if discarded else '/buscar?discarded=1' }}">{{ 'Volver a explorar oportunidades →' if discarded else 'Ver oportunidades descartadas →' }}</a></p>{% endif %}
 
 <form class="panel" method="get" action="/buscar" style="padding:12px 14px">
   <input type="hidden" name="section" value="{{ params.section }}">
+  {% if discarded %}<input type="hidden" name="discarded" value="1">{% endif %}
   <div class="search-bar with-sort">
     <label>{{ '¿Qué empresa buscás?' if is_company else '¿Qué trabajo buscás?' }}
       <input name="q" value="{{ params.q }}" placeholder="{{ 'Nombre de empresa' if is_company else 'Caja, reposición' }}" maxlength="240" type="search">
@@ -56,7 +59,7 @@
         {% elif params.hide_expired %}
         <input type="hidden" name="hide_expired" value="1"><span></span>
         {% else %}<span></span>{% endif %}
-        <a class="mint" href="/buscar?section={{ params.section }}&amp;city=">Limpiar filtros</a>
+        <a class="mint" href="/buscar?section={{ params.section }}{% if discarded %}&amp;discarded=1{% endif %}&amp;city=">Limpiar filtros</a>
       </div>
     </div>
   </details>

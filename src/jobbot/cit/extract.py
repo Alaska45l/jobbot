@@ -759,7 +759,7 @@ def extract_notice(first: tuple[Line, ...], second: tuple[Line, ...] | None = No
 
 def review_stored_title(title: str, evidence: str) -> tuple[str, bool]:
     """Keep original identifiers and contacts separate from display corrections."""
-    if not _is_rejected_title(normalize(title), title) and not re.match(
+    if title != "Puesto por identificar" and not _is_rejected_title(normalize(title), title) and not re.match(
         r"(?i)^incorporar\s+", title
     ):
         return title, False

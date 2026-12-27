@@ -83,10 +83,11 @@ Objetivo diario en Mar del Plata. Primero buscar, explicar compatibilidad, guard
 - [ ] BLOQUEADA Aceptación interactiva en los cuatro tamaños solicitados. Browser sólo permite 1280×720 en esta conversación. Las mediciones estáticas no cubren gestos ni teclado móvil. Falta la captura original de Alaska.
 
 ## JobBot 3.2 · 27/12/2026 · base d5ae7a4
-- [ ] EN CURSO P0 CARBON identidad estable y compatibilidad con seguimiento previo. HELIUM extracción OCR y requisitos. LUNA diagnóstico de configuración de CV con datos sintéticos. SOL descarte reversible separado de archivar.
+- [x] P0 módulos iniciales. CARBON identidad estable y compatibilidad con seguimiento previo. HELIUM extracción OCR y requisitos. LUNA diagnóstico de configuración de CV con datos sintéticos. SOL descarte reversible separado de archivar.
 - [ ] BLOQUEADA Vinculación con archivos personales de otra instalación por alcance de acceso. Sin inspección ni copia de datos privados.
-- [ ] AUTORIZADA Integración y pruebas sintéticas de corrección de títulos, recarga de fuentes, deshacer y restaurar sin perder historial. Distinguir datos inciertos de incompatibilidad.
+- [x] Integración y pruebas sintéticas de corrección de títulos, recarga de fuentes, deshacer y restaurar sin perder historial. Distinguir datos inciertos de incompatibilidad.
 - [ ] AUTORIZADA P1 perfil compartido y gestión de CV, elección persistente, lista y detalle con regreso al mismo lugar en móvil. Conservar identidad costera, reducir bordes, etiquetas y jerga.
 - [ ] AUTORIZADA P2 evaluar OCR alternativo e importación PDF/DOCX. Motivos opcionales de descarte para más adelante.
 - [x] ASTRA verificó las cuatro entregas iniciales, corrigió requisitos en texto plano y conectó el modelo de lectura CIT con búsqueda y ficha. Prueba de caché sintética con tres requisitos, horario, título corregido y puntaje omitido ante incertidumbre. 199 pruebas focalizadas aprobadas, una advertencia Starlette.
-- [ ] EN CURSO SOL integra identidad y descarte en búsqueda y recarga. LUNA integra formularios web de descarte. ASTRA revisará integración, conciliación CIT y persistencia tras corregir y recargar. Sin reescribir el historial existente.
+- [x] SOL y LUNA integraron la búsqueda, recarga y formularios. ASTRA corrigió la paridad entre buscador independiente y CLI y conservó avisos laborales sin título en CIT y caché sin puntaje. Suite completa aislada con OCR, 344 aprobadas y una advertencia de Starlette.
+- [ ] EN CURSO Conciliar operaciones directas CIT con descartes generales y verificar alternancia entre ambas vistas. Gestor de perfil y CV locales con datos sintéticos. Quedan revisión visual, acción directa en el listado y corrección manual de campos.

@@ -7,7 +7,7 @@ import os
 import secrets
 import sqlite3
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
@@ -34,10 +34,12 @@ from jobbot.cit.search_web import (
     TRACKING_STATES,
     WEIGHT_FIELDS,
     call_search,
+    annotate_discards,
     install_search,
     new_operation_id,
     parse_form_urlencoded,
     read_history_safe,
+    read_discards_safe,
     read_profile_safe,
     read_tracking_safe,
     tracking_by_target,
@@ -363,6 +365,7 @@ def create_app(
                 hide_expired=False,
                 cit_path=store.path,
                 sort=sort,
+                tracking_db=tracking_db,
             )
         except (ValueError, sqlite3.Error, OSError):
             return {
@@ -376,7 +379,14 @@ def create_app(
             }
 
     @app.get("/inicio", response_class=HTMLResponse)
-    def inicio(request: Request, ok: str = ""):
+    def inicio(
+        request: Request,
+        ok: str = "",
+        discard_notice: str = "",
+        undo_target: str = "",
+        undo_operation: str = "",
+        undo_next: str = "",
+    ):
         profile, profile_error = read_profile_safe(db_path=tracking_db)
         city = (profile or {}).get("city", CITY)
         snapshot = _safe_search_snapshot(section="jobs", sort="score", city=city)
@@ -393,6 +403,23 @@ def create_app(
             if item.get("status") != "Vencida" and not item.get("score_blocked")
             and tracked_state(item) in (*_SAVE_STATES, "por_preparar")
         ]
+        discard_records, discard_error = read_discards_safe(db_path=tracking_db)
+        top_items = annotate_discards(matches[:6], discard_records)
+        undo = None
+        if undo_target and undo_operation and discard_records is not None:
+            decision = discard_records.get(undo_target)
+            if decision and decision.get("discarded") and decision.get("discard_operation_id") == undo_operation:
+                try:
+                    until = datetime.fromisoformat(decision.get("undo_until", ""))
+                    if until.tzinfo is not None and datetime.now(timezone.utc) < until:
+                        undo = {
+                            "target_id": undo_target,
+                            "discard_operation_id": undo_operation,
+                            "version": decision["version"],
+                            "next": undo_next or "/inicio",
+                        }
+                except (TypeError, ValueError):
+                    undo = None
         reminders = []
         for rec in rows:
             rem = str(rec.get("reminder") or "")
@@ -411,7 +438,7 @@ def create_app(
             jobs=snapshot["jobs"],
             companies=snapshot["companies"],
             warnings=snapshot["warnings"],
-            top_items=matches[:6],
+            top_items=top_items,
             new_today=sum(1 for item in matches if item.get("first_published") == today_iso
                           and tracked_state(item) == "nueva"),
             interviews=sum(r.get("state") == "entrevista" for r in rows),
@@ -422,6 +449,20 @@ def create_app(
             tracking_map=tracking_map,
             tracking_available=tracked is not None,
             tracking_error=" ".join(filter(None, (tracking_error, profile_error))),
+            discard_error=discard_error,
+            discard_notice=(
+                "No se pudo completar el descarte. Revisá el almacenamiento local."
+                if discard_error or discard_notice == "read"
+                else "El descarte cambió. Recargá la búsqueda e intentá de nuevo."
+                if discard_notice == "conflict"
+                else "Oportunidad descartada."
+                if discard_notice == "discarded"
+                else "Oportunidad restaurada."
+                if discard_notice == "restored"
+                else ""
+            ),
+            discard_notice_kind=discard_notice,
+            undo=undo,
             flash_ok="Oportunidad guardada." if ok else "",
             counts=counts,
         )

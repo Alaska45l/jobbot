@@ -9,8 +9,8 @@ from contextlib import closing
 from dataclasses import asdict
 from datetime import datetime
 
-from .matching import target_key
-from .search import _EXTRA_FIELDS, SOURCES, ZONE, catalogue, columns, connect, listing, paths, text
+from .matching import retain_cit_entries, target_key
+from .search import _EXTRA_FIELDS, SOURCES, ZONE, catalogue, cit_search_role, columns, connect, listing, paths, text
 from .utils.domain import normalize_http_url, url_publicada
 
 _busy = threading.Lock()
@@ -31,7 +31,7 @@ def _decode_items(source, payload):
         raise ValueError
     template = listing(source, {})
     required = template.keys() - _EXTRA_FIELDS
-    allowed_extra = {"fingerprint"} if source == "CIT" else set()
+    allowed_extra = {"fingerprint", "original_roles"} if source == "CIT" else set()
     for item in items:
         if (
             not isinstance(item, dict) or item.get("source") != source
@@ -53,6 +53,12 @@ def _decode_items(source, payload):
         if "fingerprint" in item:
             fp = item["fingerprint"]
             if not isinstance(fp, str) or fp != text(fp):
+                raise ValueError
+        if "original_roles" in item:
+            roles = item["original_roles"]
+            if not isinstance(roles, list) or any(
+                not isinstance(role, str) or not role or role != text(role) for role in roles
+            ):
                 raise ValueError
         for key in ("url", "form"):
             item[key] = normalize_http_url(item[key])
@@ -121,10 +127,10 @@ class Feed:
     def finish_post(self, post, notices):
         for fingerprint in notices:
             notice = self.notices[fingerprint]
-            if notice["role"]:
+            if role := cit_search_role(notice):
                 entry = listing(
                     "CIT",
-                    dict(notice, published=post.published),
+                    dict(notice, role=role, published=post.published),
                     url=post.url,
                     detected=self.detected,
                 )
@@ -315,15 +321,18 @@ def save(path, source, entries, error, *, retain=False):
                     older = _decode_items(source, previous[0])
                 except (ValueError, TypeError, RecursionError):
                     older = []
-                def observation(entry):
-                    return target_key(entry), entry["url"], entry["published"]
-                seen = {observation(item) for item in entries}
-                entries = [
-                    *entries, *(
-                        item for item in older if item["role"] and observation(item)[0]
-                        and observation(item) not in seen
-                    ),
-                ]
+                if source == "CIT":
+                    entries = retain_cit_entries(entries, older)
+                else:
+                    def observation(entry):
+                        return target_key(entry), entry["url"], entry["published"]
+                    seen = {observation(item) for item in entries}
+                    entries = [
+                        *entries, *(
+                            item for item in older if item["role"] and observation(item)[0]
+                            and observation(item) not in seen
+                        ),
+                    ]
         db.execute(
             """INSERT INTO public_search(source,stamp,error,items,last_attempt) VALUES(?,?,?,?,?)
                ON CONFLICT(source) DO UPDATE SET

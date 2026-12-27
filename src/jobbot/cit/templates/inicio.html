@@ -3,6 +3,7 @@
 {% block title %}Inicio{% endblock %}
 {% block crumb %}inicio{% endblock %}
 {% block content %}
+{% include "discard_feedback.html" %}
 {% if flash_ok %}<div class="flash ok" role="status">{{ flash_ok }}</div>{% endif %}
 <div class="hero">
   {% include "coast.html" %}

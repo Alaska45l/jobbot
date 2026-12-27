@@ -338,8 +338,15 @@ def test_integrated_navigation_inicio_and_search_reasons(env31, monkeypatch):
             "sources": 1,
         }
 
-    monkeypatch.setattr(search_web, "search", fake_search)
+    def with_expired(*args, **kwargs):
+        result = fake_search(*args, **kwargs)
+        result["items"].append(dict(result["items"][0], role="Vencida sintética", status="Vencida"))
+        return result
+
+    monkeypatch.setattr(search_web, "search", with_expired)
     with TestClient(app, base_url=ORIGIN) as client:
+        assert "Vencida sintética" not in client.get("/inicio").text
+        monkeypatch.setattr(search_web, "search", fake_search)
         inicio = client.get("/inicio")
         assert inicio.status_code == 200
         for href in ("/inicio", "/buscar", "/guardadas", "/buscar?section=companies", "/", "/seguimiento", "/curriculums", "/fuentes", "/configuracion"):

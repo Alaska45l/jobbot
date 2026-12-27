@@ -368,6 +368,12 @@ def create_app(
         tracked, tracking_error = read_tracking_safe(db_path=tracking_db)
         rows = tracked or []
         today_iso = datetime.now(_ZONE).date().isoformat()
+        profile, profile_error = read_profile_safe(db_path=tracking_db)
+        matches = [
+            item for item in snapshot["items"]
+            if item.get("status") != "Vencida" and not item.get("score_blocked")
+            and (item.get("tracking") or {}).get("state", "nueva") in ("nueva", "revisada", "guardada", "por_preparar")
+        ]
         reminders = []
         for rec in rows:
             rem = str(rec.get("reminder") or "")
@@ -381,16 +387,20 @@ def create_app(
             request,
             "inicio.html",
             active_nav="inicio",
-            default_city=CITY,
+            default_city=(profile or {}).get("city", CITY),
             unknown=UNKNOWN,
             jobs=snapshot["jobs"],
             companies=snapshot["companies"],
             warnings=snapshot["warnings"],
-            top_items=snapshot["items"][:6],
+            top_items=matches[:6],
+            new_today=sum(1 for item in matches if item.get("first_published") == today_iso
+                          and (item.get("tracking") or {}).get("state", "nueva") == "nueva"),
+            interviews=sum(r.get("state") == "entrevista" for r in rows),
+            reminder_count=len(reminders),
             saved_count=saved_count,
             applied_count=applied_count,
             reminders=reminders[:6],
-            tracking_error=tracking_error,
+            tracking_error=tracking_error or profile_error,
             counts=counts,
         )
 

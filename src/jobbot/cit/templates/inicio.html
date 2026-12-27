@@ -4,7 +4,7 @@
 {% block content %}
 <div class="hero">
   {% include "coast.html" %}
-  <div class="eyebrow">// INICIO DIARIO · MAR DEL PLATA</div>
+  <div class="eyebrow">// INICIO DIARIO · {{ default_city|upper }}</div>
   <h1>Tu día en JobBot<em>_</em></h1>
   <p>Resumen local en tiempo real de vacantes, compatibilidad, recordatorios y estado de fuentes. Sin envíos automáticos.</p>
 </div>
@@ -27,11 +27,13 @@
 {% endif %}
 
 <div class="stats">
+  <a class="stat" href="/buscar?sort=date"><span>Publicadas hoy sin revisar</span><strong>{{ new_today }}</strong></a>
+  <a class="stat" href="/seguimiento"><span>Entrevistas</span><strong>{{ interviews }}</strong></a>
   <a class="stat" href="/buscar"><span><i>▤</i>Vacantes locales</span><strong class="mint">{{ jobs }}</strong></a>
   <a class="stat" href="/buscar?section=companies"><span><i>▦</i>Empresas sin vacante</span><strong>{{ companies }}</strong></a>
   <a class="stat" href="/guardadas"><span><i>★</i>Guardadas / preparar</span><strong class="orange">{{ saved_count }}</strong></a>
   <a class="stat" href="/seguimiento"><span><i>≡</i>Postulaciones activas</span><strong>{{ applied_count }}</strong></a>
-  <a class="stat" href="/seguimiento"><span><i>◷</i>Recordatorios</span><strong class="{{ 'orange' if reminders else '' }}">{{ reminders|length }}</strong></a>
+  <a class="stat" href="/seguimiento"><span><i>◷</i>Recordatorios</span><strong class="{{ 'orange' if reminders else '' }}">{{ reminder_count }}</strong></a>
   <a class="stat" href="/fuentes"><span><i>⌁</i>Avisos de fuentes</span><strong class="{{ 'amber' if warnings else 'mint' }}">{{ warnings|length }}</strong></a>
 </div>
 

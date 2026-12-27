@@ -4,9 +4,9 @@
 {% block content %}
 <div class="hero">
   {% include "coast.html" %}
-  <div class="eyebrow">// PREPARACIÓN LOCAL SIN ENVÍOS</div>
-  <h1>{{ role or employer or 'Preparar CV y borrador' }}<em>_</em></h1>
-  <p>{{ employer or 'Sin empresa informada' }}{% if channel %} · Canal sugerido: {{ channel }}{% endif %} · Elegí el CV, previsualizá el PDF con Typst y copiá tu borrador.</p>
+  <div class="eyebrow">// PREPARACIÓN LOCAL</div>
+  <h1>{{ role or employer or 'Preparar postulación' }}<em>_</em></h1>
+  <p>{{ employer or 'Sin empresa informada' }}{% if channel %} · Canal: {{ channel }}{% endif %} · Sin envíos automáticos.</p>
 </div>
 
 <div class="flash ok" role="status">
@@ -15,7 +15,7 @@
 
 {% if notice_id %}
 <div class="flash warn" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-  <span>Este resultado tiene un aviso CIT vinculado (#{{ notice_id }}) con flujo completo de borrador y vista previa oficial.</span>
+  <span>Este resultado tiene un aviso CIT vinculado (#{{ notice_id }}) con vista previa y confirmación manual.</span>
   <a class="btn btn-sm" href="/avisos/{{ notice_id }}">Abrir gestión CIT →</a>
 </div>
 {% endif %}
@@ -23,13 +23,13 @@
 <div class="grid-2">
   <section class="panel">
     <div class="panel-head">
-      <h2>1. Selección de CV y vista previa Typst</h2>
+      <h2>1. CV y vista previa PDF</h2>
       <div class="btn-row">
         <a class="btn btn-ghost btn-sm" href="{{ pdf_url }}" target="_blank" rel="noopener">Abrir PDF ↗</a>
         <a class="btn btn-mint btn-sm" href="{{ pdf_url }}&amp;descargar=true">Descargar PDF</a>
       </div>
     </div>
-    <form method="get" action="/preparar" class="field-grid" style="margin-bottom:12px;align-items:end">
+    <form method="get" action="/preparar" class="field-grid" style="margin-bottom:10px;align-items:end">
       <input type="hidden" name="target_id" value="{{ target_id }}">
       <input type="hidden" name="role" value="{{ role }}">
       <input type="hidden" name="employer" value="{{ employer }}">
@@ -43,30 +43,34 @@
         </select>
       </label>
       <div class="btn-row" style="padding-bottom:2px">
-        <button type="submit" class="btn-ghost">Actualizar vista previa</button>
+        <button type="submit" class="btn-ghost">Actualizar</button>
       </div>
     </form>
-    <p class="quiet" style="margin-bottom:10px">
-      Perfil activo: <strong>{{ profiles[selected_profile].title }}</strong>
-      {% if profile_configured %}<span class="tag mint">Configurado</span>{% else %}<span class="tag amber">Modo demostración</span>{% endif %}
+    <p class="quiet" style="margin-bottom:8px">
+      {{ profiles[selected_profile].title }}
+      {% if profile_configured %}<span class="tag mint">Configurado</span>{% else %}<span class="tag amber">Demo</span>{% endif %}
     </p>
-    <iframe class="pdf-frame" src="{{ pdf_url }}" title="Vista previa PDF de {{ profiles[selected_profile].title }}"></iframe>
-    <p class="quiet" style="margin-top:8px">Si tu navegador móvil no incrusta PDFs, usá <a class="mint" href="{{ pdf_url }}" target="_blank" rel="noopener">Abrir PDF ↗</a> o <strong>Descargar PDF</strong>.</p>
+    <details class="disclosure" open style="margin-bottom:0">
+      <summary>Vista previa incrustada</summary>
+      <div class="disclosure-body">
+        <iframe class="pdf-frame" src="{{ pdf_url }}" title="Vista previa PDF de {{ profiles[selected_profile].title }}"></iframe>
+        <p class="quiet" style="margin-top:6px;font-size:11.5px">En móvil, si no se muestra el visor, usá <a class="mint" href="{{ pdf_url }}" target="_blank" rel="noopener">Abrir PDF ↗</a> o <strong>Descargar PDF</strong>.</p>
+      </div>
+    </details>
   </section>
 
   <div>
     <section class="panel">
-      <div class="panel-head"><h2>2. Canal y borrador (sin envío)</h2></div>
-      <div class="tabs" role="tablist" aria-label="Canales de borrador">
+      <div class="panel-head"><h2>2. Canal y borrador</h2></div>
+      <nav class="tabs" aria-label="Canales de borrador">
         {% for ch in channel_options %}
         <a href="/preparar?target_id={{ target_id|urlencode }}&amp;role={{ role|urlencode }}&amp;employer={{ employer|urlencode }}&amp;profile={{ selected_profile|urlencode }}&amp;channel={{ ch|urlencode }}&amp;notice_id={{ notice_id or '' }}"{% if active_channel == ch %} aria-current="page"{% endif %}>{{ ch }}</a>
         {% endfor %}
-      </div>
-      <p class="quiet" style="margin-bottom:8px">Borrador sugerido para <strong>{{ active_channel }}</strong>:</p>
+      </nav>
       <label>Asunto / referencia
         <input id="draft-subject" readonly value="{{ draft_subject }}">
       </label>
-      <label style="margin-top:10px">Mensaje editable local (no se envía)
+      <label style="margin-top:8px">Mensaje (editable, no se envía)
         <textarea id="draft-body" rows="8">{{ draft_body }}</textarea>
       </label>
       <div class="btn-row" style="margin-top:10px">
@@ -76,13 +80,13 @@
     </section>
 
     <section class="panel">
-      <div class="panel-head"><h2>3. Guardar en seguimiento (manual)</h2></div>
+      <div class="panel-head"><h2>3. Registrar seguimiento (manual)</h2></div>
       {% if tracking_available and target_id %}
       {% set prep_kind = existing_record.kind if existing_record else ('espontanea' if (target_id.startswith('emp-') or role|lower == 'postulación espontánea') else 'vinculada') %}
       {% set default_prep_state = existing_record.state if (existing_record and existing_record.state in ['por_preparar','postulada','entrevista','rechazada','contratada','archivada']) else 'por_preparar' %}
       {% if existing_record and (existing_record.favorite or existing_record.reminder or existing_record.next_action) %}
-      <p class="quiet" style="margin-bottom:10px">
-        Se conservan tus datos actuales:
+      <p class="quiet" style="margin-bottom:8px;font-size:11.5px">
+        Se conservan:
         {% if existing_record.favorite %}<span class="tag orange">★ Favorita</span>{% endif %}
         {% if existing_record.reminder %}<span class="tag amber">◷ {{ existing_record.reminder }}</span>{% endif %}
         {% if existing_record.next_action %}<span>Próxima acción: {{ existing_record.next_action }}</span>{% endif %}
@@ -106,7 +110,7 @@
             <select name="state">
               <option value="por_preparar"{% if default_prep_state == 'por_preparar' %} selected{% endif %}>Por preparar (sin enviar)</option>
               <option value="guardada"{% if default_prep_state == 'guardada' %} selected{% endif %}>Guardada</option>
-              <option value="postulada"{% if default_prep_state == 'postulada' %} selected{% endif %}>Postulada (ya la envié manualmente)</option>
+              <option value="postulada"{% if default_prep_state == 'postulada' %} selected{% endif %}>Postulada (ya enviada)</option>
               {% if existing_record and existing_record.state in ['entrevista','rechazada','contratada','archivada'] %}
               <option value="{{ existing_record.state }}" selected>{{ state_labels.get(existing_record.state, existing_record.state) }}</option>
               {% endif %}
@@ -119,15 +123,15 @@
             <textarea name="notes" rows="2" maxlength="8000" placeholder="Ej.: PDF revisado, pendiente envío manual">{{ form_notes }}</textarea>
           </label>
         </div>
-        <div class="btn-row" style="margin-top:12px">
-          <button type="submit">Guardar estado en seguimiento</button>
+        <div class="btn-row" style="margin-top:10px">
+          <button type="submit">Guardar seguimiento</button>
           <a class="btn btn-ghost" href="/seguimiento/detalle?target_id={{ target_id|urlencode }}">Ver historial</a>
         </div>
       </form>
       {% elif not tracking_available %}
-      <p class="quiet">Seguimiento local aún no disponible en este backend.</p>
+      <p class="quiet">Seguimiento local no disponible en este backend.</p>
       {% else %}
-      <p class="quiet">Para guardar el seguimiento, <a class="mint" href="/seguimiento?kind=espontanea&amp;employer={{ employer|urlencode }}">abrí el alta manual en Seguimiento →</a>.</p>
+      <p class="quiet">Para guardar este caso, <a class="mint" href="/seguimiento?kind=espontanea&amp;employer={{ employer|urlencode }}">abrí el alta manual en Postulaciones →</a>.</p>
       {% endif %}
     </section>
   </div>

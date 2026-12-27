@@ -1,13 +1,13 @@
 {% extends "shell.html" %}
-{% block title %}Detalle de seguimiento{% endblock %}
-{% block crumb %}seguimiento / detalle{% endblock %}
+{% block title %}Detalle de postulación{% endblock %}
+{% block crumb %}postulaciones / detalle{% endblock %}
 {% block content %}
-<p style="margin-bottom:12px"><a class="mint" href="/seguimiento">← Volver a Seguimiento</a></p>
+<p style="margin-bottom:10px"><a class="mint" href="/seguimiento">← Volver a Postulaciones</a></p>
 <div class="hero">
   {% include "coast.html" %}
   <div class="eyebrow">// {{ kind_labels.get(record.kind, record.kind or 'vinculada')|upper }}</div>
   <h1>{{ record.role or record.employer or 'Seguimiento' }}<em>_</em></h1>
-  <p>{{ record.employer or 'Empresa sin informar' }} · Versión {{ record.version if record.version is defined else 1 }} · ID <code>{{ target_id }}</code></p>
+  <p>{{ record.employer or 'Empresa sin informar' }} · v{{ record.version if record.version is defined else 1 }}</p>
 </div>
 
 {% if flash_ok %}<div class="flash ok" role="status">{{ flash_ok }}</div>{% endif %}
@@ -15,7 +15,7 @@
 {% if conflict_err %}
 <div class="flash warn" role="alert">
   <strong>Conflicto de edición:</strong> {{ conflict_err }}
-  Se muestra el estado más reciente guardado en la base para que no pierdas cambios.
+  Se conserva tu borrador y se muestra el estado guardado para evitar pérdidas.
 </div>
 {% endif %}
 {% if tracking_error %}<div class="flash warn" role="status">{{ tracking_error }}</div>{% endif %}
@@ -24,7 +24,7 @@
   <section class="panel">
     <div class="panel-head">
       <h2>Editar seguimiento</h2>
-      <a class="btn btn-ghost btn-sm" href="/preparar?target_id={{ target_id|urlencode }}&amp;role={{ (record.role or '')|urlencode }}&amp;employer={{ (record.employer or '')|urlencode }}&amp;channel={{ (record.channel or '')|urlencode }}&amp;profile={{ (record.cv or '')|urlencode }}">Preparar CV y borrador →</a>
+      <a class="btn btn-ghost btn-sm" href="/preparar?target_id={{ target_id|urlencode }}&amp;role={{ (record.role or '')|urlencode }}&amp;employer={{ (record.employer or '')|urlencode }}&amp;channel={{ (record.channel or '')|urlencode }}&amp;profile={{ (record.cv or '')|urlencode }}">Preparar CV →</a>
     </div>
     <form method="post" action="/seguimiento" data-guard-submit>
       <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -88,7 +88,7 @@
         <input type="hidden" name="favorite" value="0">
         <label class="check-inline span-2"><input type="checkbox" name="favorite" value="1"{% if form_data.favorite %} checked{% endif %}> Marcar como favorita</label>
       </div>
-      <p class="quiet" style="margin:10px 0">Registrar <strong>Postulada</strong>, <strong>Entrevista</strong>, <strong>Rechazada</strong> o <strong>Contratada</strong> exige fecha de postulación y canal.</p>
+      <p class="quiet" style="margin:9px 0">Registrar <strong>Postulada</strong>, <strong>Entrevista</strong>, <strong>Rechazada</strong> o <strong>Contratada</strong> requiere fecha y canal.</p>
       <div class="btn-row">
         <button type="submit"{% if not tracking_available %} disabled{% endif %}>Guardar cambios</button>
         <span role="status" class="mint" hidden>Guardando…</span>
@@ -112,7 +112,7 @@
       {% endfor %}
     </ul>
     {% else %}
-    <p class="quiet">Todavía no hay movimientos en el historial para este identificador.</p>
+    <p class="quiet">Todavía no hay movimientos registrados.</p>
     {% endif %}
   </section>
 </div>

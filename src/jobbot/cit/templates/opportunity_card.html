@@ -1,0 +1,215 @@
+{% macro opportunity_card(row, is_company=false, integrated=false, sections=None, tracking_available=false, tracking_map=None, csrf='', op_id_factory=None, return_url='/buscar', unknown='Sin informar', state_labels=None, reason_labels=None, tracking_states=None, index=1) %}
+{% set _states = state_labels or {'nueva':'Nueva','revisada':'Revisada','guardada':'Guardada','por_preparar':'Por preparar','postulada':'Postulada','entrevista':'Entrevista','rechazada':'Rechazada','contratada':'Contratada','archivada':'Archivada'} %}
+{% set _reasons = reason_labels or {'cumplido':'Cumplido','incompatible':'No coincide','desconocido':'Sin dato','deseable':'Deseable'} %}
+{% set _tstates = tracking_states or ('nueva','revisada','guardada','por_preparar','postulada','entrevista','rechazada','contratada','archivada') %}
+{% set tid = row.target_id if row.target_id is defined else '' %}
+{% set tmap = tracking_map or {} %}
+{% set tr = (tmap.get(tid) if (integrated and tid) else None) or (row.tracking if (row.tracking is defined and row.tracking is mapping) else None) %}
+{% set sc = row.score if row.score is defined else None %}
+{% set rs = row.reasons if (row.reasons is defined and row.reasons) else [] %}
+{% set tr_state = tr.state if (tr and tr.state is defined and tr.state) else '' %}
+{% set tr_locked = tr_state in ['postulada','entrevista','rechazada','contratada','archivada'] %}
+{% set app_labels = {'borrador':'Borrador','pendiente':'En cola','enviando':'Enviando','aceptado':'Postulada','rechazado':'Rechazada','incierto':'Envío incierto','obsoleto':'Obsoleto'} %}
+{% set age_days = row.days if (row.days is defined and row.days is number) else None %}
+{% set show_save_btn = integrated and tracking_available and tid and tr_state in ['', 'nueva', 'revisada'] %}
+<div class="opp-item{% if show_save_btn %} has-save{% endif %}">
+<details class="opp-card row">
+  <summary>
+    <div class="opp-top">
+      <div class="opp-main">
+        <span class="opp-title">{{ row.role or row.employer }}</span>
+        <span class="opp-sub">
+          {{ row.employer if row.role else 'Sin puesto anunciado' }}{% if row.review %} · <em>Revisar coincidencia</em>{% endif %}
+        </span>
+        <div class="opp-meta">
+          <span class="tag">{{ row.location or unknown }}</span>
+          {% if not is_company %}<span class="tag">{{ row.shift or unknown }}</span>{% endif %}
+          {% if age_days is not none %}
+            <span class="tag">{{ 'Hoy' if age_days == 0 else ('Hace 1 día' if age_days == 1 else 'Hace ' ~ age_days ~ ' días') }}</span>
+          {% elif row.published %}
+            <span class="tag">{{ row.published }}</span>
+          {% else %}
+            <span class="tag">Sin fecha</span>
+          {% endif %}
+          {% if sc is number %}
+            <span class="compat-pill{% if sc >= 70 %} high{% endif %}" title="Compatibilidad estimada según tus preferencias">{{ sc|int }}/100</span>
+          {% endif %}
+          <span class="tag {{ row.status if row.status in ['Vigente','Vencida'] else '' }}">{{ row.status if row.role else 'Directorio' }}</span>
+          {% if integrated and tr_state %}
+            <span class="tag mint">{{ _states.get(tr_state, tr_state) }}</span>
+          {% endif %}
+          {% if integrated and tr and tr.favorite %}
+            <span class="tag orange" title="Favorita">★</span>
+          {% endif %}
+          {% if sections and row.application_status %}
+            <span class="tag {{ 'amber' if row.application_status in ['rechazado','incierto'] else 'mint' }}">Postulación · {{ app_labels.get(row.application_status, row.application_status) }}</span>
+          {% endif %}
+        </div>
+      </div>
+      <div class="opp-actions">
+        <span class="opp-toggle">Ver oportunidad</span>
+      </div>
+    </div>
+  </summary>
+
+  <div class="opp-body">
+    <section class="opp-section">
+      <h4>Condiciones</h4>
+      <dl class="facts">
+        <dt>Localidad</dt><dd>{{ row.location or unknown }}</dd>
+        {% if not is_company %}<dt>Jornada</dt><dd>{{ row.shift or unknown }}</dd>{% endif %}
+        <dt>Estado</dt><dd>{{ row.status if row.role else 'Empresa sin vacante' }}</dd>
+        <dt>Publicado</dt><dd>{{ row.published or unknown }}</dd>
+        <dt>Detectado</dt><dd>{{ row.detected or unknown }}</dd>
+        {% if row.origins %}
+          {% set first_mod = row.origins | map(attribute='modality') | select | list %}
+          {% if first_mod %}<dt>Modalidad</dt><dd>{{ first_mod[0] }}</dd>{% endif %}
+          {% set first_until = row.origins | map(attribute='until') | select | list %}
+          {% if first_until %}<dt>Vence</dt><dd>{{ first_until[0] }}</dd>{% endif %}
+        {% endif %}
+      </dl>
+    </section>
+
+    <section class="opp-section">
+      <h4>Descripción</h4>
+      {% set ns = namespace(found=false) %}
+      {% for item in row.origins %}
+        {% if item.evidence %}
+          {% set ns.found = true %}
+          <p class="preserve">{{ item.evidence }}</p>
+        {% endif %}
+      {% endfor %}
+      {% if not ns.found %}<p class="quiet">Sin descripción disponible en esta fuente.</p>{% endif %}
+    </section>
+
+    <section class="opp-section">
+      <h4>Requisitos</h4>
+      {% set rns = namespace(items=[]) %}
+      {% for item in row.origins %}
+        {% for req in item.requirements or [] %}
+          {% if req and req not in rns.items %}{% set rns.items = rns.items + [req] %}{% endif %}
+        {% endfor %}
+      {% endfor %}
+      {% if rns.items %}
+        <ul>{% for req in rns.items %}<li>{{ req }}</li>{% endfor %}</ul>
+      {% else %}
+        <p class="quiet">Sin requisitos informados.</p>
+      {% endif %}
+    </section>
+
+    <details class="disclosure">
+      <summary>Compatibilidad{% if sc is number %} · {{ sc|int }}/100{% endif %}</summary>
+      <div class="disclosure-body">
+        <p class="quiet" style="margin-bottom:8px;font-size:11.5px">La falta de datos no implica rechazo ni probabilidad de selección.</p>
+        {% if rs %}
+        <ul class="reasons">
+          {% for reason in rs %}
+          {% set rstatus = reason.status|default('desconocido') %}
+          <li>
+            <span class="pill {{ rstatus }}">{{ _reasons.get(rstatus, rstatus) }}</span>
+            <strong>{{ reason.criterion|default('') }}</strong>
+            <span>{{ reason.detail|default('') }}</span>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="quiet">Todavía no hay criterios detallados para esta oportunidad.</p>
+        {% endif %}
+      </div>
+    </details>
+
+    <section class="opp-section">
+      <h4>Canal, CV y origen</h4>
+      <dl class="facts">
+        <dt>Fuentes</dt><dd class="mint">{{ row.sources|join(' + ') }}</dd>
+        <dt>Canales</dt><dd>{{ row.channels|join(' · ') }}</dd>
+        {% if row.role %}<dt>CV sugerido</dt><dd>{{ row.profile }}</dd>{% endif %}
+      </dl>
+      {% for item in row.origins %}
+      <div class="origin-card">
+        <div><strong>{{ item.source }}</strong> · {{ item.reference or 'Sin referencia' }}</div>
+        <div class="origin-links">
+          {% if sections and item.notice_id %}<a href="/avisos/{{ item.notice_id }}">Gestionar aviso →</a>{% endif %}
+          {% for href in [item.url, item.form] + (item.other_urls or []) %}
+            {% if href and (href.startswith('https://') or href.startswith('http://')) %}<a href="{{ href }}" target="_blank" rel="noopener noreferrer">{{ 'Abrir formulario' if href==item.form else 'Ver origen' }} ↗</a>{% endif %}
+          {% endfor %}
+        </div>
+      </div>
+      {% endfor %}
+    </section>
+
+    {% if integrated %}
+    <div class="opp-section">
+      <div class="btn-row">
+        {% if not is_company %}
+          <a class="btn btn-sm" href="/preparar?target_id={{ tid|urlencode }}&amp;role={{ (row.role or '')|urlencode }}&amp;employer={{ (row.employer or '')|urlencode }}&amp;channel={{ (row.channels[0] if row.channels else '')|urlencode }}&amp;profile={{ (row.profile if row.profile and row.profile != 'Elegir manualmente' else '')|urlencode }}&amp;notice_id={{ row.notice_id or '' }}">Preparar postulación →</a>
+        {% else %}
+          <a class="btn btn-sm" href="/seguimiento?kind=espontanea&amp;employer={{ (row.employer or '')|urlencode }}">Registrar espontánea →</a>
+          <a class="btn btn-ghost btn-sm" href="/preparar?target_id={{ tid|urlencode }}&amp;role=&amp;employer={{ (row.employer or '')|urlencode }}&amp;channel={{ (row.channels[0] if row.channels else '')|urlencode }}">Preparar CV</a>
+        {% endif %}
+        {% if tid %}
+          <a class="btn btn-ghost btn-sm" href="/seguimiento/detalle?target_id={{ tid|urlencode }}">Ver seguimiento e historial →</a>
+        {% endif %}
+      </div>
+
+      {% if tracking_available and tid %}
+      <form method="post" action="/seguimiento" class="quick-form" data-guard-submit>
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="operation_id" value="{{ op_id_factory() }}">
+        <input type="hidden" name="target_id" value="{{ tid }}">
+        {% if not tr %}
+        <input type="hidden" name="kind" value="{{ 'espontanea' if (is_company or tid.startswith('emp-')) else 'vinculada' }}">
+        <input type="hidden" name="employer" value="{{ row.employer or '' }}">
+        <input type="hidden" name="role" value="{{ '' if (is_company or tid.startswith('emp-')) else (row.role or '') }}">
+        {% endif %}
+        <input type="hidden" name="next" value="{{ return_url }}">
+        <input type="hidden" name="version" value="{{ tr.version if (tr and tr.version is defined and tr.version is not none) else 0 }}">
+        {% if tr_locked %}
+          <div style="padding-bottom:5px"><small>Estado actual</small> <span class="tag mint">{{ _states.get(tr_state, tr_state) }}</span></div>
+        {% else %}
+        <label>Estado
+          <select name="state">
+            {% for st in _tstates %}{% if st not in ['postulada','entrevista','rechazada','contratada','archivada'] %}
+            <option value="{{ st }}"{% if tr and tr.state==st %} selected{% elif (not tr) and st=='guardada' %} selected{% endif %}>{{ _states[st] }}</option>
+            {% endif %}{% endfor %}
+          </select>
+        </label>
+        {% endif %}
+        <label>Nota rápida
+          <textarea name="notes" rows="2" maxlength="8000" placeholder="Opcional">{{ tr.notes if tr and tr.notes else '' }}</textarea>
+        </label>
+        <input type="hidden" name="favorite" value="0">
+        <label class="check-inline" style="flex:0;padding-bottom:6px"><input type="checkbox" name="favorite" value="1"{% if tr and tr.favorite %} checked{% endif %}> Favorita</label>
+        <button type="submit" class="btn-mint btn-sm">Guardar</button>
+        <span role="status" class="mint" hidden>Guardando…</span>
+      </form>
+      {% endif %}
+    </div>
+    {% endif %}
+
+    {% if row.role and row.profiles is defined and row.profiles|length != 1 and row.profiles|length > 0 %}
+    <label>Elegir perfil para esta vista (no se guarda)
+      <input class="pick" autocomplete="off" list="profiles-{{ index }}" maxlength="64" style="max-width:280px">
+      <datalist id="profiles-{{ index }}">{% for profile in row.profiles %}<option>{{ profile }}</option>{% endfor %}</datalist>
+    </label>
+    {% endif %}
+  </div>
+</details>
+{% if show_save_btn %}
+<form method="post" action="/seguimiento" class="opp-quick-save" data-guard-submit>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="operation_id" value="{{ op_id_factory() }}">
+  <input type="hidden" name="target_id" value="{{ tid }}">
+  <input type="hidden" name="version" value="{{ tr.version if (tr and tr.version is defined and tr.version is not none) else 0 }}">
+  {% if not tr %}
+  <input type="hidden" name="kind" value="{{ 'espontanea' if (is_company or tid.startswith('emp-')) else 'vinculada' }}">
+  <input type="hidden" name="employer" value="{{ row.employer or '' }}">
+  <input type="hidden" name="role" value="{{ '' if (is_company or tid.startswith('emp-')) else (row.role or '') }}">
+  {% endif %}
+  <input type="hidden" name="state" value="guardada">
+  <input type="hidden" name="next" value="{{ return_url }}">
+  <button type="submit" class="btn-mint btn-sm">Guardar</button>
+</form>
+{% endif %}
+</div>
+{% endmacro %}

@@ -9,7 +9,7 @@ import sqlite3
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException, Request
@@ -20,9 +20,11 @@ from jobbot.cit.application import (
     review_notice, sender_address, suggested_filename, suggested_message, suggested_whatsapp, whatsapp_url,
 )
 from jobbot.cit.search_web import (
+    ACTIVE_STATES,
     APPLIED_STATES,
     AVAILABILITY_OPTIONS,
     CHANNEL_OPTIONS,
+    FINAL_STATES,
     KIND_LABELS,
     MODALITY_OPTIONS,
     PRESET_ROLES,
@@ -38,6 +40,7 @@ from jobbot.cit.search_web import (
     read_history_safe,
     read_profile_safe,
     read_tracking_safe,
+    tracking_by_target,
     tracking_module,
 )
 from jobbot.cit.service import DAILY_LIMIT, SEND_INTERVAL, collect_forever, dispatch_forever
@@ -59,14 +62,18 @@ _SECTIONS = {
     "descartados": ("/descartados", "Descartados"),
 }
 _SECTION_BY_PATH = {path: section for section, (path, _) in _SECTIONS.items()}
-_SAFE_NEXT_PREFIXES = (
+_SAFE_NEXT_PATHS = (
     "/inicio",
     "/buscar",
     "/guardadas",
     "/seguimiento",
+    "/seguimiento/detalle",
     "/preparar",
     "/configuracion",
 )
+_QUICK_PATHS = {"/inicio", "/buscar"}
+_SAVE_STATES = frozenset({"nueva", "revisada", "guardada"})
+_TRACKING_FILTERS = {"activas": ACTIVE_STATES, "finalizadas": FINAL_STATES}
 
 
 def _date(microseconds: int | None) -> str:
@@ -83,14 +90,16 @@ def _safe_redirect(raw: str, fallback: str) -> str:
     parsed = urlsplit(raw)
     if parsed.scheme or parsed.netloc:
         return fallback
-    if any(parsed.path == prefix or parsed.path.startswith(prefix + "/") for prefix in _SAFE_NEXT_PREFIXES):
+    if parsed.path in _SAFE_NEXT_PATHS:
         return raw
     return fallback
 
 
 def _with_ok(url: str, value: str = "1") -> str:
-    sep = "&" if "?" in url else "?"
-    return f"{url}{sep}{urlencode({'ok': value})}"
+    parsed = urlsplit(url)
+    encoded_ok = urlencode({"ok": value})
+    query = f"{parsed.query}&{encoded_ok}" if parsed.query else encoded_ok
+    return urlunsplit(parsed._replace(query=query))
 
 
 def _profile_form_from(profile: dict | None) -> dict:
@@ -363,17 +372,22 @@ def create_app(
             }
 
     @app.get("/inicio", response_class=HTMLResponse)
-    def inicio(request: Request):
+    def inicio(request: Request, ok: str = ""):
         profile, profile_error = read_profile_safe(db_path=tracking_db)
         city = (profile or {}).get("city", CITY)
         snapshot = _safe_search_snapshot(section="jobs", sort="score", city=city)
         tracked, tracking_error = read_tracking_safe(db_path=tracking_db)
+        tracking_map = tracking_by_target(tracked)
         rows = tracked or []
         today_iso = datetime.now(_ZONE).date().isoformat()
+
+        def tracked_state(item):
+            return tracking_map.get(item.get("target_id"), {}).get("state", "nueva")
+
         matches = [
             item for item in snapshot["items"]
             if item.get("status") != "Vencida" and not item.get("score_blocked")
-            and (item.get("tracking") or {}).get("state", "nueva") in ("nueva", "revisada", "guardada", "por_preparar")
+            and tracked_state(item) in (*_SAVE_STATES, "por_preparar")
         ]
         reminders = []
         for rec in rows:
@@ -382,7 +396,7 @@ def create_app(
                 reminders.append({**rec, "reminder": rem, "overdue": rem < today_iso})
         reminders.sort(key=lambda r: r["reminder"])
         saved_count = sum(1 for r in rows if r.get("favorite") or r.get("state") in ("guardada", "por_preparar"))
-        applied_count = sum(1 for r in rows if r.get("state") in ("postulada", "entrevista"))
+        applied_count = sum(r.get("state") in ACTIVE_STATES for r in rows)
         counts = store.status_counts()
         return view(
             request,
@@ -395,13 +409,16 @@ def create_app(
             warnings=snapshot["warnings"],
             top_items=matches[:6],
             new_today=sum(1 for item in matches if item.get("first_published") == today_iso
-                          and (item.get("tracking") or {}).get("state", "nueva") == "nueva"),
+                          and tracked_state(item) == "nueva"),
             interviews=sum(r.get("state") == "entrevista" for r in rows),
             reminder_count=len(reminders),
             saved_count=saved_count,
             applied_count=applied_count,
             reminders=reminders[:6],
-            tracking_error=tracking_error or profile_error,
+            tracking_map=tracking_map,
+            tracking_available=tracked is not None,
+            tracking_error=" ".join(filter(None, (tracking_error, profile_error))),
+            flash_ok="Oportunidad guardada." if ok else "",
             counts=counts,
         )
 
@@ -447,10 +464,11 @@ def create_app(
         tracked, tracking_error = read_tracking_safe(db_path=tracking_db)
         all_rows = tracked or []
         counts = _tracking_counts(all_rows)
+        states = _TRACKING_FILTERS.get(state, {state}) if state else None
         filtered = [
             r
             for r in all_rows
-            if (not kind or r.get("kind") == kind) and (not state or r.get("state") == state)
+            if (not kind or r.get("kind") == kind) and (states is None or r.get("state") in states)
         ]
         return view(
             request,
@@ -480,7 +498,7 @@ def create_app(
     ):
         if kind and kind not in ("vinculada", "espontanea"):
             raise HTTPException(400, "Tipo de seguimiento inválido.")
-        if state and state not in TRACKING_STATES:
+        if state and state not in TRACKING_STATES and state not in _TRACKING_FILTERS:
             raise HTTPException(400, "Estado de seguimiento inválido.")
         draft = _empty_tracking_draft(kind=kind or "espontanea", employer=employer, role=role)
         return _render_seguimiento_board(
@@ -578,13 +596,13 @@ def create_app(
         op_id = val("operation_id") or new_operation_id()
         version_raw = val("version")
         next_dest = _safe_redirect(val("next"), "/seguimiento")
+        quick = urlsplit(next_dest).path in _QUICK_PATHS
+        direct_save = quick and val("state") == "guardada" and not fields.keys() - {
+            "csrf", "operation_id", "target_id", "next", "version", "state", "kind", "employer", "role",
+        }
 
-        tracked, _ = read_tracking_safe(db_path=tracking_db)
-        existing = (
-            next((r for r in (tracked or []) if r.get("target_id") == target_id), None)
-            if target_id
-            else None
-        )
+        tracked, tracking_error = read_tracking_safe(db_path=tracking_db)
+        existing = tracking_by_target(tracked).get(target_id)
         default_kind = "espontanea" if (not target_id or target_id.startswith("emp-")) else "vinculada"
 
         payload: dict = {"operation_id": op_id}
@@ -600,10 +618,17 @@ def create_app(
         effective_kind = payload.get("kind") or (str(existing.get("kind")) if existing and existing.get("kind") else default_kind)
         if effective_kind == "espontanea" and "role" in payload:
             payload["role"] = ""
-        elif not existing and "kind" not in payload:
+        if version_raw in ("", "0") and "kind" not in payload:
             payload["kind"] = default_kind
 
-        effective_state = payload.get("state") or (str(existing.get("state")) if existing and existing.get("state") else "guardada")
+        previous_state = existing.get("state") if existing else None
+        if (
+            quick and not direct_save and previous_state and previous_state not in _SAVE_STATES
+            and payload.get("state") in _SAVE_STATES
+        ):
+            # Quick notes and favorites preserve an opportunity already in the pipeline.
+            payload.pop("state")
+        effective_state = payload.get("state") or previous_state or "guardada"
         effective_employer = payload["employer"] if "employer" in payload else (str(existing.get("employer") or "") if existing else "")
         effective_role = payload["role"] if "role" in payload else (str(existing.get("role") or "") if existing else "")
         effective_applied_on = payload["applied_on"] if "applied_on" in payload else (str(existing.get("applied_on") or "") if existing else "")
@@ -646,6 +671,10 @@ def create_app(
                 status_code=status_code,
             )
 
+        if tracking_error:
+            return render_err(tracking_error, status_code=503)
+        if direct_save and (not target_id or not val("operation_id")):
+            return render_err("Volvé a abrir la oportunidad antes de guardarla.")
         if effective_kind not in ("vinculada", "espontanea"):
             return render_err("Tipo de seguimiento inválido.")
         if effective_state not in TRACKING_STATES:
@@ -665,6 +694,16 @@ def create_app(
             except ValueError:
                 return render_err("Versión de seguimiento inválida.")
 
+        if direct_save and payload.get("version", 0) > 0:
+            # An existing record already owns its company and job title.
+            for key in ("kind", "employer", "role"):
+                payload.pop(key, None)
+            if (
+                existing and payload["version"] == existing.get("version")
+                and previous_state not in _SAVE_STATES
+            ):
+                return RedirectResponse(next_dest, status_code=303)
+
         kwargs = {"db_path": tracking_db} if tracking_db is not None else {}
         try:
             saved = await asyncio.to_thread(mod.save_tracking, target_id, payload, **kwargs)
@@ -672,6 +711,8 @@ def create_app(
             return render_err(str(exc) or "Datos de seguimiento inválidos.", status_code=422)
         except RuntimeError as exc:
             return render_err(str(exc) or "Conflicto de versión al guardar.", status_code=409, conflict=True)
+        except (sqlite3.Error, OSError):
+            return render_err("No se pudo guardar el seguimiento local.", status_code=503)
 
         if next_dest == "/seguimiento/detalle" and isinstance(saved, dict) and saved.get("target_id"):
             next_dest = "/seguimiento/detalle?" + urlencode({"target_id": saved["target_id"]})
@@ -687,7 +728,7 @@ def create_app(
         profile: str = "",
         notice_id: str = "",
     ):
-        tracked, _ = read_tracking_safe(db_path=tracking_db)
+        tracked, tracking_error = read_tracking_safe(db_path=tracking_db)
         existing = (
             next((r for r in (tracked or []) if r.get("target_id") == target_id), None)
             if target_id
@@ -727,6 +768,7 @@ def create_app(
             draft_body=draft_body,
             pdf_url=pdf_url,
             tracking_available=tracked is not None,
+            tracking_error=tracking_error,
             existing_record=existing,
             existing_version=existing.get("version") if existing else None,
             form_applied_on=str(existing.get("applied_on") or "") if existing else "",
@@ -784,6 +826,7 @@ def create_app(
             enabled=enabled(),
             states=snapshot["states"],
             warnings=snapshot["warnings"],
+            search_warnings=snapshot["warnings"],
             jobs=snapshot["jobs"],
             companies=snapshot["companies"],
             sources=snapshot["sources"],

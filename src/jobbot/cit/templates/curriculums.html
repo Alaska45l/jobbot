@@ -1,12 +1,12 @@
 {% extends "shell.html" %}
-{% block title %}Currículums{% endblock %}
-{% block crumb %}curriculums{% endblock %}
+{% block title %}Mis CV{% endblock %}
+{% block crumb %}mis cv{% endblock %}
 {% block content %}
 <div class="hero">
   {% include "coast.html" %}
-  <div class="eyebrow">// PERFILES TYPST LOCALES</div>
-  <h1>Currículums<em>_</em></h1>
-  <p>Catálogo de perfiles disponibles para generar PDFs con Typst sin exponer datos personales en la vista.</p>
+  <div class="eyebrow">// PERFILES LOCALES</div>
+  <h1>Mis CV<em>_</em></h1>
+  <p>Elegí un perfil para previsualizar o descargar el PDF armado con Typst.</p>
 </div>
 
 <div class="card-grid">
@@ -23,7 +23,7 @@
     </div>
     {% endif %}
     <div class="btn-row" style="margin-top:auto;padding-top:6px">
-      <a class="btn btn-sm" href="/curriculums/{{ item.code }}/pdf" target="_blank" rel="noopener">Vista previa PDF ↗</a>
+      <a class="btn btn-sm" href="/curriculums/{{ item.code }}/pdf" target="_blank" rel="noopener">Ver PDF ↗</a>
       <a class="btn btn-ghost btn-sm" href="/curriculums/{{ item.code }}/pdf?descargar=true">Descargar</a>
       <a class="btn btn-mint btn-sm" href="/preparar?profile={{ item.code }}">Usar en borrador</a>
     </div>

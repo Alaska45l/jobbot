@@ -1,136 +1,123 @@
 {% extends "shell.html" %}
-{% block title %}Inicio diario{% endblock %}
+{% from "opportunity_card.html" import opportunity_card %}
+{% block title %}Inicio{% endblock %}
 {% block crumb %}inicio{% endblock %}
 {% block content %}
+{% if flash_ok %}<div class="flash ok" role="status">{{ flash_ok }}</div>{% endif %}
 <div class="hero">
   {% include "coast.html" %}
-  <div class="eyebrow">// INICIO DIARIO · {{ default_city|upper }}</div>
-  <h1>Tu día en JobBot<em>_</em></h1>
-  <p>Resumen local en tiempo real de vacantes, compatibilidad, recordatorios y estado de fuentes. Sin envíos automáticos.</p>
+  <div class="eyebrow">// {{ default_city|upper }}</div>
+  <h1>Inicio<em>_</em></h1>
 </div>
 
-<form class="panel" method="get" action="/buscar" style="padding:14px 16px">
-  <div class="field-grid home-search">
-    <label>Búsqueda rápida multirol (separá por comas)
-      <input type="search" name="q" placeholder="caja, reposición, atención al cliente" maxlength="240">
+<form class="panel" method="get" action="/buscar" style="padding:12px 14px">
+  <div class="search-bar">
+    <label>¿Qué trabajo buscás?
+      <input type="search" name="q" placeholder="Caja, reposición, atención al cliente" maxlength="240">
     </label>
     <label>Localidad
       <input name="city" value="{{ default_city }}" maxlength="240">
     </label>
     <input type="hidden" name="sort" value="score">
-    <button type="submit">⌕ Buscar por compatibilidad</button>
+    <button type="submit">⌕ Buscar</button>
   </div>
 </form>
 
-{% if tracking_error %}
-<div class="flash warn" role="status">{{ tracking_error }}</div>
-{% endif %}
-
-<div class="stats">
-  <a class="stat" href="/buscar?sort=date"><span>Publicadas hoy sin revisar</span><strong>{{ new_today }}</strong></a>
-  <a class="stat" href="/seguimiento"><span>Entrevistas</span><strong>{{ interviews }}</strong></a>
-  <a class="stat" href="/buscar"><span><i>▤</i>Vacantes locales</span><strong class="mint">{{ jobs }}</strong></a>
-  <a class="stat" href="/buscar?section=companies"><span><i>▦</i>Empresas sin vacante</span><strong>{{ companies }}</strong></a>
-  <a class="stat" href="/guardadas"><span><i>★</i>Guardadas / preparar</span><strong class="orange">{{ saved_count }}</strong></a>
-  <a class="stat" href="/seguimiento"><span><i>≡</i>Postulaciones activas</span><strong>{{ applied_count }}</strong></a>
-  <a class="stat" href="/seguimiento"><span><i>◷</i>Recordatorios</span><strong class="{{ 'orange' if reminders else '' }}">{{ reminder_count }}</strong></a>
-  <a class="stat" href="/fuentes"><span><i>⌁</i>Avisos de fuentes</span><strong class="{{ 'amber' if warnings else 'mint' }}">{{ warnings|length }}</strong></a>
+<div class="stats-4">
+  <a class="stat" href="/buscar?sort=date"><span>Nuevas hoy</span><strong>{{ new_today }}</strong></a>
+  <a class="stat" href="/guardadas"><span>Guardadas</span><strong class="orange">{{ saved_count }}</strong></a>
+  <a class="stat" href="/seguimiento?state=activas"><span>Postulaciones activas</span><strong class="mint">{{ applied_count }}</strong></a>
+  <a class="stat" href="/seguimiento?state=entrevista"><span>Entrevistas</span><strong>{{ interviews }}</strong></a>
 </div>
 
-<div class="grid-2">
-  <section class="panel flush">
+{% if tracking_error %}
+<div class="flash err" role="alert">{{ tracking_error }}</div>
+{% endif %}
+{% if warnings %}
+<div class="flash warn" role="status">
+  <div style="display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;justify-content:space-between">
+    <span>{{ 'Una fuente tiene avisos pendientes. Se conservan los últimos datos locales.' if warnings|length == 1 else warnings|length ~ ' fuentes tienen avisos pendientes. Se conservan los últimos datos locales.' }}</span>
+    <a class="mint" href="/fuentes#diagnostico">Ver diagnóstico en Configuración →</a>
+  </div>
+  <details class="disclosure" style="margin:8px 0 0;background:transparent">
+    <summary>Ver detalles técnicos</summary>
+    <div class="disclosure-body">
+      <ul style="display:grid;gap:4px">
+        {% for w in warnings %}<li>{{ w }}</li>{% endfor %}
+      </ul>
+    </div>
+  </details>
+</div>
+{% endif %}
+
+<div{% if reminders %} class="grid-2"{% endif %}>
+  <section style="min-width:0">
     <div class="panel-head">
-      <h2>Mejores coincidencias hoy<em>_</em></h2>
-      <a class="mint" href="/buscar?sort=score">Ver todas →</a>
+      <h2>Vacantes prioritarias<em>_</em></h2>
+      <a class="mint" href="/buscar?sort=score">Explorar todas →</a>
     </div>
     {% if top_items %}
+    <div class="opp-list">
       {% for item in top_items %}
-      <div class="list-row" data-nav-item tabindex="0">
-        <div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <strong>{{ item.role or item.employer }}</strong>
-            {% if item.score is number %}
-              <span class="score-pill{% if item.score < 45 %} low{% elif item.score < 70 %} mid{% endif %}">{{ item.score|int }}/100</span>
-            {% else %}
-              <span class="score-pill none">Sin puntaje</span>
-            {% endif %}
-            <span class="tag {{ item.status if item.status in ['Vigente','Vencida'] else '' }}">{{ item.status }}</span>
-          </div>
-          <small>{{ item.employer or unknown }} · {{ item.location or unknown }} · {{ item.sources|join(' + ') }}</small>
-          {% if item.reasons %}
-          <div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:6px">
-            {% for r in item.reasons[:3] %}
-            <span class="pill {{ r.status|default('desconocido') }}">{{ r.criterion|default('') }}: {{ reason_labels.get(r.status|default('desconocido'), r.status|default('')) }}</span>
-            {% endfor %}
-          </div>
-          {% endif %}
-        </div>
-        <div class="btn-row">
-          <a class="btn btn-sm" href="/preparar?target_id={{ (item.target_id or '')|urlencode }}&amp;role={{ (item.role or '')|urlencode }}&amp;employer={{ (item.employer or '')|urlencode }}&amp;channel={{ (item.channels[0] if item.channels else '')|urlencode }}&amp;profile={{ (item.profile if item.profile and item.profile != 'Elegir manualmente' else '')|urlencode }}&amp;notice_id={{ item.notice_id or '' }}">Preparar →</a>
-          {% if item.notice_id %}<a class="btn btn-ghost btn-sm" href="/avisos/{{ item.notice_id }}">CIT</a>{% endif %}
-        </div>
-      </div>
+        {{ opportunity_card(
+          item,
+          is_company=false,
+          integrated=true,
+          sections=sections|default(None),
+          tracking_available=tracking_available|default(false),
+          tracking_map=tracking_map|default({}),
+          csrf=csrf|default(''),
+          op_id_factory=op_id_factory,
+          return_url='/inicio',
+          unknown=unknown,
+          state_labels=state_labels,
+          reason_labels=reason_labels,
+          tracking_states=tracking_states|default(None),
+          index=loop.index
+        ) }}
       {% endfor %}
+    </div>
     {% else %}
-      <div class="empty">
-        <h3>Sin vacantes locales todavía</h3>
-        <p>Actualizá las fuentes públicas o revisá tu configuración de búsqueda.</p>
-        <a class="btn btn-sm" href="/fuentes">Ir a Fuentes →</a>
-      </div>
+    <div class="panel empty">
+      <h3>Sin vacantes locales todavía</h3>
+      <p>Revisá tus fuentes o cambiá la localidad en Configuración.</p>
+      <a class="btn btn-sm" href="/fuentes">Ir a Fuentes →</a>
+    </div>
     {% endif %}
   </section>
 
-  <div>
-    <section class="panel flush">
-      <div class="panel-head">
-        <h2>Próximos recordatorios</h2>
-        <a class="mint" href="/seguimiento">Seguimiento →</a>
+  {% if reminders %}
+  <aside class="panel flush" aria-label="Próximas acciones" style="min-width:0">
+    <div class="panel-head">
+      <h2>Próximas acciones ({{ reminder_count|default(reminders|length) }})</h2>
+      <a class="mint" href="/seguimiento">Ver todas →</a>
+    </div>
+    {% for rec in reminders %}
+    <div class="list-row" data-nav-item tabindex="0">
+      <div>
+        <strong>{{ rec.role or rec.employer or 'Seguimiento' }}</strong>
+        <small style="display:block">{{ rec.employer or unknown }} · {{ rec.next_action or state_labels.get(rec.state, rec.state) }}</small>
       </div>
-      {% if reminders %}
-        {% for rec in reminders %}
-        <div class="list-row">
-          <div>
-            <strong>{{ rec.role or rec.employer or 'Seguimiento' }}</strong>
-            <small>{{ rec.employer or unknown }} · {{ rec.next_action or state_labels.get(rec.state, rec.state) }}</small>
-          </div>
-          <div class="btn-row">
-            <span class="tag {{ 'red' if rec.overdue else 'amber' }}">{{ rec.reminder }}</span>
-            <a class="btn btn-ghost btn-sm" href="/seguimiento/detalle?target_id={{ (rec.target_id or '')|urlencode }}">Abrir</a>
-          </div>
-        </div>
-        {% endfor %}
-      {% else %}
-        <div class="empty">
-          <p>No tenés recordatorios cargados.</p>
-          <a class="mint" href="/seguimiento">Agregar seguimiento manual →</a>
-        </div>
-      {% endif %}
-    </section>
-
-    <section class="panel">
-      <div class="panel-head">
-        <h2>Estado de fuentes</h2>
-        <a class="mint" href="/fuentes">Administrar →</a>
-      </div>
-      {% if warnings %}
-        {% for w in warnings[:4] %}
-        <p class="warn" style="margin-bottom:6px">▲ {{ w }}</p>
-        {% endfor %}
-      {% else %}
-        <p class="mint">● Todas las fuentes locales leídas sin avisos.</p>
-      {% endif %}
-      <p class="quiet" style="margin-top:8px">Bandeja CIT: {{ counts.review }} por revisar · {{ counts.queued }} en cola · {{ counts.accepted }} aceptadas por SMTP.</p>
-    </section>
-
-    <section class="panel">
-      <div class="panel-head"><h2>Accesos rápidos</h2></div>
       <div class="btn-row">
-        <a class="btn btn-ghost btn-sm" href="/guardadas">★ Guardadas</a>
-        <a class="btn btn-ghost btn-sm" href="/seguimiento?kind=espontanea">+ Espontánea</a>
-        <a class="btn btn-ghost btn-sm" href="/curriculums">◫ Currículums</a>
-        <a class="btn btn-ghost btn-sm" href="/configuracion">⚙ Perfil y pesos</a>
+        <span class="tag {{ 'red' if rec.overdue else 'amber' }}">{{ rec.reminder }}</span>
+        <a class="btn btn-ghost btn-sm" href="/seguimiento/detalle?target_id={{ (rec.target_id or '')|urlencode }}">Abrir</a>
       </div>
-    </section>
-  </div>
+    </div>
+    {% endfor %}
+  </aside>
+  {% endif %}
 </div>
+
+<details class="disclosure quiet-bar">
+  <summary>Canales y vistas secundarias</summary>
+  <div class="disclosure-body btn-row">
+    <a class="btn btn-ghost btn-sm" href="/buscar?section=companies">Empresas</a>
+    <a class="btn btn-ghost btn-sm" href="/fuentes">Fuentes</a>
+    <a class="btn btn-ghost btn-sm" href="/">Por revisar</a>
+    <a class="btn btn-ghost btn-sm" href="/telefono">Teléfono</a>
+    <a class="btn btn-ghost btn-sm" href="/presenciales">Presencial</a>
+    <a class="btn btn-ghost btn-sm" href="/historial">Historial</a>
+    <a class="btn btn-ghost btn-sm" href="/descartados">Descartados</a>
+  </div>
+</details>
 {% endblock %}

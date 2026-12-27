@@ -1,12 +1,12 @@
 {% macro notice_action(item, csrf) %}
 {% if item.status not in ('enviando', 'aceptado') %}
-  <form class="notice-action" method="post" action="/avisos/{{ item.id }}/{{ 'restaurar' if item.discarded else 'descartar' }}">
+  <form class="notice-action" method="post" action="/avisos/{{ item.id }}/{{ 'restaurar' if item.discarded else 'descartar' }}" style="display:inline-flex;margin:0">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <button class="secondary compact" type="submit">{{ 'Restaurar' if item.discarded else 'Descartar' }}</button>
   </form>
 {% endif %}
 {% if not item.discarded and item.status not in ('pendiente', 'enviando', 'aceptado') %}
-  <form class="notice-action move-notice row" method="post" action="/avisos/{{ item.id }}/mover">
+  <form class="notice-action move-notice" method="post" action="/avisos/{{ item.id }}/mover" style="margin:0">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <select class="compact" name="section" aria-label="Destino del aviso" required>
       <option value="">Mover a…</option>

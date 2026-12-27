@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 if [ ! -x .venv/bin/python ]; then
     python3 -m venv .venv
 fi
-if ! .venv/bin/python -c 'import jobbot, dotenv, fastapi, jinja2, uvicorn, phonenumbers, PIL, email_validator, defusedxml; assert jobbot.__version__ == "3.1.0"' >/dev/null 2>&1; then
+if ! .venv/bin/python -c 'import jobbot, dotenv, fastapi, jinja2, uvicorn, phonenumbers, PIL, email_validator, defusedxml; assert jobbot.__version__ == "3.1.1"' >/dev/null 2>&1; then
     .venv/bin/python -m pip install -c constraints.txt -e '.[cit]'
 fi
 # Sólo habilita los botones de fuentes públicas. Leer la página no consulta fuentes externas.

@@ -1,0 +1,439 @@
+"""Template, consistency, UX simplification, and contract tests for JobBot 3.1.1."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from jobbot.cit import search_web, web as cit_web
+from jobbot.cit.store import Store
+
+ORIGIN = "http://127.0.0.1:8766"
+HEADERS = {"Origin": ORIGIN}
+
+
+def _seed(tmp_path: Path, *, vacancy_count: int = 2, long_names: bool = False):
+    cit_db = tmp_path / "cit.db"
+    catalog_db = tmp_path / "catalog.db"
+    store = Store(cit_db)
+    store.init()
+    now = 1750000000000000
+    if vacancy_count > 0:
+        with store.connect() as db:
+            db.execute(
+                "INSERT INTO cit_posts(id,url,published,updated,ready) VALUES('p1','https://cit.example/p1',?,?,1)",
+                (now, now),
+            )
+            role = (
+                "Reposición, orientación y atención integral al público en sucursales de cercanía"
+                if long_names
+                else "Cajera"
+            )
+            employer = (
+                "Asociación Regional de Comerciantes Independientes de la Costa Atlántica Unidad 000"
+                if long_names
+                else "Faro Demo"
+            )
+            db.execute(
+                """INSERT INTO cit_notices(
+                    id,fingerprint,text,role,employer,profile,email,phone,whatsapp,
+                    address,subject,evidence,reason,actionable,physical_only,phone_only,
+                    section_override,discarded,email_hint,historical,discovered
+                ) VALUES(1,'fp-1',?,?,?,'CV_Caja_Reposicion','rrhh@faro.example','',0,'','','Evidencia sintética',
+                    'Con correo',1,0,0,NULL,0,'',0,?)""",
+                (f"Buscamos {role}", role, employer, now),
+            )
+            db.execute(
+                "INSERT INTO cit_post_notices(post_id,notice_id,image_url) VALUES('p1',1,'')"
+            )
+    with closing(sqlite3.connect(catalog_db)) as db, db:
+        db.execute(
+            "CREATE TABLE empresas(nombre,fuente,ubicacion,evidencia_scraping,fecha_scraping,dominio)"
+        )
+        for i in range(max(0, vacancy_count - 1)):
+            title = f"Atención al cliente {i}" if not long_names else f"Atención integral y gestión operativa turno rotativo {i}"
+            company = f"Comercio Demo {i}" if not long_names else f"Cooperativa de Servicios Comerciales de Mar del Plata SRL {i}"
+            db.execute(
+                "INSERT INTO empresas VALUES(?,?,?,?,?,?)",
+                (
+                    company,
+                    "web" if i % 2 == 0 else "aticma",
+                    "Mar del Plata",
+                    json.dumps(
+                        {
+                            "evidencia": {
+                                "vacantes": [
+                                    {
+                                        "title": title,
+                                        "reference": f"REF-{i}",
+                                        "shift": "Parcial" if i % 2 == 0 else "",
+                                        "requirements": ["Secundario completo"] if i % 2 == 0 else [],
+                                        "evidence": f"Descripción sintética {i}" if i % 3 else "",
+                                        "source_url": f"https://demo.example/{i}",
+                                    }
+                                ]
+                            }
+                        }
+                    ),
+                    "2026-12-20",
+                    f"demo-{i}.example",
+                ),
+            )
+        if vacancy_count > 0:
+            db.execute(
+                "INSERT INTO empresas VALUES(?,?,?,?,?,?)",
+                ("Horizonte Demo SRL", "aticma", "Mar del Plata", json.dumps({"vacantes": []}), "2026-12-19", "horizonte.example"),
+            )
+    return store, cit_db, catalog_db
+
+
+def _sidebar_links(html: str) -> list[str]:
+    match = re.search(r'<aside class="rail">(.*?)</aside>', html, re.S)
+    assert match, "Unified sidebar shell missing"
+    return re.findall(r'<a href="([^"]+)"[^>]*>.*?</a>', match.group(1), re.S)
+
+
+def _nav_labels(html: str) -> list[str]:
+    match = re.search(r'<aside class="rail">.*?<nav[^>]*>(.*?)</nav>', html, re.S)
+    assert match, "Sidebar nav missing"
+    raw = re.findall(r'<a[^>]*>(.*?)</a>', match.group(1), re.S)
+    return [re.sub(r"<[^>]+>", "", item).strip().lstrip("◈⌕★≡◫⚙▤▦⌁").strip() for item in raw]
+
+
+def _extract_csrf(html: str) -> str:
+    for marker in ('name="csrf" value="', 'name="token" value="'):
+        if marker in html:
+            return html.split(marker, 1)[1].split('"', 1)[0]
+    raise AssertionError("No CSRF token found")
+
+
+def test_unified_six_destination_shell_and_cit_consistency(tmp_path: Path, monkeypatch):
+    store, cit_db, catalog_db = _seed(tmp_path, vacancy_count=3)
+    monkeypatch.setenv("CIT_DB_PATH", str(cit_db))
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(catalog_db))
+    monkeypatch.delenv("JOBBOT_SEARCH_SOURCES", raising=False)
+    app = cit_web.create_app(store, frozenset(), port=8766, start_workers=False)
+
+    expected_labels = ["Inicio", "Explorar", "Guardadas", "Postulaciones", "Mis CV", "Configuración"]
+    route_active = [
+        ("/inicio", "/inicio"),
+        ("/buscar", "/buscar"),
+        ("/buscar?section=companies", "/buscar"),
+        ("/guardadas", "/guardadas"),
+        ("/seguimiento", "/seguimiento"),
+        ("/curriculums", "/curriculums"),
+        ("/configuracion", "/configuracion"),
+        ("/fuentes", "/configuracion"),
+        ("/", "/seguimiento"),
+        ("/telefono", "/seguimiento"),
+        ("/presenciales", "/seguimiento"),
+        ("/historial", "/seguimiento"),
+        ("/descartados", "/seguimiento"),
+        ("/avisos/1", "/seguimiento"),
+    ]
+    with TestClient(app, base_url=ORIGIN) as client:
+        for path, active_href in route_active:
+            resp = client.get(path)
+            assert resp.status_code == 200, f"{path} returned {resp.status_code}"
+            html = resp.text
+            assert _nav_labels(html) == expected_labels, f"Wrong nav on {path}"
+            assert "Bandeja CIT" not in html.split("</aside>")[0]
+            assert "BANDEJA CIT" not in html.split("</aside>")[0]
+            assert f'href="{active_href}" aria-current="page"' in html, f"{active_href} not active on {path}"
+            assert 'class="hero"' in html
+            assert 'class="coast"' in html
+            assert "#ff783e" in html and "#84debd" in html
+            assert "Saltar al contenido" in html
+            assert 'class="mobile"' in html
+
+        # CIT detail preserves controls and structure
+        notice = client.get("/avisos/1").text
+        assert "Condiciones y datos" in notice
+        assert "Descripción y texto extraído" in notice
+        assert "Preparar correo" in notice
+        assert "Previsualizar correo" in notice
+        assert "Preparar un CV o borrador local nunca registra envío automático." in notice
+
+
+def test_inicio_and_buscar_share_opportunity_ficha_and_simplify_controls(tmp_path: Path, monkeypatch):
+    store, cit_db, catalog_db = _seed(tmp_path, vacancy_count=3)
+    monkeypatch.setenv("CIT_DB_PATH", str(cit_db))
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(catalog_db))
+    monkeypatch.setenv("JOBBOT_SEARCH_SOURCES", "cit,web")
+    app = cit_web.create_app(store, frozenset(), port=8766, start_workers=False)
+
+    with TestClient(app, base_url=ORIGIN) as client:
+        inicio = client.get("/inicio").text
+        assert "¿Qué trabajo buscás?" in inicio
+        assert "Localidad" in inicio
+        assert "Nuevas hoy" in inicio
+        assert "Guardadas" in inicio
+        assert "Postulaciones activas" in inicio
+        assert "Entrevistas" in inicio
+        assert "Accesos rápidos" not in inicio
+        # No reminders yet -> Próximas acciones hidden
+        assert "Próximas acciones" not in inicio
+        # Shared card order & neutral compatibility copy
+        for marker in (
+            "Ver oportunidad",
+            "Condiciones",
+            "Descripción",
+            "Requisitos",
+            "Compatibilidad",
+            "La falta de datos no implica rechazo ni probabilidad de selección.",
+            "Canal, CV y origen",
+        ):
+            assert marker in inicio
+        assert "compat-pill" in inicio
+        assert "score-pill low" not in inicio
+        assert inicio.index("Condiciones") < inicio.index("Descripción") < inicio.index("Requisitos") < inicio.index("Canal, CV y origen")
+
+        buscar = client.get("/buscar").text
+        assert "Explorar oportunidades" in buscar
+        assert "Vacantes (" in buscar and "Empresas (" in buscar
+        assert "Más filtros" in buscar
+        assert "Más filtros</summary>" in buscar  # collapsed by default
+        assert "Actualizar fuentes locales" in buscar
+        assert "compat-pill" in buscar
+        assert "La falta de datos no implica rechazo ni probabilidad de selección." in buscar
+        assert "Ver diagnóstico →" in buscar or "fuentes#diagnostico" in buscar
+
+        # Active secondary filter auto-opens Más filtros
+        filtered = client.get("/buscar?shift=Parcial").text
+        assert "<details class=\"disclosure\" style=\"margin:10px 0 0;background:transparent\" open>" in filtered
+
+
+def test_postulaciones_tabs_collapsible_manual_and_fuentes_diagnostico(tmp_path: Path, monkeypatch):
+    store, cit_db, catalog_db = _seed(tmp_path, vacancy_count=2)
+    monkeypatch.setenv("CIT_DB_PATH", str(cit_db))
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(catalog_db))
+    app = cit_web.create_app(store, frozenset(), port=8766, start_workers=False)
+
+    with TestClient(app, base_url=ORIGIN) as client:
+        seg = client.get("/seguimiento").text
+        for label in ("Por preparar", "Postuladas", "Entrevistas", "Finalizadas", "Archivadas"):
+            assert label in seg
+        for sec in ('href="/"', 'href="/telefono"', 'href="/presenciales"', 'href="/historial"', 'href="/descartados"'):
+            assert sec in seg
+        # Manual form collapsed initially
+        assert '<details class="disclosure">\n  <summary>+ Alta manual' in seg
+
+        # Error auto-opens manual form
+        csrf = _extract_csrf(seg)
+        err = client.post(
+            "/seguimiento",
+            data={"csrf": csrf, "operation_id": "op-err-1", "target_id": "", "kind": "espontanea", "employer": "X Demo", "state": "postulada"},
+            headers=HEADERS,
+        )
+        assert err.status_code == 422
+        assert '<details class="disclosure" open>\n  <summary>+ Alta manual' in err.text
+
+        # Fuentes & diagnostico anchor inside Configuración
+        fuentes = client.get("/fuentes").text
+        assert 'id="diagnostico"' in fuentes
+        assert 'href="/configuracion"' in fuentes
+        assert 'href="/fuentes" aria-current="page"' in fuentes
+        cfg = client.get("/configuracion").text
+        assert 'href="/fuentes#diagnostico"' in cfg
+        assert "Pesos de compatibilidad (avanzado)" in cfg
+
+        # Preparar keeps direct PDF links alongside collapsible embedded preview
+        prep = client.get("/preparar?profile=CV_Caja_Reposicion&role=Cajera&employer=Faro").text
+        assert "Abrir PDF ↗" in prep
+        assert "Descargar PDF" in prep
+        assert "Vista previa incrustada" in prep
+        assert "<iframe" in prep
+
+
+@pytest.mark.parametrize("count,long_names", [(0, False), (2, True), (20, False), (100, False)])
+def test_matrix_counts_and_long_names_render_cleanly(tmp_path: Path, monkeypatch, count: int, long_names: bool):
+    store, cit_db, catalog_db = _seed(tmp_path, vacancy_count=count, long_names=long_names)
+    monkeypatch.setenv("CIT_DB_PATH", str(cit_db))
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(catalog_db))
+    app = cit_web.create_app(store, frozenset(), port=8766, start_workers=False)
+
+    with TestClient(app, base_url=ORIGIN) as client:
+        for path in ("/inicio", "/buscar"):
+            resp = client.get(path)
+            assert resp.status_code == 200
+            assert "overflow-wrap: anywhere" in resp.text
+            assert "html, body { margin: 0; padding: 0; min-width: 0; overflow-x: hidden }" not in resp.text
+        if count == 0:
+            assert "Sin vacantes locales todavía" in client.get("/inicio").text
+            assert "Todavía no hay avisos locales" in client.get("/buscar").text
+        elif count == 100:
+            page1 = client.get("/buscar").text
+            assert "100 resultados" in page1
+            assert "Siguiente →" in page1
+            page2 = client.get("/buscar?page=2").text
+            assert "2 / 4" in page2
+        elif long_names:
+            text = client.get("/buscar").text
+            assert "Asociación Regional de Comerciantes Independientes" in text
+            assert "opp-title" in text
+
+
+def test_standalone_explorar_stays_isolated(tmp_path: Path, monkeypatch):
+    _seed(tmp_path, vacancy_count=2)
+    monkeypatch.setenv("CIT_DB_PATH", str(tmp_path / "cit.db"))
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(tmp_path / "catalog.db"))
+    with TestClient(search_web.create_search_app(), base_url=ORIGIN) as client:
+        routes = {(r.path, tuple(sorted(r.methods))) for r in client.app.routes}
+        assert routes == {("/", ("GET",)), ("/buscar", ("GET",)), ("/buscar/actualizar", ("POST",))}
+        html = client.get("/buscar").text
+        assert 'href="/seguimiento"' not in html
+        assert 'href="/historial"' not in html
+        assert 'href="/avisos/1"' not in html
+        assert 'id="fuentes"' in html
+
+
+def test_opp_quick_save_version_and_state_guards(tmp_path: Path, monkeypatch):
+    """opp-quick-save sends version=0 or tr.version, enables Guardar for new/nueva/revisada, protects others."""
+    from jobbot.db import tracking as real_tracking
+    from jobbot.search import search as real_search
+
+    store, cit_db, catalog_db = _seed(tmp_path, vacancy_count=2)
+    monkeypatch.setenv("CIT_DB_PATH", str(cit_db))
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(catalog_db))
+    app = cit_web.create_app(store, frozenset(), port=8766, start_workers=False)
+
+    tid = real_search("cajera", cit_path=cit_db)["items"][0]["target_id"]
+    with TestClient(app, base_url=ORIGIN) as client:
+        # Unsaved -> Guardar button with version=0
+        html = client.get("/buscar?q=cajera").text
+        assert 'class="opp-quick-save"' in html
+        assert 'name="version" value="0"' in html
+
+        # State revisada (version 1) -> Guardar still enabled with version=1, omits kind/employer/role
+        real_tracking.save_tracking(
+            tid,
+            {"operation_id": "op-rev-1", "kind": "vinculada", "employer": "Faro Demo", "role": "Cajera", "state": "revisada", "notes": "Revisada hoy"},
+        )
+        html = client.get("/buscar?q=cajera").text
+        idx = html.find('class="opp-quick-save"')
+        assert idx != -1
+        form = html[html.rfind("<form", 0, idx) : html.find("</form>", idx) + 7]
+        assert 'name="version" value="1"' in form
+        assert 'name="kind"' not in form
+        assert 'name="employer"' not in form
+        assert 'name="role"' not in form
+
+        # State postulada -> Guardar button hidden (protected from downgrade)
+        real_tracking.save_tracking(
+            tid,
+            {"operation_id": "op-post-1", "version": 1, "state": "postulada", "applied_on": "2026-12-27", "channel": "Correo"},
+        )
+        html = client.get("/buscar?q=cajera").text
+        assert 'class="opp-quick-save"' not in html
+        assert 'name="state"' not in html
+
+
+def test_inicio_simplification_activas_link_and_reminders_layout(tmp_path: Path, monkeypatch):
+    """Inicio omits obvious copy and duplicate 6-dest links; uses 2-col layout only with reminders."""
+    from jobbot.db import tracking as real_tracking
+    from jobbot.search import search as real_search
+
+    store, cit_db, catalog_db = _seed(tmp_path, vacancy_count=2)
+    monkeypatch.setenv("CIT_DB_PATH", str(cit_db))
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(catalog_db))
+    app = cit_web.create_app(store, frozenset(), port=8766, start_workers=False)
+
+    with TestClient(app, base_url=ORIGIN) as client:
+        html = client.get("/inicio").text
+        assert "Buscá oportunidades locales, guardalas y prepará tu CV" not in html
+        assert 'href="/seguimiento?state=activas"' in html
+        assert 'class="grid-2"' not in html
+        assert "Canales y vistas secundarias" in html
+        tail = html.split("Canales y vistas secundarias", 1)[1]
+        for main_href in ('href="/inicio"', 'href="/buscar"', 'href="/guardadas"', 'href="/seguimiento"', 'href="/curriculums"', 'href="/configuracion"'):
+            assert main_href not in tail
+        # Friendly source notice with folded technical details
+        assert "Ver detalles técnicos" in html
+        assert 'href="/fuentes#diagnostico"' in html
+
+        # With reminder -> 2-column grid-2 appears with Próximas acciones
+        tid = real_search("cajera", cit_path=cit_db)["items"][0]["target_id"]
+        real_tracking.save_tracking(
+            tid,
+            {"operation_id": "op-rem-311", "kind": "vinculada", "employer": "Faro Demo", "role": "Cajera", "state": "guardada", "reminder": "2027-01-05", "next_action": "Seguimiento"},
+        )
+        html_rem = client.get("/inicio").text
+        assert '<div class="grid-2">' in html_rem
+        assert "Próximas acciones" in html_rem
+        assert "2027-01-05" in html_rem
+
+        # Seguimiento marks state=activas active
+        act = client.get("/seguimiento?state=activas").text
+        assert 'href="/seguimiento?state=activas" aria-current="page"' in act
+
+
+def test_opportunity_card_filters_unsafe_urls_and_contextual_channel_actions(tmp_path: Path, monkeypatch):
+    """Card never emits javascript:/data: links and shows contextual action without sending."""
+    store, cit_db, catalog_db = _seed(tmp_path, vacancy_count=1)
+    monkeypatch.setenv("CIT_DB_PATH", str(cit_db))
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(catalog_db))
+    app = cit_web.create_app(store, frozenset(), port=8766, start_workers=False)
+
+    def fake_search(*_args, **_kwargs):
+        return {
+            "items": [
+                {
+                    "role": "Soporte",
+                    "employer": "Puerto Safe",
+                    "location": "Mar del Plata",
+                    "sources": ["ATICMA"],
+                    "status": "Vigente",
+                    "channels": ["Formulario"],
+                    "shift": "Completa",
+                    "profile": "CV_Soporte_IT",
+                    "profiles": ["CV_Soporte_IT"],
+                    "published": "2026-12-27",
+                    "detected": "2026-12-27",
+                    "days": 0,
+                    "review": False,
+                    "notice_id": None,
+                    "application_status": "",
+                    "target_id": "vac-safe-1",
+                    "score": 80,
+                    "reasons": [],
+                    "tracking": {},
+                    "origins": [
+                        {
+                            "source": "ATICMA",
+                            "reference": "A-1",
+                            "published": "2026-12-27",
+                            "detected": "2026-12-27",
+                            "modality": "Presencial",
+                            "until": "",
+                            "requirements": [],
+                            "evidence": "Vacante con formulario",
+                            "url": "javascript:alert(1)",
+                            "form": "https://puerto.example/form",
+                            "other_urls": ["data:text/html,<script>x</script>"],
+                        }
+                    ],
+                }
+            ],
+            "warnings": [],
+            "states": {},
+            "total": 1,
+            "jobs": 1,
+            "companies": 0,
+            "sources": 1,
+        }
+
+    monkeypatch.setattr(search_web, "search", fake_search)
+    with TestClient(app, base_url=ORIGIN) as client:
+        html = client.get("/buscar").text
+        assert "javascript:alert" not in html
+        assert "data:text/html" not in html
+        assert 'href="https://puerto.example/form"' in html
+        assert 'rel="noopener noreferrer"' in html
+        assert "Preparar postulación →" in html
+        assert "channel=Formulario" in html

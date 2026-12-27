@@ -1,7 +1,7 @@
 {% if dispatch_pause %}
-  <p class="muted-box quiet">
+  <div class="flash warn" role="status">
     {% if dispatch_pause.daily_limit_reached %}Se alcanzó el límite de {{ daily_limit }} intentos en 24 horas.
     {% else %}Pausa entre intentos de envío.{% endif %}
     La cola puede retomar a partir del <time>{{ (dispatch_pause.until * 1000000)|date }}</time>.
-  </p>
+  </div>
 {% endif %}

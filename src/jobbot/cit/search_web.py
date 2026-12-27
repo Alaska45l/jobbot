@@ -30,6 +30,8 @@ TRACKING_STATES = (
     "archivada",
 )
 APPLIED_STATES = frozenset({"postulada", "entrevista", "rechazada", "contratada"})
+ACTIVE_STATES = frozenset({"postulada", "entrevista"})
+FINAL_STATES = frozenset({"rechazada", "contratada"})
 STATE_LABELS = {
     "nueva": "Nueva",
     "revisada": "Revisada",
@@ -40,6 +42,8 @@ STATE_LABELS = {
     "rechazada": "Rechazada",
     "contratada": "Contratada",
     "archivada": "Archivada",
+    "activas": "Activas",
+    "finalizadas": "Finalizadas",
 }
 KIND_LABELS = {"vinculada": "Vinculada", "espontanea": "Espontánea"}
 REASON_LABELS = {
@@ -105,10 +109,17 @@ def read_tracking_safe(*, db_path: Path | None = None) -> tuple[list[dict] | Non
     if mod is None:
         return None, "Seguimiento local no disponible todavía en este backend."
     try:
-        rows = mod.list_tracking(**_db_kwargs(db_path))
-        return list(rows or []), ""
+        rows = list(mod.list_tracking(**_db_kwargs(db_path)) or [])
+        if any(not isinstance(row, dict) or not isinstance(row.get("target_id"), str)
+               or not row["target_id"] for row in rows):
+            raise ValueError("Seguimiento local inválido.")
+        return rows, ""
     except (sqlite3.Error, OSError, ValueError, RuntimeError):
-        return [], "No se pudo leer el seguimiento local."
+        return None, "No se pudo leer el seguimiento local."
+
+
+def tracking_by_target(records: list[dict] | None) -> dict[str, dict]:
+    return {rec["target_id"]: rec for rec in records or []}
 
 
 def read_profile_safe(*, db_path: Path | None = None) -> tuple[dict | None, str]:
@@ -196,8 +207,8 @@ async def parse_form_urlencoded(
 
 
 def _safe_next_path(raw: str, fallback: str) -> str:
-    if raw == "/fuentes":
-        return "/fuentes"
+    if raw in ("/fuentes", "/fuentes#diagnostico"):
+        return raw
     if raw == "/buscar" or raw.startswith("/buscar?"):
         return raw
     return fallback
@@ -239,6 +250,7 @@ def install_search(
         hide_expired: str = "",
         sort: str = "date",
         page: int = 1,
+        ok: str = "",
     ):
         if hide_expired not in ("", "1"):
             raise HTTPException(400, "Filtro de vencimiento inválido.")
@@ -275,6 +287,8 @@ def install_search(
             )
         except ValueError as exc:
             raise HTTPException(400, "Filtro inválido.") from exc
+        except (sqlite3.Error, OSError) as exc:
+            raise HTTPException(503, "No se pudo leer la búsqueda local.") from exc
         pages = max(1, (data["total"] + 24) // 25)
         page = max(1, min(page, pages))
         # Preserve exact item dicts returned by search() for CLI/web parity.
@@ -296,10 +310,7 @@ def install_search(
         if integrated:
             tracked, tracking_error = read_tracking_safe(db_path=tracking_db)
             tracking_available = tracked is not None
-            for rec in tracked or []:
-                tid = rec.get("target_id")
-                if tid:
-                    tracking_map[tid] = rec
+            tracking_map = tracking_by_target(tracked)
 
         return views.TemplateResponse(
             request=request,
@@ -323,6 +334,7 @@ def install_search(
                 tracking_available=tracking_available,
                 tracking_error=tracking_error,
                 tracking_map=tracking_map,
+                flash_ok="Oportunidad guardada." if ok else "",
                 tracking_states=TRACKING_STATES,
                 state_labels=STATE_LABELS,
                 reason_labels=REASON_LABELS,

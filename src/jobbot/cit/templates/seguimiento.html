@@ -1,85 +1,53 @@
 {% extends "shell.html" %}
-{% block title %}Seguimiento{% endblock %}
-{% block crumb %}seguimiento{% endblock %}
+{% block title %}Postulaciones{% endblock %}
+{% block crumb %}postulaciones{% endblock %}
 {% block content %}
+{% set open_manual = flash_err or conflict_record or draft.employer %}
 <div class="hero">
   {% include "coast.html" %}
-  <div class="eyebrow">// SEGUIMIENTO SQLITE LOCAL</div>
-  <h1>Seguimiento de postulaciones<em>_</em></h1>
-  <p>Separá postulaciones vinculadas a vacantes y espontáneas. Registrar manualmente exige fecha y canal cuando marcás Postulada.</p>
+  <div class="eyebrow">// POSTULACIONES</div>
+  <h1>Postulaciones<em>_</em></h1>
+  <p>Seguí cada oportunidad vinculada o espontánea en un solo lugar.</p>
 </div>
 
 {% if flash_ok %}<div class="flash ok" role="status">{{ flash_ok }}</div>{% endif %}
 {% if flash_err %}<div class="flash err" role="alert">{{ flash_err }}</div>{% endif %}
 {% if conflict_record %}
 <div class="flash warn" role="alert">
-  <strong>Conflicto de versión detectado.</strong> El registro cambió mientras editabas. Último estado guardado:
+  <strong>Conflicto de edición.</strong> El registro cambió mientras editabas. Último estado guardado:
   {{ state_labels.get(conflict_record.state, conflict_record.state) }} (v{{ conflict_record.version }}).
-  <a class="mint" href="/seguimiento/detalle?target_id={{ (conflict_record.target_id or '')|urlencode }}">Recargar detalle actualizado →</a>
+  <a class="mint" href="/seguimiento/detalle?target_id={{ (conflict_record.target_id or '')|urlencode }}">Recargar detalle →</a>
 </div>
 {% endif %}
 {% if tracking_error %}<div class="flash warn" role="status">{{ tracking_error }}</div>{% endif %}
 
-<div class="stats">
-  <div class="stat"><span><i>≡</i>Total</span><strong class="mint">{{ counts.total }}</strong></div>
-  <div class="stat"><span><i>▤</i>Vinculadas</span><strong>{{ counts.vinculada }}</strong></div>
-  <div class="stat"><span><i>▦</i>Espontáneas</span><strong>{{ counts.espontanea }}</strong></div>
-  <div class="stat"><span><i>↗</i>Postuladas</span><strong class="orange">{{ counts.postulada }}</strong></div>
-  <div class="stat"><span><i>★</i>Entrevistas</span><strong class="mint">{{ counts.entrevista }}</strong></div>
-</div>
+<nav class="tabs" aria-label="Estados de postulación">
+  <a href="/seguimiento{% if kind_filter %}?kind={{ kind_filter }}{% endif %}"{% if not state_filter %} aria-current="page"{% endif %}>Todas ({{ counts.total }})</a>
+  <a href="/seguimiento?state=por_preparar{% if kind_filter %}&amp;kind={{ kind_filter }}{% endif %}"{% if state_filter == 'por_preparar' %} aria-current="page"{% endif %}>Por preparar</a>
+  <a href="/seguimiento?state=activas{% if kind_filter %}&amp;kind={{ kind_filter }}{% endif %}"{% if state_filter == 'activas' %} aria-current="page"{% endif %}>Activas ({{ counts.postulada + counts.entrevista }})</a>
+  <a href="/seguimiento?state=postulada{% if kind_filter %}&amp;kind={{ kind_filter }}{% endif %}"{% if state_filter == 'postulada' %} aria-current="page"{% endif %}>Postuladas ({{ counts.postulada }})</a>
+  <a href="/seguimiento?state=entrevista{% if kind_filter %}&amp;kind={{ kind_filter }}{% endif %}"{% if state_filter == 'entrevista' %} aria-current="page"{% endif %}>Entrevistas ({{ counts.entrevista }})</a>
+  <a href="/seguimiento?state=finalizadas{% if kind_filter %}&amp;kind={{ kind_filter }}{% endif %}"{% if state_filter == 'finalizadas' %} aria-current="page"{% endif %}>Finalizadas</a>
+  <a href="/seguimiento?state=archivada{% if kind_filter %}&amp;kind={{ kind_filter }}{% endif %}"{% if state_filter == 'archivada' %} aria-current="page"{% endif %}>Archivadas</a>
+</nav>
 
-<div class="tabs" role="navigation" aria-label="Filtrar por tipo">
-  <a href="/seguimiento{% if state_filter %}?state={{ state_filter }}{% endif %}"{% if not kind_filter %} aria-current="page"{% endif %}>Todas ({{ counts.total }})</a>
+<div class="sub-links">
+  <span>Tipo:</span>
+  <a href="/seguimiento{% if state_filter %}?state={{ state_filter }}{% endif %}"{% if not kind_filter %} aria-current="page"{% endif %}>Todas</a>
   <a href="/seguimiento?kind=vinculada{% if state_filter %}&amp;state={{ state_filter }}{% endif %}"{% if kind_filter == 'vinculada' %} aria-current="page"{% endif %}>Vinculadas ({{ counts.vinculada }})</a>
   <a href="/seguimiento?kind=espontanea{% if state_filter %}&amp;state={{ state_filter }}{% endif %}"{% if kind_filter == 'espontanea' %} aria-current="page"{% endif %}>Espontáneas ({{ counts.espontanea }})</a>
-  {% for st in tracking_states %}
-  <a href="/seguimiento?state={{ st }}{% if kind_filter %}&amp;kind={{ kind_filter }}{% endif %}"{% if state_filter == st %} aria-current="page"{% endif %}>{{ state_labels[st] }}</a>
-  {% endfor %}
+  <span style="margin-left:auto">Canales CIT:</span>
+  <a href="/">Por revisar</a>
+  <a href="/telefono">Teléfono</a>
+  <a href="/presenciales">Presencial</a>
+  <a href="/historial">Historial</a>
+  <a href="/descartados">Descartados</a>
 </div>
 
-<div class="grid-2">
-  <section class="panel flush">
-    <div class="panel-head">
-      <h2>Registros ({{ items|length }})</h2>
-      <a class="mint" href="/buscar">Buscar vacantes →</a>
-    </div>
-    {% if items %}
-      {% for rec in items %}
-      <div class="list-row" data-nav-item tabindex="0">
-        <div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <strong>{% if rec.favorite %}★ {% endif %}{{ rec.role or rec.employer or 'Sin título' }}</strong>
-            <span class="tag {{ 'mint' if rec.state in ['postulada','entrevista','contratada'] else '' }}">{{ state_labels.get(rec.state, rec.state) }}</span>
-            <span class="tag {{ 'orange' if rec.kind == 'espontanea' else '' }}">{{ kind_labels.get(rec.kind, rec.kind) }}</span>
-            {% if rec.reminder %}<span class="tag amber">◷ {{ rec.reminder }}</span>{% endif %}
-          </div>
-          <small>
-            {{ rec.employer or 'Empresa sin informar' }}
-            {% if rec.applied_on %} · Postulada {{ rec.applied_on }}{% endif %}
-            {% if rec.channel %} · {{ rec.channel }}{% endif %}
-            {% if rec.cv %} · CV {{ rec.cv }}{% endif %}
-            {% if rec.version is defined %} · v{{ rec.version }}{% endif %}
-          </small>
-          {% if rec.next_action %}<p class="quiet" style="font-size:12px;margin-top:3px">Próximo paso: {{ rec.next_action }}</p>{% endif %}
-          {% if rec.notes %}<p class="quiet preserve" style="font-size:12px;margin-top:3px">{{ rec.notes }}</p>{% endif %}
-        </div>
-        <div class="btn-row">
-          <a class="btn btn-ghost btn-sm" href="/seguimiento/detalle?target_id={{ (rec.target_id or '')|urlencode }}">Editar / historial →</a>
-          <a class="btn btn-sm" href="/preparar?target_id={{ (rec.target_id or '')|urlencode }}&amp;role={{ (rec.role or '')|urlencode }}&amp;employer={{ (rec.employer or '')|urlencode }}&amp;channel={{ (rec.channel or '')|urlencode }}&amp;profile={{ (rec.cv or '')|urlencode }}">CV</a>
-        </div>
-      </div>
-      {% endfor %}
-    {% else %}
-      <div class="empty">
-        <h3>Sin registros en este filtro</h3>
-        <p>Cargá una postulación manual a la derecha o guardá una vacante desde Buscar.</p>
-      </div>
-    {% endif %}
-  </section>
-
-  <section class="panel">
-    <div class="panel-head"><h2>+ Alta manual</h2></div>
-    <p class="quiet" style="margin-bottom:12px">Usá este formulario para registrar una postulación vinculada o espontánea (no envía ningún mensaje).</p>
+<details class="disclosure"{% if open_manual %} open{% endif %}>
+  <summary>+ Alta manual (vinculada o espontánea)</summary>
+  <div class="disclosure-body">
+    <p class="quiet" style="margin-bottom:10px">Cargá una postulación hecha por tu cuenta. No envía ningún mensaje.</p>
     <form method="post" action="/seguimiento" data-guard-submit>
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="hidden" name="operation_id" value="{{ draft.operation_id }}">
@@ -136,12 +104,50 @@
         <input type="hidden" name="favorite" value="0">
         <label class="check-inline span-2"><input type="checkbox" name="favorite" value="1"{% if draft.favorite %} checked{% endif %}> Marcar como favorita</label>
       </div>
-      <p class="quiet" style="margin:10px 0">Si el estado es <strong>Postulada</strong>, <strong>Entrevista</strong>, <strong>Rechazada</strong> o <strong>Contratada</strong>, completá <strong>Fecha de postulación</strong> y <strong>Canal</strong>.</p>
+      <p class="quiet" style="margin:9px 0">Registrar <strong>Postulada</strong>, <strong>Entrevista</strong>, <strong>Rechazada</strong> o <strong>Contratada</strong> requiere fecha y canal.</p>
       <div class="btn-row">
         <button type="submit"{% if not tracking_available %} disabled{% endif %}>Guardar seguimiento</button>
         <span role="status" class="mint" hidden>Guardando…</span>
       </div>
     </form>
-  </section>
-</div>
+  </div>
+</details>
+
+<section class="panel flush">
+  <div class="panel-head">
+    <h2>Registros ({{ items|length }})</h2>
+    <a class="mint" href="/buscar">Explorar vacantes →</a>
+  </div>
+  {% if items %}
+    {% for rec in items %}
+    <div class="list-row" data-nav-item tabindex="0">
+      <div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <strong>{% if rec.favorite %}★ {% endif %}{{ rec.role or rec.employer or 'Sin título' }}</strong>
+          <span class="tag {{ 'mint' if rec.state in ['postulada','entrevista','contratada'] else '' }}">{{ state_labels.get(rec.state, rec.state) }}</span>
+          <span class="tag {{ 'orange' if rec.kind == 'espontanea' else '' }}">{{ kind_labels.get(rec.kind, rec.kind) }}</span>
+          {% if rec.reminder %}<span class="tag amber">◷ {{ rec.reminder }}</span>{% endif %}
+        </div>
+        <small style="display:block">
+          {{ rec.employer or 'Empresa sin informar' }}
+          {% if rec.applied_on %} · Postulada {{ rec.applied_on }}{% endif %}
+          {% if rec.channel %} · {{ rec.channel }}{% endif %}
+          {% if rec.cv %} · CV {{ rec.cv }}{% endif %}
+        </small>
+        {% if rec.next_action %}<p class="quiet" style="font-size:12px;margin-top:3px">Próxima acción: {{ rec.next_action }}</p>{% endif %}
+        {% if rec.notes %}<p class="quiet preserve" style="font-size:12px;margin-top:3px">{{ rec.notes }}</p>{% endif %}
+      </div>
+      <div class="btn-row">
+        <a class="btn btn-ghost btn-sm" href="/seguimiento/detalle?target_id={{ (rec.target_id or '')|urlencode }}">Editar / historial →</a>
+        <a class="btn btn-sm" href="/preparar?target_id={{ (rec.target_id or '')|urlencode }}&amp;role={{ (rec.role or '')|urlencode }}&amp;employer={{ (rec.employer or '')|urlencode }}&amp;channel={{ (rec.channel or '')|urlencode }}&amp;profile={{ (rec.cv or '')|urlencode }}">Preparar CV</a>
+      </div>
+    </div>
+    {% endfor %}
+  {% else %}
+    <div class="empty">
+      <h3>Sin registros en este filtro</h3>
+      <p>Usá el alta manual o guardá una oportunidad desde Explorar.</p>
+    </div>
+  {% endif %}
+</section>
 {% endblock %}

@@ -65,10 +65,11 @@ Objetivo diario en Mar del Plata. Primero buscar, explicar compatibilidad, guard
 
 ## JobBot 3.1.1 · 27/12/2026 · Finish Together
 - [x] Rama local feature/jobbot-3.1.1 desde 3d4ace2 con árbol limpio. Sin publicación, gastos, datos personales, red externa, trabajadores ni envíos. Sólo escenarios sintéticos aislados.
-- [ ] EN CURSO Investigación previa al código. LUNA documenta el recorrido 3.1 y prepara escenarios. NEON define jerarquía y navegación. ASTRA revisa personalmente en navegador. Falta localizar la captura de Alaska.
-- [ ] AUTORIZADA Una intervención de SONNET 5.5 sobre capturas, hasta cinco recomendaciones en 400 palabras, previa verificación de cuota incluida. OPUS en reserva.
-- [ ] AUTORIZADA HELIUM unifica plantillas y componentes. SOL mantiene rutas, estados y formularios. Inicio, Explorar, Guardadas, Postulaciones, Mis CV y Configuración. Mantener identidad, funciones y confirmación humana. Sin ampliar producto.
+- [x] Investigación previa al código. LUNA documenta el recorrido 3.1 y prepara escenarios. NEON define jerarquía y navegación. ASTRA revisa personalmente en navegador. Falta localizar la captura de Alaska.
+- [x] Una intervención de SONNET 5.5 sobre capturas, hasta cinco recomendaciones en 400 palabras, previa verificación de cuota incluida. OPUS en reserva.
+- [ ] EN CURSO HELIUM unifica plantillas y componentes. SOL mantiene rutas, estados y formularios. Inicio, Explorar, Guardadas, Postulaciones, Mis CV y Configuración. Mantener identidad, funciones y confirmación humana. Sin ampliar producto.
 - [ ] AUTORIZADA CARBON audita regresiones, integridad y seguridad. LUNA compara capturas y recorridos. ASTRA integra y revisa visualmente. Matriz 1920×1080, 1366×768, 390×844 y 360×800 con 0, 2, 20 y 100 vacantes, textos largos, datos incompletos y varias fuentes. Documentar límites sin dar por aprobadas vistas sin verificar.
 - [x] ASTRA reprodujo los cuatro conteos, verificó las capturas y recorrió las secciones en Browser a 1280×720 con 20 vacantes. Postulaciones abre la bandeja antigua. Se adopta la propuesta de NEON de seis destinos con seguimiento como vista principal de Postulaciones. Conservar rutas CIT y controles de confirmación.
 - [ ] BLOQUEADA Medición nativa en las cuatro resoluciones, sólo disponible 1280×720. Falta captura original de Alaska. La preparación local muestra el visor PDF, pero la previa de correo CIT requiere completar el perfil sintético antes de verificarla. Sin envíos.
-- [ ] EN CURSO Consulta visual única de SONNET 5.5 previa a implementación.
+- [x] Consulta única de SONNET cerrada. Adoptamos las cinco prioridades de diseño. La respuesta excedió el límite de 400 palabras. Sin segunda consulta.
+- [ ] EN CURSO Integrar ficha desplegable compartida de Inicio y Explorar para mantener criterios de búsqueda y contexto. Postulaciones abre /seguimiento y agrupa los canales e historial. SOL prepara datos y filtros, HELIUM las vistas. ASTRA revisará antes de confirmar cambios.

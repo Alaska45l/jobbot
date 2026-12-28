@@ -1,4 +1,5 @@
 {% extends "shell.html" %}
+{% from "pdf_viewer.html" import pdf_viewer %}
 {% block title %}Preparar postulación{% endblock %}
 {% block crumb %}preparar{% endblock %}
 {% block content %}
@@ -32,12 +33,6 @@
   <section class="panel">
     <div class="panel-head">
       <h2>1. CV y vista previa PDF</h2>
-      {% if pdf_url %}
-      <div class="btn-row">
-        <a class="btn btn-ghost btn-sm" href="{{ pdf_url }}" target="_blank" rel="noopener">Abrir PDF ↗</a>
-        <a class="btn btn-mint btn-sm" href="{{ pdf_url }}{% if selected_original_pdf %}?{% else %}&amp;{% endif %}descargar=true">Descargar PDF</a>
-      </div>
-      {% endif %}
     </div>
     {% if cv_warning %}<div class="flash warn" role="status">{{ cv_warning }}</div>{% endif %}
     <form method="get" action="/preparar" class="field-grid" style="margin-bottom:var(--space-3);align-items:end">
@@ -66,14 +61,8 @@
     <div class="flash warn" role="alert">
       Este CV está archivado y no genera nuevas vistas previas. Elegí otro perfil arriba o <a class="link-u" href="/curriculums">restauralo en Mis CV →</a>.
     </div>
-    {% elif pdf_url and not selected_original_pdf %}
-    <details class="disclosure" open style="margin-bottom:0">
-      <summary>Vista previa incrustada</summary>
-      <div class="disclosure-body">
-        <iframe class="pdf-frame" src="{{ pdf_url }}" title="Vista previa PDF de {{ selected_profile_title }}"></iframe>
-        <p class="quiet" style="margin-top:var(--space-2);font-size:var(--fs-xs)">En móvil, si no se muestra el visor, usá <a class="link-u" href="{{ pdf_url }}" target="_blank" rel="noopener">Abrir PDF ↗</a> o <strong>Descargar PDF</strong>.</p>
-      </div>
-    </details>
+    {% elif pdf_restricted or pdf_url %}
+    {{ pdf_viewer(url=pdf_url, title=selected_profile_title, kind=pdf_kind, version=pdf_version, restricted=pdf_restricted) }}
     {% endif %}
   </section>
 

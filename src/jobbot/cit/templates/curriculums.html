@@ -1,4 +1,5 @@
 {% extends "shell.html" %}
+{% from "pdf_viewer.html" import pdf_viewer %}
 {% block title %}Mis CV{% endblock %}
 {% block crumb %}mis cv{% endblock %}
 {% block content %}
@@ -165,18 +166,15 @@
     {% endif %}
   </section>
 
-  {% if preview_url %}
+  {% if preview_url or pdf_restricted %}
   <section class="panel" id="vista-previa">
     <div class="panel-head">
-      <h2>Vista previa PDF · {{ preview_title }}</h2>
+      <h2>Vista previa PDF{% if preview_title %} · {{ preview_title }}{% endif %}</h2>
       <div class="btn-row">
-        <a class="btn btn-ghost btn-sm" href="{{ preview_url }}" target="_blank" rel="noopener">Abrir PDF ↗</a>
-        <a class="btn btn-mint btn-sm" href="{{ preview_url }}?descargar=true">Descargar PDF</a>
         <a class="btn btn-ghost btn-sm" href="/curriculums">Cerrar</a>
       </div>
     </div>
-    <iframe class="pdf-frame" src="{{ preview_url }}" title="Vista previa PDF de {{ preview_title }}"></iframe>
-    <p class="quiet" style="margin-top:var(--space-2);font-size:var(--fs-xs)">Si no se muestra el visor incrustado, usá <a class="link-u" href="{{ preview_url }}" target="_blank" rel="noopener">Abrir PDF ↗</a> o <strong>Descargar PDF</strong>.</p>
+    {{ pdf_viewer(url=preview_url, title=preview_title, kind=pdf_kind, version=pdf_version, restricted=pdf_restricted) }}
   </section>
   {% endif %}
 
@@ -343,17 +341,15 @@
   <div class="flash" role="status">
     <strong>Modo catálogo.</strong> La gestión privada de CV locales no está configurada en esta instancia (<code>JOBBOT_CV_STORE_PATH</code>). Podés seguir previsualizando y usando los perfiles base del catálogo.
   </div>
-  {% if preview_url %}
+  {% if preview_url or pdf_restricted %}
   <section class="panel" id="vista-previa">
     <div class="panel-head">
-      <h2>Vista previa PDF · {{ preview_title }}</h2>
+      <h2>Vista previa PDF{% if preview_title %} · {{ preview_title }}{% endif %}</h2>
       <div class="btn-row">
-        <a class="btn btn-ghost btn-sm" href="{{ preview_url }}" target="_blank" rel="noopener">Abrir PDF ↗</a>
-        <a class="btn btn-mint btn-sm" href="{{ preview_url }}?descargar=true">Descargar PDF</a>
         <a class="btn btn-ghost btn-sm" href="/curriculums">Cerrar</a>
       </div>
     </div>
-    <iframe class="pdf-frame" src="{{ preview_url }}" title="Vista previa PDF de {{ preview_title }}"></iframe>
+    {{ pdf_viewer(url=preview_url, title=preview_title, kind=pdf_kind, version=pdf_version, restricted=pdf_restricted) }}
   </section>
   {% endif %}
 {% endif %}

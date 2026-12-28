@@ -804,7 +804,9 @@ def test_standalone_originals_are_enrolled_locally_and_opened_on_demand(tmp_path
             page = restarted.get("/preparar")
             assert f'value="{refs[1]}" selected' in page.text
             assert f'/curriculums/{refs[1]}/pdf?descargar=true' in page.text
-            assert "<iframe" not in page.text
+            assert f'src="/curriculums/{refs[1]}/pdf"' in page.text
+            assert "data-pdf-viewer" in page.text
+            assert "Original" in page.text
             explicit = restarted.get("/preparar", params={"profile": refs[0]})
             assert f'value="{refs[0]}" selected' in explicit.text
             # A newly placed PDF does not become authorized when refreshing the UI.
@@ -817,6 +819,14 @@ def test_standalone_originals_are_enrolled_locally_and_opened_on_demand(tmp_path
 
     with TestClient(app(), base_url=ORIGIN) as nonlocal_client:
         assert nonlocal_client.get(f"/curriculums/{refs[0]}/pdf").status_code == 403
+        restricted_cv = nonlocal_client.get("/curriculums", params={"preview": refs[0]})
+        assert restricted_cv.status_code == 200
+        assert "<iframe" not in restricted_cv.text
+        assert "data-pdf-restricted" in restricted_cv.text
+        restricted_prep = nonlocal_client.get("/preparar", params={"profile": refs[0]})
+        assert restricted_prep.status_code == 200
+        assert "<iframe" not in restricted_prep.text
+        assert "data-pdf-restricted" in restricted_prep.text
     with TestClient(app(), base_url=ORIGIN, client=("127.0.0.1", 12345)) as local_client:
         for ref, content in zip(refs, originals):
             pdf_url = f"/curriculums/{ref}/pdf"

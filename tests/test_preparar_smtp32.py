@@ -310,10 +310,18 @@ def test_preparar_builtin_full_flow_with_mocked_smtp(tmp_path, monkeypatch):
         assert "Asunto editado desde Preparar" in preview.text
         assert "Mensaje editado sintético." in preview.text
         assert "CV_Barista_Editado.pdf" in preview.text
+        assert f'src="{preview_url}/cv"' in preview.text
+        assert "data-pdf-viewer" in preview.text
+        assert "frame-src 'self'" in preview.headers["content-security-policy"]
 
         preview_pdf = client.get(f"{preview_url}/cv")
         assert preview_pdf.status_code == 200
         assert preview_pdf.content == pdf_bytes
+        assert "frame-ancestors 'self'" in preview_pdf.headers["content-security-policy"]
+        preview_dl = client.get(f"{preview_url}/cv?descargar=true")
+        assert preview_dl.status_code == 200
+        assert preview_dl.headers["content-disposition"] == 'attachment; filename="CV_Barista_Editado.pdf"'
+        assert "frame-ancestors 'none'" in preview_dl.headers["content-security-policy"]
 
         # Zero attempts before confirm
         assert not sent
@@ -455,12 +463,15 @@ def test_preparar_local_paired_and_original_pdfs_without_typst(tmp_path, monkeyp
         tracking_db=tracking_db, cv_store_path=cv_store, cv_local_catalog=catalog,
     )
 
-    # Non-loopback client cannot attach standalone original PDF
+    # Non-loopback client cannot view or attach standalone original PDF
     with TestClient(app, base_url=ORIGIN) as remote_client:
         prep_remote = remote_client.get(
             "/preparar",
             params={"target_id": tid_orig, "notice_id": str(nid_orig), "channel": "Correo", "profile": orig_ref},
         )
+        assert "<iframe" not in prep_remote.text
+        assert "data-pdf-restricted" in prep_remote.text
+        assert "127.0.0.1" in prep_remote.text
         remote_form = _forms(prep_remote.text, f"/avisos/{nid_orig}/preparar")[0]
         assert remote_form["disabled_submit"]
         remote_data = _fields(remote_form)
@@ -478,10 +489,14 @@ def test_preparar_local_paired_and_original_pdfs_without_typst(tmp_path, monkeyp
                 params={"target_id": tid, "notice_id": str(nid), "channel": "Correo", "profile": ref},
             )
             assert prep.status_code == 200
+            assert "data-pdf-viewer" in prep.text
+            assert f'class="pdf-frame" src="/curriculums/{ref}/pdf' in prep.text
+            assert "Original" in prep.text
             if is_orig:
-                assert "<iframe" not in prep.text
+                assert f'/curriculums/{ref}/pdf?descargar=true' in prep.text
             else:
                 assert f'/curriculums/{ref}/pdf' in prep.text
+            assert local_client.get(f"/curriculums/{ref}/pdf").content == expected_bytes
             form = _forms(prep.text, f"/avisos/{nid}/preparar")[0]
             assert not form["disabled_submit"]
             data = _fields(form)
@@ -491,8 +506,13 @@ def test_preparar_local_paired_and_original_pdfs_without_typst(tmp_path, monkeyp
             resp = local_client.post(f"/avisos/{nid}/preparar", data=data, headers=HEADERS, follow_redirects=False)
             assert resp.status_code == 303
             preview_url = resp.headers["location"]
+            preview_page = local_client.get(preview_url)
+            assert "data-pdf-viewer" in preview_page.text
+            assert f'src="{preview_url}/cv"' in preview_page.text
+            assert "Original" in preview_page.text
+            assert f"notice_id={nid}" in preview_page.text and f"profile={ref}" in preview_page.text
             assert local_client.get(f"{preview_url}/cv").content == expected_bytes
-            cform = _fields(_forms(local_client.get(preview_url).text, f"/avisos/{nid}/confirmar")[0])
+            cform = _fields(_forms(preview_page.text, f"/avisos/{nid}/confirmar")[0])
             assert local_client.post(f"/avisos/{nid}/confirmar", data=cform, headers=HEADERS, follow_redirects=False).status_code == 303
             assert local_client.post(f"/avisos/{nid}/confirmar", data=cform, headers=HEADERS, follow_redirects=False).status_code == 409
 

@@ -1,0 +1,28 @@
+{% macro pdf_viewer(url='', title='Documento PDF', kind='', version=none, restricted=false, download=true) %}
+  {% if restricted %}
+    <div class="flash warn" role="alert" data-pdf-restricted>
+      <strong>Acceso local restringido.</strong> Abrí JobBot en <code>127.0.0.1</code> para ver este PDF privado.
+    </div>
+  {% elif url %}
+    {% set dl_url = url ~ ('&' if '?' in url else '?') ~ 'descargar=true' %}
+    <div class="pdf-viewer" data-pdf-viewer>
+      <div class="pdf-viewer-bar">
+        <div class="pdf-viewer-meta">
+          <span>Vista previa incrustada</span>
+          {% if kind %}<span class="tag {{ 'mint' if kind == 'Original' else ('amber' if kind == 'Demostración' else '') }}">{{ kind }}</span>{% endif %}
+          {% if version is not none %}<span class="tag">v{{ version }}</span>{% endif %}
+        </div>
+        <div class="btn-row">
+          <a class="btn btn-ghost btn-sm" href="{{ url }}" target="_blank" rel="noopener">Abrir PDF ↗</a>
+          {% if download %}
+          <a class="btn btn-mint btn-sm" href="{{ dl_url }}">Descargar PDF</a>
+          {% endif %}
+        </div>
+      </div>
+      <iframe class="pdf-frame" src="{{ url }}" title="Vista previa PDF de {{ title }}"></iframe>
+      <p class="quiet" style="font-size:var(--fs-xs)">
+        Si tu navegador no muestra la vista previa incrustada, usá <a class="link-u" href="{{ url }}" target="_blank" rel="noopener">Abrir PDF ↗</a>{% if download %} o <strong>Descargar PDF</strong>{% endif %}.
+      </p>
+    </div>
+  {% endif %}
+{% endmacro %}

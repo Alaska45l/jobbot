@@ -82,6 +82,13 @@ def test_stopped_dispatch_does_not_queue_reviewed_pdf(tmp_path, monkeypatch):
         review = client.post(action + "/preparar", data=fields, headers=HEADERS, follow_redirects=False)
         assert review.status_code == 303
         url = review.headers["location"]
+        review_page = client.get(url)
+        assert review_page.status_code == 200
+        assert "data-pdf-viewer" in review_page.text
+        assert f'src="{url}/cv"' in review_page.text
+        assert "data-smtp-blocked" in review_page.text
+        assert "despachador SMTP está detenido" in review_page.text
+        assert _forms(review_page.text, action + "/confirmar")[0]["disabled_submit"]
         assert client.get(url + "/cv").content == content
         draft = store.preview(notice_id)
         confirmation = {"csrf": fields["csrf"], "token": draft["token"]}

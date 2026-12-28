@@ -2940,9 +2940,17 @@ def create_app(
         )
 
     @app.get("/avisos/{notice_id}/previa/{token}/cv")
-    def pdf(request: Request, notice_id: int, token: str):
+    def pdf(request: Request, notice_id: int, token: str, descargar: bool = False):
         draft = get_draft(request, notice_id, token)
-        return Response(draft["pdf"], media_type="application/pdf")
+        disposition = "attachment" if descargar else "inline"
+        raw_name = draft["filename"] or ""
+        stem = raw_name[:-4] if raw_name.lower().endswith(".pdf") else raw_name
+        filename = _safe_pdf_filename(draft["cv_ref"] or draft["profile"], stem)
+        return Response(
+            draft["pdf"],
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'{disposition}; filename="{filename}"'},
+        )
 
     @app.post("/avisos/{notice_id}/confirmar")
     async def confirm(request: Request, notice_id: int):

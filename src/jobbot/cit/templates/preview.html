@@ -1,26 +1,39 @@
 {% extends "base.html" %}
+{% from "pdf_viewer.html" import pdf_viewer %}
 {% block cit_title %}Vista previa{% endblock %}
 {% block main %}
-<p style="margin-bottom:var(--space-3)"><a class="back-link" href="/avisos/{{ notice.id }}">← Volver al aviso</a></p>
+<p style="margin-bottom:var(--space-3)"><a class="back-link" href="{{ edit_url or ('/avisos/' ~ notice.id) }}">← Volver a editar borrador</a></p>
 <div class="flash warn" role="status">
   <strong>Revisión humana obligatoria.</strong> Verificá destinatario, asunto, texto y PDF antes de confirmar el envío.
 </div>
-<section class="panel" style="max-width:56rem">
-  <div class="panel-head"><h2>Vista previa del correo</h2></div>
-  <dl class="facts" style="margin-bottom:12px">
-    <dt>De</dt><dd>{{ draft.sender }}</dd>
-    <dt>Para</dt><dd>{{ draft.recipient }}</dd>
-    <dt>Asunto</dt><dd>{{ draft.subject }}</dd>
-    <dt>Perfil</dt><dd>{{ profiles[draft.profile].title }}</dd>
-    {% if draft_cv_ref %}<dt>CV adjunto</dt><dd>{{ draft_cv_label }}</dd>{% endif %}
-    <dt>Adjunto</dt><dd><a class="link-u" href="/avisos/{{ notice.id }}/previa/{{ draft.token }}/cv" target="_blank" rel="noopener">{{ draft.filename }} ↗</a></dd>
-  </dl>
-  <p class="preserve muted-box" style="margin-bottom:var(--space-4)">{{ draft.body }}</p>
-  <form class="btn-row" method="post" action="/avisos/{{ notice.id }}/confirmar">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <input type="hidden" name="token" value="{{ draft.token }}">
-    <button type="submit">Confirmar envío</button>
-    <a class="btn btn-ghost" href="/avisos/{{ notice.id }}">Editar borrador</a>
-  </form>
-</section>
+{% if smtp_unavailable_reason %}
+<div class="flash warn" role="alert" data-smtp-blocked>
+  <strong>Envío SMTP no disponible:</strong> {{ smtp_unavailable_reason }}
+</div>
+{% endif %}
+<div class="grid-2">
+  <section class="panel">
+    <div class="panel-head"><h2>Vista previa del correo</h2></div>
+    <dl class="facts" style="margin-bottom:12px">
+      <dt>De</dt><dd>{{ draft.sender }}</dd>
+      <dt>Para</dt><dd>{{ draft.recipient }}</dd>
+      <dt>Asunto</dt><dd>{{ draft.subject }}</dd>
+      <dt>Perfil</dt><dd>{{ profiles[draft.profile].title }}</dd>
+      {% if draft_cv_ref %}<dt>CV adjunto</dt><dd>{{ draft_cv_label }}</dd>{% endif %}
+      <dt>Adjunto</dt><dd><a class="link-u" href="{{ pdf_url }}" target="_blank" rel="noopener">{{ draft.filename }} ↗</a></dd>
+    </dl>
+    <p class="preserve muted-box" style="margin-bottom:var(--space-4)">{{ draft.body }}</p>
+    <form class="btn-row" method="post" action="/avisos/{{ notice.id }}/confirmar">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="token" value="{{ draft.token }}">
+      <button type="submit"{% if smtp_unavailable_reason %} disabled{% endif %}>Confirmar envío</button>
+      <a class="btn btn-ghost" href="{{ edit_url or ('/avisos/' ~ notice.id) }}">Editar borrador</a>
+    </form>
+  </section>
+
+  <section class="panel" id="vista-previa-pdf">
+    <div class="panel-head"><h2>PDF adjunto a revisar</h2></div>
+    {{ pdf_viewer(url=pdf_url, title=draft.filename, kind=pdf_kind, version=pdf_version, restricted=pdf_restricted|default(false)) }}
+  </section>
+</div>
 {% endblock %}

@@ -65,7 +65,7 @@ from jobbot.cit.service import DAILY_LIMIT, SEND_INTERVAL, collect_forever, disp
 from jobbot.cit.source import allowed_url
 from jobbot.cit.store import MOVE_SECTIONS, Conflict, DiscardDecision, Store
 from jobbot.cv.builder import CVCompilationError, compilar_cv_dinamico
-from jobbot.cv.importer import CVImportError, MAX_DOCX_BYTES, MAX_PDF_BYTES, import_cv
+from jobbot.cv.importer import CVImportError, MAX_DOCX_BYTES, MAX_PDF_BYTES, import_cv, pdf_page_count
 from jobbot.cv.local_catalog import CatalogError, LocalCatalog, is_local_cv
 from jobbot.cv.manager import ManagerError, ProfileManager, VersionConflict
 from jobbot.cv.profiles import CONTACT, DEFAULT_SECTIONS, PROFILE_ALIASES, PROFILES, perfil_configurado
@@ -1979,7 +1979,9 @@ def create_app(
                 or cit_original_not_local
             )
         pdf_url = ""
-        pdf_restricted = not _allow_local_original(request, port) and (
+        pdf_pages: int | None = None
+        allow_local = _allow_local_original(request, port)
+        pdf_restricted = not allow_local and (
             selected_local_cv or selected_profile_managed or profile_configured
         )
         if not (selected_profile_archived or local_pdf_unavailable or pdf_restricted or explicit_managed_unavailable):
@@ -1988,6 +1990,11 @@ def create_app(
                 pdf_role = (cit_notice["role"] or resolved_role) if cit_email_mode else resolved_role
                 pdf_employer = (cit_notice["employer"] or resolved_employer) if cit_email_mode else resolved_employer
                 pdf_url += "?" + urlencode({"puesto": pdf_role[:120], "empresa": pdf_employer[:120]})
+            if selected_local_cv and local_catalog is not None:
+                try:
+                    pdf_pages = pdf_page_count(local_catalog.pdf(selected_profile, allow_original=allow_local))
+                except (CatalogError, FileNotFoundError, OSError):
+                    pdf_pages = None
         clean_return = safe_internal_return(return_to, "")
         back_url = clean_return or "/buscar"
         back_text = return_label(back_url)
@@ -2037,6 +2044,7 @@ def create_app(
             pdf_url=pdf_url,
             pdf_restricted=pdf_restricted,
             pdf_version=cv_version,
+            pdf_pages=pdf_pages,
             pdf_kind=("Original" if selected_local_cv else
                       "Versión editada" if selected_profile_managed or profile_configured else "Demostración"),
             tracking_available=tracked is not None,
@@ -2178,9 +2186,16 @@ def create_app(
                 preview_url = f"/curriculums/{preview_ref}/pdf"
                 preview_title = PROFILES[preview_ref].title
                 pdf_kind = "Versión editada" if perfil_configurado(preview_ref) else "Demostración"
-        pdf_restricted = bool(preview_url and pdf_kind != "Demostración" and not _allow_local_original(request, port))
+        allow_local = _allow_local_original(request, port)
+        pdf_restricted = bool(preview_url and pdf_kind != "Demostración" and not allow_local)
         if pdf_restricted:
             preview_url = ""
+        pdf_pages: int | None = None
+        if preview_url and is_local_cv(preview_ref) and local_catalog is not None:
+            try:
+                pdf_pages = pdf_page_count(local_catalog.pdf(preview_ref, allow_original=allow_local))
+            except (CatalogError, FileNotFoundError, OSError):
+                pdf_pages = None
 
         return view(
             request,
@@ -2212,6 +2227,7 @@ def create_app(
             preview_title=preview_title,
             pdf_kind=pdf_kind,
             pdf_version=pdf_version,
+            pdf_pages=pdf_pages,
             pdf_restricted=pdf_restricted,
             flash_ok=flash_ok,
             flash_err=flash_err,
@@ -2931,6 +2947,7 @@ def create_app(
             pdf_url=f"/avisos/{notice_id}/previa/{token}/cv",
             pdf_kind="Original" if is_local_cv(draft_cv_ref) else "Versión editada",
             pdf_version=None,
+            pdf_pages=pdf_page_count(draft["pdf"]),
             edit_url="/preparar?" + urlencode({
                 "target_id": draft["target_id"], "notice_id": notice_id, "channel": "Correo",
                 "profile": draft_cv_ref or draft["profile"],

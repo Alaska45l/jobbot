@@ -1,4 +1,4 @@
-{% macro pdf_viewer(url='', title='Documento PDF', kind='', version=none, restricted=false, download=true) %}
+{% macro pdf_viewer(url='', title='Documento PDF', kind='', version=none, pages=none, restricted=false, download=true) %}
   {% if restricted %}
     <div class="flash warn" role="alert" data-pdf-restricted>
       <strong>Acceso local restringido.</strong> Abrí JobBot en <code>127.0.0.1</code> para ver este PDF privado.
@@ -9,8 +9,14 @@
       <div class="pdf-viewer-bar">
         <div class="pdf-viewer-meta">
           <span>Vista previa incrustada</span>
+          {% if title %}<span class="pdf-viewer-name" data-pdf-name>{{ title }}</span>{% endif %}
           {% if kind %}<span class="tag {{ 'mint' if kind == 'Original' else ('amber' if kind == 'Demostración' else '') }}">{{ kind }}</span>{% endif %}
           {% if version is not none %}<span class="tag">v{{ version }}</span>{% endif %}
+          {% if pages is not none and pages >= 1 %}
+            <span class="tag" data-pdf-pages="{{ pages }}">{{ pages }} {{ 'página' if pages == 1 else 'páginas' }}</span>
+          {% else %}
+            <span class="tag" data-pdf-pages="unknown" aria-label="Cantidad de páginas no disponible">Páginas: —</span>
+          {% endif %}
         </div>
         <div class="btn-row">
           <a class="btn btn-ghost btn-sm" href="{{ url }}" target="_blank" rel="noopener">Abrir PDF ↗</a>

@@ -174,7 +174,7 @@
         <a class="btn btn-ghost btn-sm" href="/curriculums">Cerrar</a>
       </div>
     </div>
-    {{ pdf_viewer(url=preview_url, title=preview_title, kind=pdf_kind, version=pdf_version, restricted=pdf_restricted) }}
+    {{ pdf_viewer(url=preview_url, title=preview_title, kind=pdf_kind, version=pdf_version, pages=pdf_pages, restricted=pdf_restricted) }}
   </section>
   {% endif %}
 
@@ -349,7 +349,7 @@
         <a class="btn btn-ghost btn-sm" href="/curriculums">Cerrar</a>
       </div>
     </div>
-    {{ pdf_viewer(url=preview_url, title=preview_title, kind=pdf_kind, version=pdf_version, restricted=pdf_restricted) }}
+    {{ pdf_viewer(url=preview_url, title=preview_title, kind=pdf_kind, version=pdf_version, pages=pdf_pages, restricted=pdf_restricted) }}
   </section>
   {% endif %}
 {% endif %}

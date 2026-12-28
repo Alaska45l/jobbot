@@ -765,8 +765,13 @@ def test_standalone_originals_are_enrolled_locally_and_opened_on_demand(tmp_path
     catalog = LocalCatalog.for_checkout(root)
     run_open = os.open
 
+    allowed_pdfs: set[str] = set()
+
     def metadata_only(path, *args, **kwargs):
-        assert not os.fspath(path).endswith((".pdf", ".typ"))
+        name = os.fspath(path)
+        assert not name.endswith(".typ")
+        if name.endswith(".pdf"):
+            assert name in allowed_pdfs, f"Unexpected PDF open: {name}"
         return run_open(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
@@ -784,7 +789,9 @@ def test_standalone_originals_are_enrolled_locally_and_opened_on_demand(tmp_path
                 assert private not in page.text
             refs = [ref for ref, item in catalog.options().items() if item.get("standalone")]
             assert "<iframe" not in page.text
+            allowed_pdfs.update({paths[0].name})
             preview = client.get("/curriculums", params={"preview": refs[0]})
+            allowed_pdfs.clear()
             assert f'src="/curriculums/{refs[0]}/pdf"' in preview.text
             assert catalog.register_originals(paths, shared_typ=template)["pdfs_available"] == 2
             assert [ref for ref, item in catalog.options().items() if item.get("standalone")] == refs
@@ -801,13 +808,17 @@ def test_standalone_originals_are_enrolled_locally_and_opened_on_demand(tmp_path
                 **link, "typ": "ordinary.typ", "pdf": "preview/CV_excluded.pdf",
             }).status_code == 422
         with TestClient(app(), base_url=ORIGIN, client=("127.0.0.1", 12345)) as restarted:
+            allowed_pdfs.update({paths[1].name})
             page = restarted.get("/preparar")
+            allowed_pdfs.clear()
             assert f'value="{refs[1]}" selected' in page.text
             assert f'/curriculums/{refs[1]}/pdf?descargar=true' in page.text
             assert f'src="/curriculums/{refs[1]}/pdf"' in page.text
             assert "data-pdf-viewer" in page.text
             assert "Original" in page.text
+            allowed_pdfs.update({paths[0].name})
             explicit = restarted.get("/preparar", params={"profile": refs[0]})
+            allowed_pdfs.clear()
             assert f'value="{refs[0]}" selected' in explicit.text
             # A newly placed PDF does not become authorized when refreshing the UI.
             (source / "CV_late.pdf").write_bytes(b"%PDF-late")
@@ -815,7 +826,10 @@ def test_standalone_originals_are_enrolled_locally_and_opened_on_demand(tmp_path
             refresh = _field_dict(_forms(page.text, "/curriculums/actualizar-catalogo")[0])
             assert _post_form(restarted, "/curriculums/actualizar-catalogo", refresh).status_code == 303
             assert "PDF original 3" not in restarted.get("/curriculums").text
-            assert f'value="{refs[1]}" selected' in restarted.get("/preparar").text
+            allowed_pdfs.update({paths[1].name})
+            selected_page = restarted.get("/preparar")
+            allowed_pdfs.clear()
+            assert f'value="{refs[1]}" selected' in selected_page.text
 
     with TestClient(app(), base_url=ORIGIN) as nonlocal_client:
         assert nonlocal_client.get(f"/curriculums/{refs[0]}/pdf").status_code == 403

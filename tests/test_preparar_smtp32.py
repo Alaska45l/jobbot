@@ -966,3 +966,141 @@ def test_preparar_blocks_missing_explicit_or_saved_managed_cv(tmp_path, monkeypa
         local_only = client.get("/preparar", params={"profile": "pm-inexistente"})
         assert local_only.status_code == 200
         assert "se muestra el cv predeterminado" in local_only.text.lower()
+
+
+def _minimal_pdf(pages: int) -> bytes:
+    """Build a valid minimal PDF with the requested page count (for pdfinfo tests)."""
+    objs: list[bytes] = []
+    kids = " ".join(f"{3 + i} 0 R" for i in range(pages))
+    objs.append(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    objs.append(f"2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {pages} >>\nendobj\n".encode("ascii"))
+    for i in range(pages):
+        objs.append(
+            f"{3 + i} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>\nendobj\n".encode("ascii")
+        )
+    buf = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in objs:
+        offsets.append(len(buf))
+        buf.extend(obj)
+    xref = len(buf)
+    buf.extend(f"xref\n0 {len(offsets)}\n".encode("ascii"))
+    buf.extend(b"0000000000 65535 f \n")
+    for off in offsets[1:]:
+        buf.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    buf.extend(f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode("ascii"))
+    return bytes(buf)
+
+
+def test_pdf_viewer_shows_readable_name_and_page_count_across_three_views(tmp_path, monkeypatch):
+    from jobbot.cv.importer import pdf_page_count
+
+    two_page_pdf = _minimal_pdf(2)
+    invalid_pdf = b"%PDF-1.7\n%not-a-valid-pdf\n"
+    assert pdf_page_count(two_page_pdf) == 2
+    assert pdf_page_count(invalid_pdf) is None
+
+    store, tracking_db, cv_store, _excluded, _sent = _make_env(tmp_path, monkeypatch)
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    orig_dir = tmp_path / "originals"
+    orig_dir.mkdir()
+    valid_file = orig_dir / "CV_Dos_Paginas.pdf"
+    valid_file.write_bytes(two_page_pdf)
+    bad_file = orig_dir / "CV_Sin_Conteo.pdf"
+    bad_file.write_bytes(invalid_pdf)
+
+    inv_dir = tmp_path / "state" / "jobbot" / "cv-catalog"
+    inv_dir.mkdir(parents=True)
+    os.chmod(inv_dir, 0o700)
+    catalog = LocalCatalog(checkout, inv_dir / "catalog.json")
+    catalog.register_originals([valid_file, bad_file])
+    opts = catalog.options()
+    refs = list(opts.keys())
+    valid_ref, bad_ref = refs[0], refs[1]
+    valid_name = opts[valid_ref]["name"]
+
+    nid = _seed_notice(store, post_id="p-meta", text=f"Buscamos Barista\nEnviar CV a {RECIPIENT}\nAsunto: META-1")
+    tid = _target_id_for(store, tracking_db, nid)
+
+    monkeypatch.setattr(cit_web, "dispatch_forever", _idle_dispatch)
+    app = cit_web.create_app(
+        store, frozenset(), port=PORT, start_workers=False, manual_dispatch=True,
+        tracking_db=tracking_db, cv_store_path=cv_store, cv_local_catalog=catalog,
+    )
+
+    # Non-loopback stays blocked for originals and never leaks name/page count/iframe
+    with TestClient(app, base_url=ORIGIN) as remote_client:
+        assert remote_client.get(f"/curriculums/{valid_ref}/pdf").status_code == 403
+        for path, params in (
+            ("/curriculums", {"preview": valid_ref}),
+            ("/preparar", {"target_id": tid, "notice_id": str(nid), "channel": "Correo", "profile": valid_ref}),
+        ):
+            res = remote_client.get(path, params=params)
+            assert res.status_code == 200
+            assert "data-pdf-restricted" in res.text
+            assert "<iframe" not in res.text
+            assert "data-pdf-pages" not in res.text
+
+    # Loopback shows readable name and real page count in Mis CV, Preparar and SMTP review
+    with TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 12345)) as local_client:
+        mis_cv = local_client.get("/curriculums", params={"preview": valid_ref})
+        assert mis_cv.status_code == 200
+        assert f'data-pdf-name>{valid_name}</span>' in mis_cv.text
+        assert 'data-pdf-pages="2">2 páginas</span>' in mis_cv.text
+
+        prep = local_client.get(
+            "/preparar",
+            params={"target_id": tid, "notice_id": str(nid), "channel": "Correo", "profile": valid_ref},
+        )
+        assert prep.status_code == 200
+        assert f'data-pdf-name>{valid_name}</span>' in prep.text
+        assert 'data-pdf-pages="2">2 páginas</span>' in prep.text
+        assert local_client.get(f"/curriculums/{valid_ref}/pdf").content == two_page_pdf
+
+        form = _fields(_forms(prep.text, f"/avisos/{nid}/preparar")[0])
+        form.update(recipient=RECIPIENT, subject="Asunto META", body="Cuerpo META", filename="CV_Meta.pdf")
+        post = local_client.post(f"/avisos/{nid}/preparar", data=form, headers=HEADERS, follow_redirects=False)
+        assert post.status_code == 303
+        preview_url = post.headers["location"]
+
+        review = local_client.get(preview_url)
+        assert review.status_code == 200
+        assert f'data-pdf-name>{valid_name}</span>' in review.text
+        assert 'data-pdf-pages="2">2 páginas</span>' in review.text
+        assert local_client.get(f"{preview_url}/cv").content == two_page_pdf
+
+        # Undeterminable PDF never invents a page count
+        bad_cv = local_client.get("/curriculums", params={"preview": bad_ref})
+        assert bad_cv.status_code == 200
+        assert 'data-pdf-pages="unknown"' in bad_cv.text
+        assert "Páginas: —" in bad_cv.text
+        bad_prep = local_client.get(
+            "/preparar",
+            params={"target_id": tid, "notice_id": str(nid), "channel": "Correo", "profile": bad_ref},
+        )
+        assert bad_prep.status_code == 200
+        assert 'data-pdf-pages="unknown"' in bad_prep.text
+        assert "Páginas: —" in bad_prep.text
+
+        # Managed CV draft in SMTP review counts draft["pdf"] bytes directly
+        _pm, pm_ref = _make_profile_manager(cv_store)
+
+        async def compile_two_pages(*_args, **_kwargs):
+            return two_page_pdf
+
+        monkeypatch.setattr(application, "compilar_cv_dinamico", compile_two_pages)
+        monkeypatch.setattr(cit_web, "compilar_cv_dinamico", compile_two_pages)
+        m_prep = local_client.get(
+            "/preparar",
+            params={"target_id": tid, "notice_id": str(nid), "channel": "Correo", "profile": pm_ref},
+        )
+        assert m_prep.status_code == 200
+        m_form = _fields(_forms(m_prep.text, f"/avisos/{nid}/preparar")[0])
+        m_form.update(recipient=RECIPIENT, subject="Asunto MANAGED", body="Cuerpo MANAGED", filename="CV_Managed.pdf")
+        m_post = local_client.post(f"/avisos/{nid}/preparar", data=m_form, headers=HEADERS, follow_redirects=False)
+        assert m_post.status_code == 303
+        m_review = local_client.get(m_post.headers["location"])
+        assert m_review.status_code == 200
+        assert 'data-pdf-pages="2">2 páginas</span>' in m_review.text
+        assert local_client.get(f"{m_post.headers['location']}/cv").content == two_page_pdf

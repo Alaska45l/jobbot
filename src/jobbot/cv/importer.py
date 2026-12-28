@@ -32,6 +32,7 @@ from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
 
 MAX_PDF_BYTES = 10 * 1024 * 1024
+_MAX_PAGE_COUNT_BYTES = 25 * 1024 * 1024
 MAX_DOCX_BYTES = 5 * 1024 * 1024
 MAX_PDF_PAGES = 5
 MAX_TEXT_CHARS = 60_000
@@ -101,6 +102,26 @@ def _poppler(tool: str, args: list[str], data: bytes) -> bytes:
     if result.returncode != 0 or b"Syntax Error" in diagnostic:
         raise CVImportError("El PDF es inválido o no se pudo leer.")
     return extracted
+
+
+def pdf_page_count(data: bytes) -> int | None:
+    """Return the PDF page count using sandboxed local pdfinfo, or None if unavailable."""
+    if not isinstance(data, bytes) or not data or len(data) > _MAX_PAGE_COUNT_BYTES:
+        return None
+    if not re.match(rb"%PDF-\d\.\d", data):
+        return None
+    try:
+        info = _poppler("pdfinfo", ["-"], data)
+    except CVImportError:
+        return None
+    encrypted = re.findall(rb"^Encrypted:[ \t]+(yes|no)\b", info, re.MULTILINE)
+    if len(encrypted) != 1 or encrypted[0] == b"yes":
+        return None
+    pages = re.findall(rb"^Pages:[ \t]+([0-9]{1,9})[ \t]*$", info, re.MULTILINE)
+    if len(pages) != 1:
+        return None
+    count = int(pages[0])
+    return count if count >= 1 else None
 
 
 def _pdf(data: bytes) -> str:

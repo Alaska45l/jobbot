@@ -62,7 +62,7 @@
       Este CV está archivado y no genera nuevas vistas previas. Elegí otro perfil arriba o <a class="link-u" href="/curriculums">restauralo en Mis CV →</a>.
     </div>
     {% elif pdf_restricted or pdf_url %}
-    {{ pdf_viewer(url=pdf_url, title=selected_profile_title, kind=pdf_kind, version=pdf_version, restricted=pdf_restricted) }}
+    {{ pdf_viewer(url=pdf_url, title=selected_profile_title, kind=pdf_kind, version=pdf_version, pages=pdf_pages, restricted=pdf_restricted) }}
     {% endif %}
   </section>
 

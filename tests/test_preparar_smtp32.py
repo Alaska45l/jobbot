@@ -1024,6 +1024,22 @@ def test_pdf_viewer_shows_readable_name_and_page_count_across_three_views(tmp_pa
     tid = _target_id_for(store, tracking_db, nid)
 
     monkeypatch.setattr(cit_web, "dispatch_forever", _idle_dispatch)
+    real_local_pdf = catalog.pdf
+    real_page_count = cit_web.pdf_page_count
+
+    def _assert_off_loop(fn):
+        def wrapped(*args, **kwargs):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError(f"{fn.__name__} must run outside the event loop")
+            return fn(*args, **kwargs)
+        return wrapped
+
+    monkeypatch.setattr(catalog, "pdf", _assert_off_loop(real_local_pdf))
+    monkeypatch.setattr(cit_web, "pdf_page_count", _assert_off_loop(real_page_count))
     app = cit_web.create_app(
         store, frozenset(), port=PORT, start_workers=False, manual_dispatch=True,
         tracking_db=tracking_db, cv_store_path=cv_store, cv_local_catalog=catalog,
@@ -1111,12 +1127,19 @@ def test_typst_dynamic_preview_single_compile_pages_and_smtp_profile_version(tmp
     import subprocess
     from jobbot.cv.builder import CVCompilationError
 
-    # Produce a real 2-page PDF with Typst so pdfinfo validates genuine Typst output.
-    typ_src = tmp_path / "two_pages.typ"
-    typ_out = tmp_path / "two_pages.pdf"
-    typ_src.write_text("= CV Sintetico Pagina 1\n#pagebreak()\n= CV Sintetico Pagina 2\n", encoding="utf-8")
-    subprocess.run(["typst", "compile", str(typ_src), str(typ_out)], check=True)
-    typst_pdf = typ_out.read_bytes()
+    # Produce real 2-page and 1-page PDFs with Typst so pdfinfo validates genuine output.
+    typ2_src = tmp_path / "two_pages.typ"
+    typ2_out = tmp_path / "two_pages.pdf"
+    typ2_src.write_text("= CV Sintetico Pagina 1\n#pagebreak()\n= CV Sintetico Pagina 2\n", encoding="utf-8")
+    subprocess.run(["typst", "compile", str(typ2_src), str(typ2_out)], check=True)
+    two_page_pdf = typ2_out.read_bytes()
+
+    typ1_src = tmp_path / "one_page.typ"
+    typ1_out = tmp_path / "one_page.pdf"
+    typ1_src.write_text("= CV Sintetico Unica Pagina\n", encoding="utf-8")
+    subprocess.run(["typst", "compile", str(typ1_src), str(typ1_out)], check=True)
+    one_page_pdf = typ1_out.read_bytes()
+    assert one_page_pdf != two_page_pdf
 
     store, tracking_db, cv_store, _excluded, _sent = _make_env(tmp_path, monkeypatch)
     pm, pm_ref = _make_profile_manager(cv_store)
@@ -1139,12 +1162,27 @@ def test_typst_dynamic_preview_single_compile_pages_and_smtp_profile_version(tmp
     tid = _target_id_for(store, tracking_db, nid)
 
     calls = 0
+    current_pdf = two_page_pdf
+    clock = [1000.0]
+    monkeypatch.setattr(cit_web.time, "monotonic", lambda: clock[0])
 
     async def tracked_compile(*_args, **_kwargs):
         nonlocal calls
         calls += 1
-        return typst_pdf
+        return current_pdf
 
+    real_page_count = cit_web.pdf_page_count
+
+    def off_loop_page_count(data: bytes):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("pdf_page_count must run outside the event loop")
+        return real_page_count(data)
+
+    monkeypatch.setattr(cit_web, "pdf_page_count", off_loop_page_count)
     monkeypatch.setattr(application, "compilar_cv_dinamico", tracked_compile)
     monkeypatch.setattr(cit_web, "compilar_cv_dinamico", tracked_compile)
     monkeypatch.setattr(cit_web, "dispatch_forever", _idle_dispatch)
@@ -1183,8 +1221,8 @@ def test_typst_dynamic_preview_single_compile_pages_and_smtp_profile_version(tmp
         assert ">v2</span>" in mis_cv.text
         src_cv = _iframe_src(mis_cv.text)
         assert "?vista=" in src_cv
-        assert client.get(src_cv).content == typst_pdf
-        assert client.get(src_cv + "&descargar=true").content == typst_pdf
+        assert client.get(src_cv).content == two_page_pdf
+        assert client.get(src_cv + "&descargar=true").content == two_page_pdf
         assert calls == 1
 
         # 2) Preparar (managed): single compile, exact page count, iframe reuses exact bytes
@@ -1200,7 +1238,7 @@ def test_typst_dynamic_preview_single_compile_pages_and_smtp_profile_version(tmp
         assert ">v2</span>" in prep.text
         src_prep = _iframe_src(prep.text)
         assert "vista=" in src_prep
-        assert client.get(src_prep).content == typst_pdf
+        assert client.get(src_prep).content == two_page_pdf
         assert calls == 1
 
         # 3) Demo / catalog profile in Mis CV and Preparar: single compile each + page count
@@ -1210,7 +1248,7 @@ def test_typst_dynamic_preview_single_compile_pages_and_smtp_profile_version(tmp
         assert calls == 1
         assert 'data-pdf-pages="2">2 páginas</span>' in demo_cv.text
         src_demo_cv = _iframe_src(demo_cv.text)
-        assert client.get(src_demo_cv).content == typst_pdf
+        assert client.get(src_demo_cv).content == two_page_pdf
         assert calls == 1
 
         calls = 0
@@ -1219,7 +1257,7 @@ def test_typst_dynamic_preview_single_compile_pages_and_smtp_profile_version(tmp
         assert calls == 1
         assert 'data-pdf-pages="2">2 páginas</span>' in demo_prep.text
         src_demo_prep = _iframe_src(demo_prep.text)
-        assert client.get(src_demo_prep).content == typst_pdf
+        assert client.get(src_demo_prep).content == two_page_pdf
         assert calls == 1
 
         # 4) SMTP review shows real profile version (v2), NOT store_version
@@ -1233,17 +1271,68 @@ def test_typst_dynamic_preview_single_compile_pages_and_smtp_profile_version(tmp
         assert 'data-pdf-pages="2">2 páginas</span>' in review.text
         assert ">v2</span>" in review.text
         assert f">v{store_ver}</span>" not in review.text
-        assert client.get(f"{preview_url}/cv").content == typst_pdf
+        assert client.get(f"{preview_url}/cv").content == two_page_pdf
 
-        # Editing the profile invalidates both the SMTP draft and stale vista tokens
+        # 5) Edit profile so output changes from 2 pages to 1 page:
+        #    old vista MUST reject with 409 (never substitute 1-page PDF under 2-page bar);
+        #    direct URL without vista compiles current 1-page PDF;
+        #    reopening Preparar produces a fresh vista showing 1 página.
+        current_pdf = one_page_pdf
         pm.rename_profile(pm_id, "Barista Editado v3", expected_version=pm.snapshot()["version"])
         assert client.get(preview_url).status_code == 409
         assert client.get(f"{preview_url}/cv").status_code == 409
-        calls = 0
-        assert client.get(src_prep).content == typst_pdf
-        assert calls == 1  # stale vista evicted and recompiled
+        stale_edit = client.get(src_prep)
+        assert stale_edit.status_code == 409
+        assert "venció o el CV cambió" in stale_edit.text
+        assert one_page_pdf not in stale_edit.content
 
-        # 5) Real compilation error keeps unknown page count without inventing a value
+        calls = 0
+        direct = client.get(f"/curriculums/{pm_ref}/pdf")
+        assert direct.status_code == 200
+        assert direct.content == one_page_pdf
+        assert calls == 1
+
+        calls = 0
+        fresh_prep = client.get(
+            "/preparar",
+            params={"target_id": tid, "notice_id": str(nid), "channel": "Correo", "profile": pm_ref},
+        )
+        assert fresh_prep.status_code == 200
+        assert calls == 1
+        assert 'data-pdf-pages="1">1 página</span>' in fresh_prep.text
+        assert ">v3</span>" in fresh_prep.text
+        src_fresh = _iframe_src(fresh_prep.text)
+        assert client.get(src_fresh).content == one_page_pdf
+        assert calls == 1
+
+        # 6) TTL expiration without sleeping: old vista returns 409; reopening recovers without restart
+        clock[0] += 61.0
+        expired = client.get(src_fresh)
+        assert expired.status_code == 409
+        assert "venció o el CV cambió" in expired.text
+        assert client.get(f"/curriculums/{pm_ref}/pdf").content == one_page_pdf
+        recovered = client.get("/curriculums", params={"preview": pm_ref})
+        assert recovered.status_code == 200
+        assert 'data-pdf-pages="1">1 página</span>' in recovered.text
+        src_recovered = _iframe_src(recovered.text)
+        assert client.get(src_recovered).content == one_page_pdf
+
+        # 7) Cache eviction (>8 entries): evicted vista returns 409 (no substitution)
+        for idx in range(9):
+            client.get("/preparar", params={"profile": "CV_Barista", "employer": f"Empresa {idx}"})
+        evicted = client.get(src_recovered)
+        assert evicted.status_code == 409
+        assert "venció o el CV cambió" in evicted.text
+
+        # 8) Oversized PDF (>10 MiB cache limit) does NOT publish a page count tied to unretained bytes
+        current_pdf = two_page_pdf + b" " * (10 * 1024 * 1024)
+        oversized = client.get("/curriculums", params={"preview": pm_ref})
+        assert oversized.status_code == 200
+        assert "vista=" not in _iframe_src(oversized.text)
+        assert 'data-pdf-pages="unknown"' in oversized.text
+        assert "Páginas: —" in oversized.text
+
+        # 9) Real compilation error keeps unknown page count without inventing a value
         async def fail_compile(*_args, **_kwargs):
             raise CVCompilationError("Fallo simulado de Typst")
 

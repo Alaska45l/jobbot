@@ -893,6 +893,7 @@ def create_app(
     _PREVIEW_CACHE_MAX = 8
     _PREVIEW_CACHE_TTL = 60.0
     _PREVIEW_CACHE_MAX_BYTES = 10 * 1024 * 1024
+    _STALE_PREVIEW_MSG = "La vista previa venció o el CV cambió. Recargá Mis CV o Preparar para actualizar la vista previa."
 
     def _prune_pdf_previews(now: float) -> None:
         expired = [k for k, v in _pdf_previews.items() if v["expires_at"] <= now]
@@ -962,11 +963,14 @@ def create_app(
             pdf_bytes = await compilar_cv_dinamico(empresa or "Vista previa", [], **kwargs)
         except (CVCompilationError, OSError):
             return None, ""
-        pages = await asyncio.to_thread(pdf_page_count, pdf_bytes)
         token = _store_pdf_preview(
             code=code, puesto=puesto, empresa=empresa, pdf=pdf_bytes,
             filename=filename, store_version=store_version, private=private,
         )
+        if not token:
+            # Never publish a page count tied to bytes that were not retained.
+            return None, ""
+        pages = await asyncio.to_thread(pdf_page_count, pdf_bytes)
         return pages, token
 
     @asynccontextmanager
@@ -2080,7 +2084,10 @@ def create_app(
                     pdf_url += "?" + urlencode({"puesto": pdf_role[:120], "empresa": pdf_employer[:120]})
                 if local_catalog is not None:
                     try:
-                        pdf_pages = pdf_page_count(local_catalog.pdf(selected_profile, allow_original=allow_local))
+                        raw_pdf = await asyncio.to_thread(
+                            local_catalog.pdf, selected_profile, allow_original=allow_local,
+                        )
+                        pdf_pages = await asyncio.to_thread(pdf_page_count, raw_pdf)
                     except (CatalogError, FileNotFoundError, OSError):
                         pdf_pages = None
             else:
@@ -2310,11 +2317,8 @@ def create_app(
             preview_url = ""
         pdf_pages: int | None = None
         if preview_url:
-            if is_local_cv(preview_ref) and local_catalog is not None:
-                try:
-                    pdf_pages = pdf_page_count(local_catalog.pdf(preview_ref, allow_original=allow_local))
-                except (CatalogError, FileNotFoundError, OSError):
-                    pdf_pages = None
+            if is_local_cv(preview_ref):
+                pdf_pages = pdf_pages_override
             elif preview_url_override is not None:
                 preview_url = preview_url_override
                 pdf_pages = pdf_pages_override
@@ -2373,42 +2377,52 @@ def create_app(
         preview_ref = preview.strip()
         preview_url_override: str | None = None
         pdf_pages_override: int | None = None
-        if preview_ref and not is_local_cv(preview_ref):
+        if preview_ref:
             allow_local = _allow_local_original(request, port)
-            managed_id = _managed_cv_id(preview_ref)
-            if managed_id is not None and cv_manager is not None and allow_local:
-                try:
-                    render_data = await asyncio.to_thread(cv_manager.get_render_data, managed_id)
-                except (ManagerError, OSError):
-                    render_data = None
-                if render_data is not None:
+            if is_local_cv(preview_ref):
+                if allow_local and local_catalog is not None:
+                    try:
+                        raw_pdf = await asyncio.to_thread(
+                            local_catalog.pdf, preview_ref, allow_original=allow_local,
+                        )
+                        pdf_pages_override = await asyncio.to_thread(pdf_page_count, raw_pdf)
+                    except (CatalogError, FileNotFoundError, OSError):
+                        pdf_pages_override = None
+            else:
+                managed_id = _managed_cv_id(preview_ref)
+                if managed_id is not None and cv_manager is not None and allow_local:
+                    try:
+                        render_data = await asyncio.to_thread(cv_manager.get_render_data, managed_id)
+                    except (ManagerError, OSError):
+                        render_data = None
+                    if render_data is not None:
+                        pdf_pages_override, vista = await _compile_preview_pdf(
+                            code=preview_ref,
+                            puesto="",
+                            empresa="",
+                            render_data=render_data,
+                            store_version=render_data["store_version"],
+                            filename=_safe_pdf_filename(preview_ref, render_data.get("name", "")),
+                            private=True,
+                        )
+                        preview_url_override = (
+                            f"/curriculums/{preview_ref}/pdf?" + urlencode({"vista": vista})
+                            if vista else f"/curriculums/{preview_ref}/pdf"
+                        )
+                elif preview_ref in PROFILES and (allow_local or not perfil_configurado(preview_ref)):
                     pdf_pages_override, vista = await _compile_preview_pdf(
                         code=preview_ref,
                         puesto="",
                         empresa="",
-                        render_data=render_data,
-                        store_version=render_data["store_version"],
-                        filename=_safe_pdf_filename(preview_ref, render_data.get("name", "")),
-                        private=True,
+                        perfil_cv=preview_ref,
+                        store_version=None,
+                        filename=f"{preview_ref}.pdf",
+                        private=perfil_configurado(preview_ref),
                     )
                     preview_url_override = (
                         f"/curriculums/{preview_ref}/pdf?" + urlencode({"vista": vista})
                         if vista else f"/curriculums/{preview_ref}/pdf"
                     )
-            elif preview_ref in PROFILES and (allow_local or not perfil_configurado(preview_ref)):
-                pdf_pages_override, vista = await _compile_preview_pdf(
-                    code=preview_ref,
-                    puesto="",
-                    empresa="",
-                    perfil_cv=preview_ref,
-                    store_version=None,
-                    filename=f"{preview_ref}.pdf",
-                    private=perfil_configurado(preview_ref),
-                )
-                preview_url_override = (
-                    f"/curriculums/{preview_ref}/pdf?" + urlencode({"vista": vista})
-                    if vista else f"/curriculums/{preview_ref}/pdf"
-                )
         return _render_curriculums(
             request,
             edit_id=editar.strip(),
@@ -2707,11 +2721,13 @@ def create_app(
                 raise HTTPException(status, msg) from exc
             except OSError as exc:
                 raise HTTPException(503, "No se pudo leer el almacenamiento privado de CV.") from exc
-            cached = _take_pdf_preview(
-                vista, code=code, puesto=puesto[:120], empresa=empresa[:120],
-                current_store_version=render_data["store_version"], is_loopback=allow_local,
-            )
-            if cached is not None:
+            if vista:
+                cached = _take_pdf_preview(
+                    vista, code=code, puesto=puesto[:120], empresa=empresa[:120],
+                    current_store_version=render_data["store_version"], is_loopback=allow_local,
+                )
+                if cached is None:
+                    raise HTTPException(409, _STALE_PREVIEW_MSG)
                 pdf = cached["pdf"]
                 filename = cached["filename"]
             else:
@@ -2734,11 +2750,13 @@ def create_app(
             )
         if code not in PROFILES:
             raise HTTPException(404, "Perfil de CV inexistente.")
-        cached = _take_pdf_preview(
-            vista, code=code, puesto=puesto[:120], empresa=empresa[:120],
-            current_store_version=None, is_loopback=allow_local,
-        )
-        if cached is not None:
+        if vista:
+            cached = _take_pdf_preview(
+                vista, code=code, puesto=puesto[:120], empresa=empresa[:120],
+                current_store_version=None, is_loopback=allow_local,
+            )
+            if cached is None:
+                raise HTTPException(409, _STALE_PREVIEW_MSG)
             pdf = cached["pdf"]
             filename = cached["filename"]
         else:

@@ -124,3 +124,9 @@ Objetivo diario en Mar del Plata. Primero buscar, explicar compatibilidad, guard
 ### JobBot 3.2 · Piloto de autonomía del 28/12/2026
 - [x] JB-32-UX01/02/03 cerrados sobre 95296ea. CARBON revisó las nueve plantillas. SOL corrigió las seis observaciones y reportó renders sintéticos. ASTRA verificó las correcciones en código. NEON reportó 442 pruebas antes de las correcciones. No se repitió la suite.
 - Pendiente de validación visual posterior en escritorio y móvil. Evidencia en .tmp/piloto-autonomia/lote-status.json, pilot-9files-final.patch y piloto-metricas-20261228.csv. Sin desglose liquidado por ticket.
+
+## JobBot 3.3 · Auditoría de 7d8ef8b · 28/12/2026
+- [ ] EN CURSO P0 · SOL coordina visor privado y SMTP. Confirmadas la exclusión del original en preparar.html:69, la aserción inversa en test_preparar_smtp32.py:474 y tres enlaces sin notice_id.
+- [ ] AUTORIZADA P1 · Importación verificable de 12 perfiles en copia, editor Typst, fuentes, diagnóstico y OCR. Registrar correspondencia por contenido y dudas sin datos personales.
+- [ ] AUTORIZADA P2 · WhatsApp asistido y refinamiento integral según JobBot-DESIGN.md.
+- [ ] AUTORIZADA P3 · CARBON audita y LUNA valida con datos sintéticos desde Inicio, Explorar, Ficha, Guardadas, Postulaciones y detalle. Exigir primera página visible, edición que invalida revisión, adjunto idéntico, cero intentos antes de confirmar, uno simulado después y seguimiento sin duplicados. Validación visual en cinco anchos. Sin envíos reales ni cambios de producción.

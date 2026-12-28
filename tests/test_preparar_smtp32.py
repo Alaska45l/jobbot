@@ -493,7 +493,8 @@ def test_preparar_local_paired_and_original_pdfs_without_typst(tmp_path, monkeyp
             assert f'class="pdf-frame" src="/curriculums/{ref}/pdf' in prep.text
             assert "Original" in prep.text
             if is_orig:
-                assert f'/curriculums/{ref}/pdf?descargar=true' in prep.text
+                assert f'/curriculums/{ref}/pdf?vista=' in prep.text
+                assert 'descargar=true' in prep.text
             else:
                 assert f'/curriculums/{ref}/pdf' in prep.text
             assert local_client.get(f"/curriculums/{ref}/pdf").content == expected_bytes
@@ -1348,3 +1349,154 @@ def test_typst_dynamic_preview_single_compile_pages_and_smtp_profile_version(tmp
         assert err_prep.status_code == 200
         assert 'data-pdf-pages="unknown"' in err_prep.text
         assert "Páginas: —" in err_prep.text
+
+
+def test_local_linked_pdf_preview_rejects_replacement_and_expiry(tmp_path, monkeypatch):
+    import html as _html
+
+    two_page_pdf = _minimal_pdf(2)
+    one_page_pdf = _minimal_pdf(1)
+    assert two_page_pdf != one_page_pdf
+
+    store, tracking_db, cv_store, _excluded, _sent = _make_env(tmp_path, monkeypatch)
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "cv_pair.typ").write_text("// typ sintético", encoding="utf-8")
+    paired_file = checkout / "cv_pair.pdf"
+    paired_file.write_bytes(two_page_pdf)
+
+    orig_dir = tmp_path / "originals"
+    orig_dir.mkdir()
+    orig_file = orig_dir / "CV_Original_Remplazo.pdf"
+    orig_file.write_bytes(two_page_pdf)
+
+    inv_dir = tmp_path / "state" / "jobbot" / "cv-catalog"
+    inv_dir.mkdir(parents=True)
+    os.chmod(inv_dir, 0o700)
+    catalog = LocalCatalog(checkout, inv_dir / "catalog.json")
+    catalog.refresh()
+    catalog.register_originals([orig_file])
+    opts = catalog.options()
+    paired_ref = next(ref for ref, item in opts.items() if not item.get("standalone"))
+    orig_ref = next(ref for ref, item in opts.items() if item.get("standalone"))
+
+    nid = _seed_notice(store, post_id="p-loc-swap", text=f"Buscamos Barista\nEnviar CV a {RECIPIENT}\nAsunto: SWAP-1")
+    tid = _target_id_for(store, tracking_db, nid)
+
+    clock = [2000.0]
+    monkeypatch.setattr(cit_web.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(cit_web, "dispatch_forever", _idle_dispatch)
+
+    real_local_pdf = catalog.pdf
+    real_page_count = cit_web.pdf_page_count
+
+    def _assert_off_loop(fn):
+        def wrapped(*args, **kwargs):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError(f"{fn.__name__} must run outside the event loop")
+            return fn(*args, **kwargs)
+        return wrapped
+
+    monkeypatch.setattr(catalog, "pdf", _assert_off_loop(real_local_pdf))
+    monkeypatch.setattr(cit_web, "pdf_page_count", _assert_off_loop(real_page_count))
+
+    app = cit_web.create_app(
+        store, frozenset(), port=PORT, start_workers=False, manual_dispatch=True,
+        tracking_db=tracking_db, cv_store_path=cv_store, cv_local_catalog=catalog,
+    )
+
+    def _iframe_src(text: str) -> str:
+        m = re.search(r'<iframe[^>]+class="pdf-frame"[^>]+src="([^"]+)"', text)
+        assert m, "Expected pdf-frame iframe src"
+        return _html.unescape(m.group(1))
+
+    for ref, target_file in ((orig_ref, orig_file), (paired_ref, paired_file)):
+        target_file.write_bytes(two_page_pdf)
+        with TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 12345)) as local_client:
+            # 1) Mis CV & Preparar bind vista token to the 2-page PDF digest
+            mis_cv = local_client.get("/curriculums", params={"preview": ref})
+            assert mis_cv.status_code == 200
+            assert 'data-pdf-pages="2">2 páginas</span>' in mis_cv.text
+            src_cv = _iframe_src(mis_cv.text)
+            assert "vista=" in src_cv
+            assert local_client.get(src_cv).content == two_page_pdf
+            assert local_client.get(src_cv + "&descargar=true").content == two_page_pdf
+
+            prep = local_client.get(
+                "/preparar",
+                params={"target_id": tid, "notice_id": str(nid), "channel": "Correo", "profile": ref},
+            )
+            assert prep.status_code == 200
+            assert 'data-pdf-pages="2">2 páginas</span>' in prep.text
+            src_prep = _iframe_src(prep.text)
+            assert "vista=" in src_prep
+            assert local_client.get(src_prep).content == two_page_pdf
+            assert local_client.get(src_prep + "&descargar=true").content == two_page_pdf
+
+            # Non-loopback remains blocked even with a valid vista token
+            with TestClient(app, base_url=ORIGIN) as remote_client:
+                assert remote_client.get(src_cv).status_code == 403
+                assert remote_client.get(src_prep).status_code == 403
+                assert remote_client.get(f"/curriculums/{ref}/pdf").status_code == 403
+                blocked_cv = remote_client.get("/curriculums", params={"preview": ref})
+                assert "data-pdf-restricted" in blocked_cv.text and "<iframe" not in blocked_cv.text
+                blocked_prep = remote_client.get(
+                    "/preparar",
+                    params={"target_id": tid, "notice_id": str(nid), "channel": "Correo", "profile": ref},
+                )
+                assert "data-pdf-restricted" in blocked_prep.text and "<iframe" not in blocked_prep.text
+
+            # 2) Replace file on disk (2 pages -> 1 page):
+            #    old vista URLs (inline & download) MUST return 409, never serve 1-page replacement.
+            target_file.write_bytes(one_page_pdf)
+            for stale_url in (src_cv, src_cv + "&descargar=true", src_prep, src_prep + "&descargar=true"):
+                resp = local_client.get(stale_url)
+                assert resp.status_code == 409
+                assert "venció o el CV cambió" in resp.text
+                assert one_page_pdf not in resp.content
+
+            # Direct access without vista serves the current 1-page PDF
+            direct = local_client.get(f"/curriculums/{ref}/pdf")
+            assert direct.status_code == 200
+            assert direct.content == one_page_pdf
+
+            # Reloading Mis CV and Preparar refreshes vista and reports 1 página
+            mis_cv_new = local_client.get("/curriculums", params={"preview": ref})
+            assert mis_cv_new.status_code == 200
+            assert 'data-pdf-pages="1">1 página</span>' in mis_cv_new.text
+            src_cv_new = _iframe_src(mis_cv_new.text)
+            assert local_client.get(src_cv_new).content == one_page_pdf
+
+            prep_new = local_client.get(
+                "/preparar",
+                params={"target_id": tid, "notice_id": str(nid), "channel": "Correo", "profile": ref},
+            )
+            assert prep_new.status_code == 200
+            assert 'data-pdf-pages="1">1 página</span>' in prep_new.text
+            src_prep_new = _iframe_src(prep_new.text)
+            assert local_client.get(src_prep_new).content == one_page_pdf
+
+            # 3) TTL expiration (no real sleep): old vista rejects with 409; direct URL still works
+            clock[0] += 61.0
+            for exp_url in (src_cv_new, src_cv_new + "&descargar=true", src_prep_new, src_prep_new + "&descargar=true"):
+                resp = local_client.get(exp_url)
+                assert resp.status_code == 409
+                assert "venció o el CV cambió" in resp.text
+            assert local_client.get(f"/curriculums/{ref}/pdf").content == one_page_pdf
+
+            # Reload recovers cleanly without restart
+            recovered = local_client.get("/curriculums", params={"preview": ref})
+            assert 'data-pdf-pages="1">1 página</span>' in recovered.text
+            src_rec = _iframe_src(recovered.text)
+            assert local_client.get(src_rec).content == one_page_pdf
+
+            # 4) Withdrawal / deletion keeps 404 "ausente" message on both vista and direct URL
+            target_file.unlink()
+            for missing_url in (src_rec, f"/curriculums/{ref}/pdf"):
+                resp = local_client.get(missing_url)
+                assert resp.status_code == 404
+                assert "ausente" in resp.text.lower()

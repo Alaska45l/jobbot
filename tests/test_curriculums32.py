@@ -799,7 +799,7 @@ def test_standalone_originals_are_enrolled_locally_and_opened_on_demand(tmp_path
             allowed_pdfs.update({paths[0].name})
             preview = client.get("/curriculums", params={"preview": refs[0]})
             allowed_pdfs.clear()
-            assert f'src="/curriculums/{refs[0]}/pdf"' in preview.text
+            assert f'src="/curriculums/{refs[0]}/pdf?vista=' in preview.text
             assert catalog.register_originals(paths, shared_typ=template)["pdfs_available"] == 2
             assert [ref for ref, item in catalog.options().items() if item.get("standalone")] == refs
             default = next(
@@ -819,8 +819,9 @@ def test_standalone_originals_are_enrolled_locally_and_opened_on_demand(tmp_path
             page = restarted.get("/preparar")
             allowed_pdfs.clear()
             assert f'value="{refs[1]}" selected' in page.text
-            assert f'/curriculums/{refs[1]}/pdf?descargar=true' in page.text
-            assert f'src="/curriculums/{refs[1]}/pdf"' in page.text
+            assert f'/curriculums/{refs[1]}/pdf?vista=' in page.text
+            assert 'descargar=true' in page.text
+            assert f'src="/curriculums/{refs[1]}/pdf?vista=' in page.text
             assert "data-pdf-viewer" in page.text
             assert "Original" in page.text
             allowed_pdfs.update({paths[0].name})

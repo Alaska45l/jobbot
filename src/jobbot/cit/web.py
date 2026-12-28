@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+import hashlib
+import hmac
 import os
 import re
 import secrets
@@ -901,10 +903,12 @@ def create_app(
             _pdf_previews.pop(k, None)
 
     def _store_pdf_preview(
-        *, code: str, puesto: str, empresa: str, pdf: bytes,
-        filename: str, store_version: int | None, private: bool,
+        *, code: str, puesto: str, empresa: str, pdf: bytes | None = None,
+        digest: str = "", filename: str, store_version: int | None, private: bool,
     ) -> str:
-        if len(pdf) > _PREVIEW_CACHE_MAX_BYTES:
+        if pdf is not None and len(pdf) > _PREVIEW_CACHE_MAX_BYTES:
+            return ""
+        if pdf is None and not digest:
             return ""
         now = time.monotonic()
         token = secrets.token_urlsafe(24)
@@ -917,6 +921,7 @@ def create_app(
                 "puesto": puesto,
                 "empresa": empresa,
                 "pdf": pdf,
+                "digest": digest,
                 "filename": filename,
                 "store_version": store_version,
                 "private": private,
@@ -971,6 +976,26 @@ def create_app(
             # Never publish a page count tied to bytes that were not retained.
             return None, ""
         pages = await asyncio.to_thread(pdf_page_count, pdf_bytes)
+        return pages, token
+
+    async def _load_local_preview_pdf(
+        *, code: str, puesto: str, empresa: str, allow_local: bool,
+    ) -> tuple[int | None, str]:
+        if local_catalog is None or not allow_local:
+            return None, ""
+        try:
+            raw_pdf = await asyncio.to_thread(
+                local_catalog.pdf, code, allow_original=allow_local,
+            )
+        except (CatalogError, FileNotFoundError, OSError):
+            return None, ""
+        pages = await asyncio.to_thread(pdf_page_count, raw_pdf)
+        digest = hashlib.sha256(raw_pdf).hexdigest()
+        token = _store_pdf_preview(
+            code=code, puesto=puesto, empresa=empresa,
+            pdf=None, digest=digest, filename="cv-local.pdf",
+            store_version=None, private=True,
+        )
         return pages, token
 
     @asynccontextmanager
@@ -2078,18 +2103,23 @@ def create_app(
         if not (selected_profile_archived or local_pdf_unavailable or pdf_restricted or explicit_managed_unavailable):
             pdf_url = f"/curriculums/{selected_profile}/pdf"
             if selected_local_cv:
+                qparams = {}
+                pdf_role = ""
+                pdf_employer = ""
                 if not selected_original_pdf:
-                    pdf_role = (cit_notice["role"] or resolved_role) if cit_email_mode else resolved_role
-                    pdf_employer = (cit_notice["employer"] or resolved_employer) if cit_email_mode else resolved_employer
-                    pdf_url += "?" + urlencode({"puesto": pdf_role[:120], "empresa": pdf_employer[:120]})
-                if local_catalog is not None:
-                    try:
-                        raw_pdf = await asyncio.to_thread(
-                            local_catalog.pdf, selected_profile, allow_original=allow_local,
-                        )
-                        pdf_pages = await asyncio.to_thread(pdf_page_count, raw_pdf)
-                    except (CatalogError, FileNotFoundError, OSError):
-                        pdf_pages = None
+                    pdf_role = ((cit_notice["role"] or resolved_role) if cit_email_mode else resolved_role)[:120]
+                    pdf_employer = ((cit_notice["employer"] or resolved_employer) if cit_email_mode else resolved_employer)[:120]
+                    qparams = {"puesto": pdf_role, "empresa": pdf_employer}
+                pdf_pages, vista = await _load_local_preview_pdf(
+                    code=selected_profile,
+                    puesto=pdf_role,
+                    empresa=pdf_employer,
+                    allow_local=allow_local,
+                )
+                if vista:
+                    qparams["vista"] = vista
+                if qparams:
+                    pdf_url += "?" + urlencode(qparams)
             else:
                 pdf_role = ((cit_notice["role"] or resolved_role) if cit_email_mode else resolved_role)[:120]
                 pdf_employer = ((cit_notice["employer"] or resolved_employer) if cit_email_mode else resolved_employer)[:120]
@@ -2317,11 +2347,9 @@ def create_app(
             preview_url = ""
         pdf_pages: int | None = None
         if preview_url:
-            if is_local_cv(preview_ref):
-                pdf_pages = pdf_pages_override
-            elif preview_url_override is not None:
+            if preview_url_override is not None:
                 preview_url = preview_url_override
-                pdf_pages = pdf_pages_override
+            pdf_pages = pdf_pages_override
 
         return view(
             request,
@@ -2381,13 +2409,16 @@ def create_app(
             allow_local = _allow_local_original(request, port)
             if is_local_cv(preview_ref):
                 if allow_local and local_catalog is not None:
-                    try:
-                        raw_pdf = await asyncio.to_thread(
-                            local_catalog.pdf, preview_ref, allow_original=allow_local,
-                        )
-                        pdf_pages_override = await asyncio.to_thread(pdf_page_count, raw_pdf)
-                    except (CatalogError, FileNotFoundError, OSError):
-                        pdf_pages_override = None
+                    pdf_pages_override, vista = await _load_local_preview_pdf(
+                        code=preview_ref,
+                        puesto="",
+                        empresa="",
+                        allow_local=allow_local,
+                    )
+                    preview_url_override = (
+                        f"/curriculums/{preview_ref}/pdf?" + urlencode({"vista": vista})
+                        if vista else f"/curriculums/{preview_ref}/pdf"
+                    )
             else:
                 managed_id = _managed_cv_id(preview_ref)
                 if managed_id is not None and cv_manager is not None and allow_local:
@@ -2704,6 +2735,18 @@ def create_app(
                 raise HTTPException(404, "El PDF vinculado está ausente.") from None
             except (CatalogError, OSError):
                 raise HTTPException(422, "El PDF vinculado es inaccesible.") from None
+            if vista:
+                cached = _take_pdf_preview(
+                    vista, code=code, puesto=puesto[:120], empresa=empresa[:120],
+                    current_store_version=None, is_loopback=allow_local,
+                )
+                expected_digest = cached["digest"] if cached is not None else ""
+                actual_digest = hashlib.sha256(pdf).hexdigest()
+                if not expected_digest or not hmac.compare_digest(expected_digest, actual_digest):
+                    if cached is not None:
+                        with _pdf_previews_lock:
+                            _pdf_previews.pop(vista, None)
+                    raise HTTPException(409, _STALE_PREVIEW_MSG)
             disposition = "attachment" if descargar else "inline"
             return Response(
                 pdf, media_type="application/pdf",

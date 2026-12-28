@@ -34,11 +34,11 @@
 <div class="flash warn" role="status">Actualización desactivada. Definí <code>JOBBOT_SEARCH_SOURCES</code> al iniciar JobBot para habilitar los botones manuales.</div>
 {% endif %}
 
-<div class="card-grid" style="margin-bottom:14px">
+<div class="card-grid" style="margin-bottom:var(--space-4)">
   {% for src in all_sources %}
   {% set st = states.get(src) %}
   <article class="card">
-    <div class="panel-head" style="margin-bottom:2px">
+    <div class="panel-head" style="margin-bottom:0">
       <h3>{{ src }}</h3>
       <span class="tag {{ 'mint' if src in enabled else '' }}">{{ 'Habilitada' if src in enabled else 'Sólo lectura' }}</span>
     </div>
@@ -58,7 +58,7 @@
 <section id="diagnostico" class="panel">
   <div class="panel-head"><h2>Diagnóstico ({{ diag_warnings|length }})</h2></div>
   {% if diag_warnings %}
-    <ul style="display:grid;gap:6px">
+    <ul style="display:grid;gap:var(--space-2)">
       {% for w in diag_warnings %}<li class="warn">{{ w }}</li>{% endfor %}
     </ul>
   {% else %}

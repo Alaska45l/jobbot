@@ -2,7 +2,7 @@
 {% block title %}Detalle de postulación{% endblock %}
 {% block crumb %}postulaciones / detalle{% endblock %}
 {% block content %}
-<p style="margin-bottom:10px"><a class="back-link" href="{{ back_url }}">← {{ back_label }}</a></p>
+<p style="margin-bottom:var(--space-3)"><a class="back-link" href="{{ back_url }}">← {{ back_label }}</a></p>
 <header class="page-head">
   <div>
     <span class="eyebrow">{{ kind_labels.get(record.kind, record.kind or 'vinculada') }}</span>
@@ -89,7 +89,7 @@
         <input type="hidden" name="favorite" value="0">
         <label class="check-inline span-2"><input type="checkbox" name="favorite" value="1"{% if form_data.favorite %} checked{% endif %}> Marcar como favorita</label>
       </div>
-      <p class="quiet" style="margin:9px 0">Registrar <strong>Postulada</strong>, <strong>Entrevista</strong>, <strong>Rechazada</strong> o <strong>Contratada</strong> requiere fecha y canal.</p>
+      <p class="quiet" style="margin:var(--space-2) 0">Registrar <strong>Postulada</strong>, <strong>Entrevista</strong>, <strong>Rechazada</strong> o <strong>Contratada</strong> requiere fecha y canal.</p>
       <div class="btn-row">
         <button type="submit"{% if not tracking_available %} disabled{% endif %}>Guardar cambios</button>
         <span role="status" class="quiet" hidden>Guardando…</span>
@@ -108,7 +108,7 @@
           <small>{{ h.created_at or '' }}</small>
         </div>
         {% if h.channel or h.applied_on %}<small>{{ h.channel or '' }}{% if h.applied_on %} · Fecha {{ h.applied_on }}{% endif %}</small>{% endif %}
-        {% if h.notes %}<p class="quiet preserve" style="margin-top:4px;font-size:12px">{{ h.notes }}</p>{% endif %}
+        {% if h.notes %}<p class="quiet preserve" style="margin-top:var(--space-1);font-size:var(--fs-sm)">{{ h.notes }}</p>{% endif %}
       </li>
       {% endfor %}
     </ul>

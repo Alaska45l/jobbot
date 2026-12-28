@@ -24,7 +24,7 @@
   <a href="{{ link(section='companies', page=1) }}"{% if is_company %} aria-current="page"{% endif %}>Empresas ({{ companies }})</a>
 </nav>{% endif %}
 
-<form class="panel" method="get" action="/buscar" style="padding:10px 12px">
+<form class="panel search-panel" method="get" action="/buscar">
   <input type="hidden" name="section" value="{{ params.section }}">
   {% if discarded %}<input type="hidden" name="discarded" value="1">{% endif %}
   <div class="search-bar with-sort">
@@ -43,7 +43,7 @@
     <button type="submit">⌕ Buscar</button>
   </div>
 
-  <details class="disclosure" style="margin:10px 0 0;background:transparent"{% if has_extra_filters %} open{% endif %}>
+  <details class="disclosure disclosure-flat"{% if has_extra_filters %} open{% endif %}>
     <summary>Más filtros{% if has_extra_filters %} (activos){% endif %}</summary>
     <div class="disclosure-body">
       <div class="field-grid-3">
@@ -58,7 +58,7 @@
         </label>
         {% endfor %}
       </div>
-      <div class="btn-row" style="margin-top:10px;justify-content:space-between">
+      <div class="btn-row" style="margin-top:var(--space-3);justify-content:space-between">
         {% if not is_company %}
         <label class="check-inline"><input type="checkbox" name="hide_expired" value="1"{% if params.hide_expired %} checked{% endif %}> Ocultar vencidas</label>
         {% elif params.hide_expired %}
@@ -71,23 +71,27 @@
 </form>
 
 {% if (integrated and tracking_error) or warnings %}
-<div class="flash {{ 'err' if (integrated and tracking_error) else 'warn' }} notice-box" role="{{ 'alert' if (integrated and tracking_error) else 'status' }}">
-  <div class="notice-head">
-    <span class="notice-impact">
-      ▲ {% if integrated and tracking_error and warnings %}Resultados posiblemente incompletos: falló la lectura de seguimiento y hay avisos en fuentes locales.{% elif integrated and tracking_error %}No se pudo leer el seguimiento local; los estados y notas no están disponibles.{% else %}Resultados posiblemente incompletos ({{ warnings|length }} aviso{{ 's' if warnings|length != 1 else '' }} en fuentes locales).{% endif %}
-    </span>
-    <a class="notice-diag" href="{{ '/fuentes#diagnostico' if integrated else '#fuentes' }}">Ver diagnóstico →</a>
-  </div>
-  {% if (integrated and tracking_error) or warnings %}
-  <ul class="notice-reasons">
-    {% if integrated and tracking_error %}<li>{{ tracking_error }}</li>{% endif %}
-    {% for w in warnings %}
-      {% if not (integrated and w == tracking_error) %}<li>{{ w }}</li>{% endif %}
-    {% endfor %}
-  </ul>
-  {% else %}
-  <p class="quiet">Motivo no informado.</p>
-  {% endif %}
+{% set _warn_list = warnings or [] %}
+{% set _notice_reasons = [tracking_error] + (_warn_list|reject('equalto', tracking_error)|list) if integrated and tracking_error else _warn_list %}
+<div class="flash {{ 'err' if (integrated and tracking_error) else 'warn' }} notice-box notice-compact" role="{{ 'alert' if (integrated and tracking_error) else 'status' }}">
+  <details class="notice-details">
+    <summary class="notice-summary">
+      <span class="notice-impact">▲ {% if integrated and tracking_error and _warn_list %}Resultados posiblemente incompletos: falló la lectura de seguimiento y hay avisos en fuentes locales.{% elif integrated and tracking_error %}No se pudo leer el seguimiento local; los estados y notas no están disponibles.{% else %}Resultados posiblemente incompletos ({{ _warn_list|length }} aviso{{ 's' if _warn_list|length != 1 else '' }} en fuentes locales).{% endif %}</span>
+      <span class="notice-toggle-hint">Causas</span>
+    </summary>
+    <div class="notice-details-body">
+      {% if _notice_reasons %}
+      <ul class="notice-reasons">
+        {% for reason in _notice_reasons %}
+          <li>{{ reason }}</li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="quiet">Motivo no informado.</p>
+      {% endif %}
+      <a class="notice-diag" href="{{ '/fuentes#diagnostico' if integrated else '#fuentes' }}">Ver diagnóstico →</a>
+    </div>
+  </details>
 </div>
 {% endif %}
 
@@ -177,11 +181,10 @@
     <a class="btn btn-ghost btn-sm" href="/presenciales">Presencial</a>
     <a class="btn btn-ghost btn-sm" href="/historial">Historial</a>
     <a class="btn btn-ghost btn-sm" href="/descartados">Descartados</a>
-    <a class="btn btn-ghost btn-sm" href="/fuentes#diagnostico">Diagnóstico de fuentes</a>
   </div>
 </details>
 {% else %}
-<section id="fuentes" class="panel" style="margin-top:14px">
+<section id="fuentes" class="panel" style="margin-top:var(--space-4)">
   <div class="panel-head"><h2>Fuentes locales</h2></div>
   <p class="quiet">La búsqueda usa las copias locales. Las fechas desconocidas no acreditan vigencia.</p>
   {% if enabled %}<p>Actualización manual · {{ enabled|join(' · ') }}</p>{% else %}<p>Actualización desactivada. Definí JOBBOT_SEARCH_SOURCES al iniciar.</p>{% endif %}

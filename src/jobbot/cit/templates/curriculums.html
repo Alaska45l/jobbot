@@ -26,7 +26,7 @@
       <span>Contacto compartido{% if contact_data %} · {{ contact_data.nombre }} ({{ contact_data.email }}){% else %} · pendiente de configurar{% endif %}</span>
     </summary>
     <div class="disclosure-body">
-      <p class="quiet" style="margin-bottom:10px">Se usa en los CV que elijan el contacto compartido.</p>
+      <p class="quiet" style="margin-bottom:var(--space-3)">Se usa en los CV que elijan el contacto compartido.</p>
       <form method="post" action="/curriculums/contacto" data-guard-submit>
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <input type="hidden" name="expected_version" value="{{ store_version }}">
@@ -50,7 +50,7 @@
             <input name="github" maxlength="254" value="{{ contact_form.github }}" placeholder="github.com/usuario">
           </label>
         </div>
-        <div class="btn-row" style="margin-top:10px">
+        <div class="btn-row" style="margin-top:var(--space-3)">
           <button type="submit"{% if cv_store_error %} disabled{% endif %}>Guardar contacto compartido</button>
           <span role="status" class="quiet" hidden>Guardando…</span>
         </div>
@@ -74,7 +74,7 @@
         {% if not item.standalone and item.typ_status != 'available' %}<p class="quiet">Fuente Typst {{ status_labels[item.typ_status] }}.</p>{% endif %}
         {% if item.available %}
         <div class="btn-row">
-          <a class="btn btn-sm" href="/curriculums?preview={{ item.ref }}#vista-previa">Vista previa</a>
+          <a class="btn btn-ghost btn-sm" href="/curriculums?preview={{ item.ref }}#vista-previa">Vista previa</a>
           <a class="btn btn-ghost btn-sm" href="/preparar?profile={{ item.ref }}">Usar en Preparar</a>
           {% if item.ref != default_id %}
           <form method="post" action="/curriculums/local-predeterminado">
@@ -103,7 +103,7 @@
             <label>Archivo fuente .typ <input name="typ" required maxlength="4096"></label>
             <label>Archivo .pdf <input name="pdf" required maxlength="4096"></label>
           </div>
-          <div class="btn-row" style="margin-top:10px"><button type="submit">Vincular CV</button></div>
+          <div class="btn-row" style="margin-top:var(--space-3)"><button type="submit">Vincular CV</button></div>
         </form>
       </div>
     </details>
@@ -119,9 +119,9 @@
     <div class="card-grid">
       {% for rec in managed_active %}
       <article class="card">
-        <div class="panel-head" style="margin-bottom:2px">
+        <div class="panel-head" style="margin-bottom:0">
           <h3>{{ rec.name }}</h3>
-          <div style="display:flex;gap:5px;flex-wrap:wrap">
+          <div style="display:flex;gap:var(--space-1);flex-wrap:wrap">
             {% if rec.is_default %}<span class="tag mint">Predeterminado</span>{% endif %}
             <span class="tag">v{{ rec.version }}</span>
           </div>
@@ -129,7 +129,7 @@
         <p class="quiet" style="font-size:12px">{{ rec.profile.title }}</p>
         <small>Base: <code>{{ rec.profile.code }}</code></small>
         <div class="btn-row" style="margin-top:auto;padding-top:8px">
-          <a class="btn btn-sm" href="/curriculums?preview={{ rec.ref|urlencode }}#vista-previa">Vista previa</a>
+          <a class="btn btn-ghost btn-sm" href="/curriculums?preview={{ rec.ref|urlencode }}#vista-previa">Vista previa</a>
           <a class="btn btn-ghost btn-sm" href="/curriculums/{{ rec.ref }}/pdf" target="_blank" rel="noopener">Ver PDF ↗</a>
           <a class="btn btn-ghost btn-sm" href="/curriculums/{{ rec.ref }}/pdf?descargar=true">Descargar</a>
           <a class="btn btn-mint btn-sm" href="/preparar?profile={{ rec.ref|urlencode }}">Usar en borrador</a>
@@ -176,7 +176,7 @@
       </div>
     </div>
     <iframe class="pdf-frame" src="{{ preview_url }}" title="Vista previa PDF de {{ preview_title }}"></iframe>
-    <p class="quiet" style="margin-top:6px;font-size:11.5px">Si no se muestra el visor incrustado, usá <a class="link-u" href="{{ preview_url }}" target="_blank" rel="noopener">Abrir PDF ↗</a> o <strong>Descargar PDF</strong>.</p>
+    <p class="quiet" style="margin-top:var(--space-2);font-size:var(--fs-xs)">Si no se muestra el visor incrustado, usá <a class="link-u" href="{{ preview_url }}" target="_blank" rel="noopener">Abrir PDF ↗</a> o <strong>Descargar PDF</strong>.</p>
   </section>
   {% endif %}
 
@@ -195,7 +195,7 @@
             <input type="file" name="archivo" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" required>
           </label>
         </div>
-        <div class="btn-row" style="margin-top:10px">
+        <div class="btn-row" style="margin-top:var(--space-3)">
           <button type="submit"{% if cv_store_error %} disabled{% endif %}>Extraer borrador</button>
           <span role="status" class="quiet" hidden>Extrayendo…</span>
         </div>
@@ -209,13 +209,13 @@
       {% if import_draft %}
       <div class="flash warn" role="status" id="import-advertencias">
         <strong>Borrador extraído de {{ import_draft.kind }} (sin guardar):</strong>
-        <ul style="margin:6px 0 0 18px">
+        <ul style="margin:var(--space-2) 0 0 var(--space-4)">
           {% for warning in import_draft.warnings %}<li>{{ warning }}</li>{% endfor %}
         </ul>
       </div>
-      <div style="margin:10px 0 14px">
-        <label for="import-raw-text" style="display:block;font-size:12px;font-weight:700;margin-bottom:4px">Texto extraído (sólo referencia para copiar y revisar, no se guarda ni se envía)</label>
-        <textarea id="import-raw-text" readonly rows="8" style="width:100%;font-family:monospace;font-size:12px">{{ import_draft.text }}</textarea>
+      <div style="margin:var(--space-3) 0">
+        <label for="import-raw-text">Texto extraído (sólo referencia para copiar y revisar, no se guarda ni se envía)</label>
+        <textarea id="import-raw-text" readonly rows="8">{{ import_draft.text }}</textarea>
       </div>
       {% elif from_import %}
       <div class="flash warn" role="status">
@@ -280,15 +280,15 @@
             <input name="emphasis_text" maxlength="2000" value="{{ cv_form.emphasis_text }}" placeholder="atención, stock">
           </label>
         </div>
-        <div style="margin-top:10px">
-          <small style="display:block;margin-bottom:5px">Secciones visibles</small>
+        <div style="margin-top:var(--space-3)">
+          <small style="display:block;margin-bottom:var(--space-1)">Secciones visibles</small>
           <div style="display:flex;flex-wrap:wrap;gap:8px 16px">
             {% for key, label in section_options %}
             <label class="check-inline"><input type="checkbox" name="sections" value="{{ key }}"{% if key in cv_form.sections %} checked{% endif %}> {{ label }}</label>
             {% endfor %}
           </div>
         </div>
-        <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:8px 16px">
+        <div style="margin-top:var(--space-3);display:flex;flex-wrap:wrap;gap:var(--space-2) var(--space-4)">
           <label class="check-inline"><input type="checkbox" name="show_portfolio" value="1"{% if cv_form.show_portfolio %} checked{% endif %}> Mostrar portfolio</label>
           <label class="check-inline"><input type="checkbox" name="show_github" value="1"{% if cv_form.show_github %} checked{% endif %}> Mostrar GitHub</label>
           <label class="check-inline"><input type="checkbox" name="food_handling" value="1"{% if cv_form.food_handling %} checked{% endif %}> Manipulación de alimentos</label>
@@ -315,11 +315,11 @@
   <details class="disclosure">
     <summary>CV archivados ({{ managed_archived|length }})</summary>
     <div class="disclosure-body">
-      <p class="quiet" style="margin-bottom:10px">Los CV archivados se conservan para el historial de postulaciones y pueden restaurarse cuando quieras.</p>
+      <p class="quiet" style="margin-bottom:var(--space-3)">Los CV archivados se conservan para el historial de postulaciones y pueden restaurarse cuando quieras.</p>
       <div class="card-grid">
         {% for rec in managed_archived %}
         <article class="card">
-          <div class="panel-head" style="margin-bottom:2px">
+          <div class="panel-head" style="margin-bottom:0">
             <h3>{{ rec.name }}</h3>
             <span class="tag amber">Archivado</span>
           </div>
@@ -365,18 +365,18 @@
     <div class="card-grid">
       {% for item in items %}
       <article class="card">
-        <div class="panel-head" style="margin-bottom:2px">
+        <div class="panel-head" style="margin-bottom:0">
           <h3>{{ item.title }}</h3>
           <span class="tag {{ 'mint' if item.configured else 'amber' }}">{{ 'Configurado' if item.configured else 'Demo' }}</span>
         </div>
         <small>Código: <code>{{ item.code }}</code></small>
         {% if item.emphasis %}
-        <div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:2px">
+        <div style="display:flex;flex-wrap:wrap;gap:var(--space-1);margin-top:var(--space-1)">
           {% for kw in item.emphasis[:6] %}<span class="tag">{{ kw }}</span>{% endfor %}
         </div>
         {% endif %}
-        <div class="btn-row" style="margin-top:auto;padding-top:6px">
-          <a class="btn btn-sm" href="/curriculums/{{ item.code }}/pdf" target="_blank" rel="noopener">Ver PDF ↗</a>
+        <div class="btn-row" style="margin-top:auto;padding-top:var(--space-2)">
+          <a class="btn btn-ghost btn-sm" href="/curriculums/{{ item.code }}/pdf" target="_blank" rel="noopener">Ver PDF ↗</a>
           <a class="btn btn-ghost btn-sm" href="/curriculums/{{ item.code }}/pdf?descargar=true">Descargar</a>
           <a class="btn btn-mint btn-sm" href="/preparar?profile={{ item.code }}">Usar en borrador</a>
         </div>

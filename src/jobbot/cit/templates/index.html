@@ -7,9 +7,15 @@
 {% set inbox = section == 'avisos' %}
 {% set title = 'Por revisar' if inbox else sections[section][1] %}
 {% block cit_title %}{{ title }}{% endblock %}
+{% block extra_css %}
+    .stats-4.cit-stats-single { grid-template-columns: minmax(0, 1fr) }
+    @media (width > 820px) {
+      .stats-4.cit-stats-history { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+    }
+{% endblock %}
 {% block main %}
 {% if not archived %}
-<div class="stats-4">
+<div class="stats-4{% if history %} cit-stats-history{% elif not inbox %} cit-stats-single{% endif %}">
   {% if inbox %}
     <div class="stat"><span>Avisos totales</span><strong>{{ counts.total }}</strong></div>
     <div class="stat"><span>Por revisar</span><strong class="amber">{{ counts.review }}</strong></div>
@@ -27,13 +33,13 @@
 {% endif %}
 
 {% if inbox %}
-  <p class="quiet" style="margin-bottom:10px;font-size:12px">
+  <p class="quiet" style="margin-bottom:var(--space-3);font-size:var(--fs-sm)">
     <span class="orange">■</span> {% if automatic %}Envío automático · {{ automatic|length }} perfiles{% else %}Confirmación manual antes de enviar{% endif %}
   </p>
 {% endif %}
 
 {% if archived %}
-<p style="margin:0 0 10px"><a class="link-u" href="/buscar?discarded=1">Ver oportunidades descartadas de Explorar →</a></p>
+<p style="margin:0 0 var(--space-3)"><a class="link-u" href="/buscar?discarded=1">Ver oportunidades descartadas de Explorar →</a></p>
 {% endif %}
 
 {% include "dispatch_pause.html" %}
@@ -52,24 +58,25 @@
     <h2 id="inbox-title">{{ 'CV y dirección' if physical else 'Contacto telefónico' if phone else 'Correos enviados' if history else 'Avisos' }}</h2>
     <small>{{ notices|length }} en esta página</small>
   </div>
-  {% if notices %}
+{% set _cit_status = {'revision':'Por revisar','pendiente':'En cola','enviando':'Enviando','aceptado':'Postulada','rechazado':'Rechazada','incierto':'Envío incierto','borrador':'Borrador','obsoleto':'Obsoleto'} %}
+{% if notices %}
     {% for item in notices %}
     <article class="list-row" data-nav-item tabindex="0">
       <div>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <a href="/avisos/{{ item.id }}"><strong>{{ item.role or "Puesto por confirmar" }}</strong></a>
+        <div class="btn-row">
+          <strong>{{ item.role or "Puesto por confirmar" }}</strong>
           <span class="status-badge" data-status="{{ 'descartado' if archived else item.status or 'revision' }}">
-            {{ 'Enviado' if history else 'Descartado' if archived else item.status|capitalize if item.status else 'Por revisar' }}
+            {{ 'Enviado' if history else 'Descartado' if archived else _cit_status.get(item.status, item.status) if item.status else 'Por revisar' }}
           </span>
         </div>
-        <small style="display:block;margin-top:2px">
+        <small style="display:block;margin-top:var(--space-1)">
           {% if item.employer %}{{ item.employer }}{% endif %}
           {% set date = item.sent_at if history else item.published %}
           {% if date %}{% if item.employer %} · {% endif %}<time>{{ date|date }}</time>{% endif %}
         </small>
         <div class="opp-meta">
           {% if physical %}
-            <span class="tag">{{ item.delivery_address or 'Dirección por confirmar' }}</span>
+            <span class="tag tag-wrap">{{ item.delivery_address or 'Dirección por confirmar' }}</span>
             <span class="tag">{{ profiles[item.profile or fallback_profile].title }}</span>
             {% if not item.profile %}<span class="tag">Perfil sugerido</span>{% endif %}
           {% elif phone %}
@@ -80,12 +87,12 @@
             {% endif %}
             {% if item.whatsapp and item.phone %}<span class="tag mint">WhatsApp</span>{% endif %}
           {% elif history %}
-            <span class="tag">{{ item.queued_recipient }}</span>
-            {% if item.queued_subject %}<span class="tag">{{ item.queued_subject }}</span>{% endif %}
+            <span class="tag tag-wrap">{{ item.queued_recipient }}</span>
+            {% if item.queued_subject %}<span class="tag tag-wrap">{{ item.queued_subject }}</span>{% endif %}
           {% else %}
             {% if item.profile %}<span class="tag">{{ profiles[item.profile].title }}</span>{% else %}<span class="tag">Sin perfil detectado</span>{% endif %}
             {% if item.email_hint %}<span class="tag amber">Correo por verificar</span>
-            {% elif item.reason %}<span class="tag">{{ item.reason }}</span>{% endif %}
+            {% elif item.reason %}<span class="tag tag-wrap">{{ item.reason }}</span>{% endif %}
           {% endif %}
         </div>
       </div>
@@ -94,7 +101,7 @@
           {% if item.maps_url %}<a class="btn btn-ghost btn-sm" href="{{ item.maps_url }}" target="_blank" rel="noopener noreferrer">Ver en Google Maps ↗</a>{% endif %}
           <a class="btn btn-mint btn-sm" href="/avisos/{{ item.id }}/cv" target="_blank" rel="noopener">Ver PDF ↗</a>
         {% endif %}
-        <a class="btn btn-sm" href="/avisos/{{ item.id }}">Abrir ficha →</a>
+        <a class="btn btn-ghost btn-sm" href="/avisos/{{ item.id }}">Abrir ficha →</a>
         {{ notice_action(item, csrf) }}
       </div>
     </article>

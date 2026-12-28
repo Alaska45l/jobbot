@@ -36,11 +36,11 @@
         <input type="number" name="max_age_days" min="0" max="3650" step="1" value="{{ form.max_age_days }}">
       </label>
     </div>
-    <div class="field-grid" style="margin-top:10px">
+    <div class="field-grid" style="margin-top:var(--space-3)">
       <div class="span-2">
         <label for="profile-roles">Roles buscados (separados por comas)</label>
         <input id="profile-roles" name="roles" maxlength="500" value="{{ form.roles_text }}" placeholder="Caja, Reposición, Atención al cliente">
-        <div class="btn-row" style="margin-top:7px">
+        <div class="btn-row" style="margin-top:var(--space-2)">
           <small>Sugeridos:</small>
           {% for role in preset_roles %}
           <button type="button" class="btn-ghost btn-sm" data-role-chip="{{ role }}">+ {{ role }}</button>
@@ -88,7 +88,7 @@
   <details class="disclosure">
     <summary>Pesos de compatibilidad (avanzado)</summary>
     <div class="disclosure-body">
-      <p class="quiet" style="margin-bottom:9px">Valores entre 0 y 100. La falta de datos en un aviso no implica rechazo.</p>
+      <p class="quiet" style="margin-bottom:var(--space-2)">Valores entre 0 y 100. La falta de datos en un aviso no implica rechazo.</p>
       <div class="weight-grid">
         {% for key, label in weight_fields %}
         <label class="weight-box">{{ label }}

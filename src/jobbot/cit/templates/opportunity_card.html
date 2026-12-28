@@ -1,4 +1,22 @@
 {% from "override_form.html" import override_form %}
+{% macro origin_external_links(item) %}
+  {% set seen = namespace(urls=[], labels=[]) %}
+  {% set form_url = ((item.form or '')|trim).rstrip('/') %}
+  {% for href in [item.url, item.form] + (item.other_urls or []) %}
+    {% set clean_href = (href or '')|trim %}
+    {% set normalized_href = clean_href.rstrip('/') %}
+    {% if (clean_href.startswith('https://') or clean_href.startswith('http://')) and normalized_href not in seen.urls %}
+      {% set seen.urls = seen.urls + [normalized_href] %}
+      {% set address = clean_href.split('://', 1)[1].split('#', 1)[0].split('?', 1)[0].rstrip('/') %}
+      {% set address = address[4:] if address[:4]|lower == 'www.' else address %}
+      {% set label = 'Formulario externo' if normalized_href == form_url else ('Origen en ' ~ address if address else 'Origen externo') %}
+      {% set seen.labels = seen.labels + [label] %}
+      {% set occurrence = seen.labels.count(label) %}
+      <a href="{{ clean_href }}" target="_blank" rel="noopener noreferrer">{{ label }}{% if occurrence > 1 %} ({{ occurrence }}){% endif %} ↗</a>
+    {% endif %}
+  {% endfor %}
+{% endmacro %}
+
 {% macro opportunity_card(row, is_company=false, integrated=false, sections=None, tracking_available=false, tracking_map=None, csrf='', op_id_factory=None, return_url='/buscar', unknown='Sin informar', state_labels=None, reason_labels=None, tracking_states=None, index=1, shift_options=None, modality_options=None, channel_options=None) %}
 {% set _states = state_labels or {'nueva':'Nueva','revisada':'Revisada','guardada':'Guardada','por_preparar':'Por preparar','postulada':'Postulada','entrevista':'Entrevista','rechazada':'Rechazada','contratada':'Contratada','archivada':'Archivada'} %}
 {% set _reasons = reason_labels or {'cumplido':'Cumplido','incompatible':'No coincide','desconocido':'Sin dato','deseable':'Deseable'} %}
@@ -28,8 +46,19 @@
       <div class="opp-main">
         <span class="opp-title">{{ row.role or row.employer }}</span>
         <span class="opp-sub">
-          {{ row.employer if row.role else 'Sin puesto anunciado' }}{% if row.review %} · <em>Revisar coincidencia</em>{% endif %}
-          · {{ row.location or unknown }}{% if not is_company %} · {{ row.shift or unknown }}{% endif %} · {{ age_text }}{% if _ov %} · <span class="edited-mark">Editado manualmente</span>{% endif %}
+          {% set subtitle = [row.employer|default('', true)|trim] if row.role else ['Sin puesto'] %}
+          {% if row.review %}
+            {% set review %}<em>Revisar coincidencia</em>{% endset %}
+            {% set subtitle = subtitle + [review] %}
+          {% endif %}
+          {% if row.location and row.location != unknown %}{% set subtitle = subtitle + [row.location] %}{% endif %}
+          {% if not is_company and row.shift and row.shift != unknown %}{% set subtitle = subtitle + [row.shift] %}{% endif %}
+          {% set subtitle = subtitle + [age_text] %}
+          {% if _ov %}
+            {% set edited %}<span class="edited-mark">Editado manualmente</span>{% endset %}
+            {% set subtitle = subtitle + [edited] %}
+          {% endif %}
+          {{ subtitle|select|join(' · ') }}
         </span>
         {% if (integrated and tr_state) or (integrated and tr and tr.favorite) or row.status == 'Vencida' or (sections and row.application_status) %}
         <div class="opp-meta">
@@ -50,7 +79,7 @@
         {% if sc is number %}
           <span class="compat-pill{% if sc >= 70 %} high{% endif %}" title="Compatibilidad estimada según tus preferencias">{{ sc|int }}/100</span>
         {% else %}
-          <small class="quiet">—</small>
+          <span class="opp-score-empty" aria-label="Sin puntaje">—</span>
         {% endif %}
       </div>
     </div>
@@ -62,7 +91,7 @@
         <div class="opp-detail-head-main">
           <h3 class="opp-detail-role">{{ row.role or row.employer }}</h3>
           <p class="opp-detail-employer">
-            {{ row.employer if row.role else 'Empresa sin puesto anunciado' }}{% if row.location %} · {{ row.location }}{% endif %}{% if not is_company and row.shift %} · {{ row.shift }}{% endif %}
+            {{ row.employer if row.role else 'Sin empresa informada' if not row.employer else row.employer }}
           </p>
         </div>
         {% if detail_href %}
@@ -70,11 +99,8 @@
         {% endif %}
       </div>
     </header>
-    {% if sc is number or row.status == 'Vencida' or row.discarded or (integrated and tr_state) or (integrated and tr and tr.favorite) or _ov %}
+    {% if row.status == 'Vencida' or row.discarded or (integrated and tr_state) or (integrated and tr and tr.favorite) or _ov %}
     <div class="opp-detail-tags opp-meta">
-      {% if sc is number %}
-        <span class="compat-pill{% if sc >= 70 %} high{% endif %}" title="Compatibilidad estimada según tus preferencias">{{ sc|int }}/100</span>
-      {% endif %}
       {% if row.status == 'Vencida' %}<span class="tag red">▲ Vencida</span>{% endif %}
       {% if row.discarded %}<span class="tag amber">■ Descartada</span>{% endif %}
       {% if integrated and tr_state %}<span class="tag mint">● {{ _states.get(tr_state, tr_state) }}</span>{% endif %}
@@ -131,21 +157,26 @@
     </section>
 
     <details class="disclosure" style="margin-bottom:0">
-      <summary>Compatibilidad{% if sc is number %} · {{ sc|int }}/100{% endif %}</summary>
+      <summary>Compatibilidad</summary>
       <div class="disclosure-body">
-        <p class="quiet" style="margin-bottom:8px;font-size:11.5px">El puntaje compara el aviso con tus preferencias. No predice si te van a contratar. La falta de datos no implica rechazo ni probabilidad de selección.</p>
+        <p class="quiet" style="margin-bottom:var(--space-2);font-size:var(--fs-xs)">El puntaje compara el aviso con tus preferencias. No predice si te van a contratar. La falta de datos no implica rechazo ni probabilidad de selección.</p>
         {% if row.uncertain_title %}<p>Revisá el puesto en el aviso original. Omitimos el puntaje porque la lectura es incierta.</p>{% endif %}
         {% if rs %}
-        <ul class="reasons">
+        <div class="reasons-table" role="table" aria-label="Desglose de compatibilidad">
+          <div class="reasons-head" role="row">
+            <span role="columnheader">Estado</span>
+            <span role="columnheader">Criterio</span>
+            <span role="columnheader">Descripción</span>
+          </div>
           {% for reason in rs %}
           {% set rstatus = reason.status|default('desconocido') %}
-          <li>
-            <span class="pill {{ rstatus }}">{{ _reasons.get(rstatus, rstatus) }}</span>
-            <strong>{{ reason.criterion|default('') }}</strong>
-            <span>{{ reason.detail|default('') }}</span>
-          </li>
+          <div class="reasons-row" role="row">
+            <span role="cell"><span class="pill {{ rstatus }}">{{ _reasons.get(rstatus, rstatus) }}</span></span>
+            <strong role="cell" class="reasons-criterion">{{ reason.criterion|default('') }}</strong>
+            <span role="cell" class="reasons-detail">{{ reason.detail|default('') }}</span>
+          </div>
           {% endfor %}
-        </ul>
+        </div>
         {% else %}
         <p class="quiet">Todavía no hay criterios detallados para esta oportunidad.</p>
         {% endif %}
@@ -164,9 +195,7 @@
         <div><strong>{{ item.source }}</strong> · {{ item.reference or 'Sin referencia' }}</div>
         <div class="origin-links">
           {% if sections and item.notice_id %}<a href="/avisos/{{ item.notice_id }}" data-return-to="{{ item_return_url }}">Gestionar aviso →</a>{% endif %}
-          {% for href in [item.url, item.form] + (item.other_urls or []) %}
-            {% if href and (href.startswith('https://') or href.startswith('http://')) %}<a href="{{ href }}" target="_blank" rel="noopener noreferrer">{{ 'Formulario externo' if href==item.form else 'Origen externo' }} ↗</a>{% endif %}
-          {% endfor %}
+          {{ origin_external_links(item) }}
         </div>
       </div>
       {% endfor %}
@@ -185,7 +214,7 @@
           <a class="btn{% if not tr_locked %} btn-ghost{% endif %} btn-sm" href="/seguimiento/detalle?target_id={{ tid|urlencode }}" data-return-to="{{ item_return_url }}">Ver seguimiento e historial →</a>
         {% endif %}
         {% if show_discard_btn %}
-        <form method="post" action="/oportunidades/descarte" class="discard-form" style="margin:0;display:inline-flex;align-items:center;gap:6px" data-guard-submit>
+        <form method="post" action="/oportunidades/descarte" class="discard-form btn-row" style="margin:0" data-guard-submit>
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <input type="hidden" name="operation_id" value="{{ op_id_factory() }}">
           <input type="hidden" name="target_id" value="{{ tid }}">
@@ -215,7 +244,7 @@
         <input type="hidden" name="next" value="{{ item_return_url }}">
         <input type="hidden" name="version" value="{{ tr.version if (tr and tr.version is defined and tr.version is not none) else 0 }}">
         {% if tr_locked %}
-          <div style="padding-bottom:5px"><small>Estado actual</small> <span class="tag mint">● {{ _states.get(tr_state, tr_state) }}</span></div>
+          <div style="padding-bottom:var(--space-1)"><small>Estado actual</small> <span class="tag mint">● {{ _states.get(tr_state, tr_state) }}</span></div>
         {% else %}
         <input type="hidden" name="edit_state" value="1">
         <label>Estado
@@ -230,7 +259,7 @@
           <textarea name="notes" rows="2" maxlength="8000" placeholder="Opcional">{{ tr.notes if tr and tr.notes else '' }}</textarea>
         </label>
         <input type="hidden" name="favorite" value="0">
-        <label class="check-inline" style="flex:0;padding-bottom:6px"><input type="checkbox" name="favorite" value="1"{% if tr and tr.favorite %} checked{% endif %}> Favorita</label>
+        <label class="check-inline"><input type="checkbox" name="favorite" value="1"{% if tr and tr.favorite %} checked{% endif %}> Favorita</label>
         <button type="submit" class="btn-mint btn-sm">Guardar cambios</button>
         <span role="status" class="quiet" hidden>Guardando…</span>
       </form>

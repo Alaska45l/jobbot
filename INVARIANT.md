@@ -120,3 +120,7 @@ Objetivo diario en Mar del Plata. Primero buscar, explicar compatibilidad, guard
 ### JobBot 3.2 · Revisión visual de Inicio y Explorar
 - [x] 28/12 · ASTRA aprobó el alcance renderizado tras la revalidación de LUNA y la revisión independiente de CARBON. Inicio con seis vacantes sintéticas y JavaScript activo pasó de 2 a 6 filas completas a 1440 × 900 y de 0 a 2 a 320 × 844. En ambas vistas a 980 × 720 la cabecera adaptativa dejó accesibles Preparar postulación y Corregir datos extraídos. Evidencia local en .tmp/jobbot-design-after/README.md y focus-*.png.
 - Alcance sin verificar: zoom real al 200 %, tacto físico y carga demorada. Observaciones menores sobre avisos en Explorar, contraste de bordes y acciones en Guardadas.
+
+### JobBot 3.2 · Piloto de autonomía del 28/12/2026
+- [x] JB-32-UX01/02/03 cerrados sobre 95296ea. CARBON revisó las nueve plantillas. SOL corrigió las seis observaciones y reportó renders sintéticos. ASTRA verificó las correcciones en código. NEON reportó 442 pruebas antes de las correcciones. No se repitió la suite.
+- Pendiente de validación visual posterior en escritorio y móvil. Evidencia en .tmp/piloto-autonomia/lote-status.json, pilot-9files-final.patch y piloto-metricas-20261228.csv. Sin desglose liquidado por ticket.

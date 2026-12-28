@@ -90,7 +90,7 @@
 <section class="inicio-top-section" style="min-width:0">
   <div class="panel-head inicio-list-title">
     <h2>Vacantes prioritarias</h2>
-    <div class="btn-row" style="gap:10px">
+    <div class="btn-row" style="gap:var(--space-3)">
       {% if reminders %}
         <a class="link-u rem-link" href="#proximas-acciones">Próximas acciones ({{ reminder_count|default(reminders|length) }}) ↓</a>
       {% endif %}
@@ -168,12 +168,12 @@
   <summary>Canales y vistas secundarias</summary>
   <div class="disclosure-body btn-row">
     <a class="btn btn-ghost btn-sm" href="/buscar?section=companies">Empresas</a>
-    <a class="btn btn-ghost btn-sm" href="/fuentes">Fuentes</a>
     <a class="btn btn-ghost btn-sm" href="/">Por revisar</a>
     <a class="btn btn-ghost btn-sm" href="/telefono">Teléfono</a>
     <a class="btn btn-ghost btn-sm" href="/presenciales">Presencial</a>
     <a class="btn btn-ghost btn-sm" href="/historial">Historial</a>
     <a class="btn btn-ghost btn-sm" href="/descartados">Descartados</a>
+    <a class="btn btn-ghost btn-sm" href="/fuentes">Fuentes</a>
   </div>
 </details>
 {% endblock %}

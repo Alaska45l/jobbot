@@ -212,7 +212,8 @@ def test_listing_quick_save_and_detail_discard_restore(env):
     assert discard_form["inside_details"]
 
     # CSS declares the touch target size for quick controls.
-    assert "min-height: 44px" in buscar.text
+    assert "--control-h-touch: 44px" in buscar.text
+    assert "min-height: var(--control-h-touch)" in buscar.text
     assert ".opp-quick-bar .btn" in buscar.text
     assert 'class="coast"' not in buscar.text
     assert "#ff783e" in buscar.text and "#84debd" in buscar.text

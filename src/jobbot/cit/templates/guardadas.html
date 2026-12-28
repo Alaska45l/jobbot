@@ -33,7 +33,7 @@
     {% set guard_return = '/guardadas?filtro=' ~ filtro ~ '#' ~ row_id %}
     <div class="list-row" id="{{ row_id }}" data-target-id="{{ rec.target_id or '' }}" data-nav-item tabindex="0">
       <div>
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        <div style="display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap">
           <strong>{% if rec.favorite %}★ {% endif %}{{ rec.role or rec.employer or 'Sin título' }}</strong>
           <span class="tag mint">● {{ state_labels.get(rec.state, rec.state) }}</span>
           {% if rec.kind == 'espontanea' %}<span class="tag">{{ kind_labels.get(rec.kind, rec.kind) }}</span>{% endif %}
@@ -43,11 +43,11 @@
         {% if rec.notes %}<p class="quiet preserve" style="margin-top:4px;font-size:12px">{{ rec.notes }}</p>{% endif %}
       </div>
       <div class="btn-row">
-        <a class="btn btn-sm" href="/preparar?target_id={{ (rec.target_id or '')|urlencode }}&amp;role={{ (rec.role or '')|urlencode }}&amp;employer={{ (rec.employer or '')|urlencode }}&amp;channel={{ (rec.channel or '')|urlencode }}&amp;profile={{ (rec.cv or '')|urlencode }}&amp;return_to={{ guard_return|urlencode }}">Preparar CV →</a>
+        <a class="btn btn-ghost btn-sm" href="/preparar?target_id={{ (rec.target_id or '')|urlencode }}&amp;role={{ (rec.role or '')|urlencode }}&amp;employer={{ (rec.employer or '')|urlencode }}&amp;channel={{ (rec.channel or '')|urlencode }}&amp;profile={{ (rec.cv or '')|urlencode }}&amp;return_to={{ guard_return|urlencode }}">Preparar CV →</a>
         <a class="btn btn-ghost btn-sm" href="/seguimiento/detalle?target_id={{ (rec.target_id or '')|urlencode }}&amp;return_to={{ guard_return|urlencode }}">Detalle</a>
         <a class="btn btn-ghost btn-sm" href="/oportunidades/detalle?target_id={{ (rec.target_id or '')|urlencode }}&amp;return_to={{ guard_return|urlencode }}">Ficha</a>
         {% if tracking_available and rec.state in ('guardada', 'por_preparar') %}
-        <form method="post" action="/seguimiento" style="display:inline-flex;gap:6px;align-items:center" data-guard-submit>
+        <form method="post" action="/seguimiento" style="display:inline-flex;gap:var(--space-2);align-items:center" data-guard-submit>
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <input type="hidden" name="operation_id" value="{{ op_id_factory() }}">
           <input type="hidden" name="target_id" value="{{ rec.target_id }}">

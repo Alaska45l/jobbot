@@ -218,7 +218,7 @@ def test_inicio_and_buscar_share_opportunity_ficha_and_simplify_controls(tmp_pat
 
         # Active secondary filter auto-opens Más filtros
         filtered = client.get("/buscar?shift=Parcial").text
-        assert "<details class=\"disclosure\" style=\"margin:10px 0 0;background:transparent\" open>" in filtered
+        assert re.search(r'<details\b[^>]*\bopen\s*>\s*<summary>Más filtros \(activos\)</summary>', filtered)
 
 
 def test_postulaciones_tabs_collapsible_manual_and_fuentes_diagnostico(tmp_path: Path, monkeypatch):

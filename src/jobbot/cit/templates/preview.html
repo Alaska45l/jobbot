@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block cit_title %}Vista previa{% endblock %}
 {% block main %}
-<p style="margin-bottom:10px"><a class="back-link" href="/avisos/{{ notice.id }}">← Volver al aviso</a></p>
+<p style="margin-bottom:var(--space-3)"><a class="back-link" href="/avisos/{{ notice.id }}">← Volver al aviso</a></p>
 <div class="flash warn" role="status">
   <strong>Revisión humana obligatoria.</strong> Verificá destinatario, asunto, texto y PDF antes de confirmar el envío.
 </div>
@@ -15,7 +15,7 @@
     {% if draft_cv_ref %}<dt>CV adjunto</dt><dd>{{ draft_cv_label }}</dd>{% endif %}
     <dt>Adjunto</dt><dd><a class="link-u" href="/avisos/{{ notice.id }}/previa/{{ draft.token }}/cv" target="_blank" rel="noopener">{{ draft.filename }} ↗</a></dd>
   </dl>
-  <p class="preserve muted-box" style="margin-bottom:14px">{{ draft.body }}</p>
+  <p class="preserve muted-box" style="margin-bottom:var(--space-4)">{{ draft.body }}</p>
   <form class="btn-row" method="post" action="/avisos/{{ notice.id }}/confirmar">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="token" value="{{ draft.token }}">

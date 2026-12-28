@@ -2,7 +2,7 @@
 {% block title %}Preparar postulación{% endblock %}
 {% block crumb %}preparar{% endblock %}
 {% block content %}
-<p style="margin-bottom:10px"><a class="back-link" href="{{ back_url }}">← {{ back_label }}</a></p>
+<p style="margin-bottom:var(--space-3)"><a class="back-link" href="{{ back_url }}">← {{ back_label }}</a></p>
 <header class="page-head">
   <div>
     <span class="eyebrow">Preparación local</span>
@@ -22,7 +22,7 @@
 {% endif %}
 
 {% if notice_id %}
-<div class="flash warn" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+<div class="flash warn" style="display:flex;align-items:center;justify-content:space-between;gap:var(--space-3);flex-wrap:wrap">
   <span>Este resultado tiene un aviso CIT vinculado (#{{ notice_id }}) con vista previa y confirmación manual.</span>
   <a class="btn btn-sm" href="/avisos/{{ notice_id }}{% if return_to %}?return_to={{ return_to|urlencode }}{% endif %}">Abrir gestión CIT →</a>
 </div>
@@ -40,7 +40,7 @@
       {% endif %}
     </div>
     {% if cv_warning %}<div class="flash warn" role="status">{{ cv_warning }}</div>{% endif %}
-    <form method="get" action="/preparar" class="field-grid" style="margin-bottom:10px;align-items:end">
+    <form method="get" action="/preparar" class="field-grid" style="margin-bottom:var(--space-3);align-items:end">
       <input type="hidden" name="target_id" value="{{ target_id }}">
       <input type="hidden" name="role" value="{{ role }}">
       <input type="hidden" name="employer" value="{{ employer }}">
@@ -54,7 +54,7 @@
           {% endfor %}
         </select>
       </label>
-      <div class="btn-row" style="padding-bottom:2px">
+      <div class="btn-row">
         <button type="submit" class="btn-ghost">Actualizar</button>
       </div>
     </form>
@@ -71,7 +71,7 @@
       <summary>Vista previa incrustada</summary>
       <div class="disclosure-body">
         <iframe class="pdf-frame" src="{{ pdf_url }}" title="Vista previa PDF de {{ selected_profile_title }}"></iframe>
-        <p class="quiet" style="margin-top:6px;font-size:11.5px">En móvil, si no se muestra el visor, usá <a class="link-u" href="{{ pdf_url }}" target="_blank" rel="noopener">Abrir PDF ↗</a> o <strong>Descargar PDF</strong>.</p>
+        <p class="quiet" style="margin-top:var(--space-2);font-size:var(--fs-xs)">En móvil, si no se muestra el visor, usá <a class="link-u" href="{{ pdf_url }}" target="_blank" rel="noopener">Abrir PDF ↗</a> o <strong>Descargar PDF</strong>.</p>
       </div>
     </details>
     {% endif %}
@@ -113,7 +113,7 @@
       {% if cit_saved_stale %}
       <div class="flash warn" role="status">El borrador anterior usa otro perfil CIT. Generá una nueva vista previa para actualizarlo.</div>
       {% endif %}
-      <form action="/avisos/{{ notice_id }}/preparar" method="post" style="display:grid;gap:9px">
+      <form action="/avisos/{{ notice_id }}/preparar" method="post" style="display:grid;gap:var(--space-2)">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <input type="hidden" name="profile" value="{{ cit_profile }}">
         <input type="hidden" name="cv_ref" value="{{ cit_cv_ref }}">
@@ -150,7 +150,7 @@
       <label style="margin-top:8px">Mensaje (editable, no se envía)
         <textarea id="draft-body" rows="8">{{ draft_body }}</textarea>
       </label>
-      <div class="btn-row" style="margin-top:10px">
+      <div class="btn-row" style="margin-top:var(--space-3)">
         <button type="button" class="btn-mint" data-copy-target="draft-body" data-copy-status="copy-status">Copiar borrador</button>
         <span id="copy-status" role="status" class="mint" hidden></span>
       </div>
@@ -203,7 +203,7 @@
             <textarea name="notes" rows="2" maxlength="8000" placeholder="Ej.: PDF revisado, pendiente envío manual">{{ form_notes }}</textarea>
           </label>
         </div>
-        <div class="btn-row" style="margin-top:10px">
+        <div class="btn-row" style="margin-top:var(--space-3)">
           <button type="submit">Guardar seguimiento</button>
           <a class="btn btn-ghost" href="/seguimiento/detalle?target_id={{ target_id|urlencode }}{% if return_to %}&amp;return_to={{ return_to|urlencode }}{% endif %}">Ver historial</a>
         </div>

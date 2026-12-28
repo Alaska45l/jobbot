@@ -40,3 +40,44 @@ En escritorio, probar lista y ficha contiguas con una cabecera común. En móvil
 - [Impeccable](https://github.com/pbakaus/impeccable) — crítica de jerarquía y auditoría técnica. Si está disponible, usar critique y audit por separado. Aplicar las recomendaciones según el contexto de JobBot.
 - [IBM Carbon · Data table](https://carbondesignsystem.com/components/data-table/usage/) — comparar filas y distribuir acciones.
 - [Vercel · Web Interface Guidelines](https://vercel.com/design/guidelines) — revisar interacción, foco y móvil.
+
+## Segunda iteración de refinamiento visual · Alaska, 28/12/2026 · 95296ea
+
+Realizá una auditoría transversal del sistema visual de toda la aplicación. Evitá correcciones aisladas que únicamente resuelvan las capturas proporcionadas.
+
+### Requisitos de implementación
+
+1. Centralizá las dimensiones y propiedades visuales mediante design tokens.
+2. Adoptá una escala de espaciado basada en múltiplos de 4 px.
+3. Normalizá alturas, padding, alineación y tipografía de controles equivalentes.
+4. Establecé dimensiones constantes para etiquetas de estado y compatibilidad dentro de cada categoría.
+5. Garantizá dimensiones idénticas del indicador de puntuación para valores 0/100, 5/100, 54/100 y 100/100.
+6. Implementá hover sobre la totalidad de cada fila, incluyendo sus acciones.
+7. Diferenciá los estados default, hover, focus, selected, selected-hover y disabled.
+8. Reestructurá el desglose de compatibilidad mediante columnas compartidas.
+9. Adoptá una paleta grafito industrial más clara y neutra, validando contraste.
+10. Recuperá la identidad instrumental de Teenage Engineering y la comunicación pixelada de Nothing.
+11. Revisá todas las vistas que compartan componentes, incluyendo configuración, CV, seguimiento, postulaciones y búsqueda.
+
+### Auditoría obligatoria
+
+1. Aplicá los principios de Impeccable, Teenage Engineering OP-1, Nothing Glyph Matrix, IBM Carbon y Vercel Web Interface Guidelines.
+2. Ejecutá una revisión visual independiente de quien implemente los cambios.
+
+### Criterios de aceptación
+
+1. Capturá comparativas antes y después.
+2. Validá en 320, 390, 768, 1366 y 1920 px.
+3. Probá interacción mediante ratón y teclado.
+4. Verificá dimensiones mediante `getBoundingClientRect()`.
+5. Probá textos largos, campos vacíos y puntuaciones extremas.
+6. Verificá contraste WCAG AA.
+7. Comprobá ausencia de regresiones funcionales.
+8. Conservá las funcionalidades existentes.
+9. No introduzcas decoración temática arbitraria.
+
+Entregá un informe de cumplimiento individualizado por cada referencia de diseño, acompañado de evidencia visual. Incorporá pruebas de geometría y regresión visual al criterio de aceptación del equipo.
+
+### Casos concretos de la auditoría
+
+Probá fondo #232425, lateral #28292A, superficie #2E3031, hover #3B3E40, selección #46494B, campos #202122, separadores #505355, texto #EFECE7 y secundario #C5C8CA. Conservá inicialmente #FF783E. Ajustá según contraste medido. Verificá altura inicial de select y textarea, alineación y área del checkbox y columnas estado, criterio y descripción. Revisá capitalización sin alterar originales ni siglas, destinos de enlaces duplicados, espacio de ambas columnas, superficies anidadas, puntajes redundantes, ausencias repetidas y marca tipográfica con el gato original.

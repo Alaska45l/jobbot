@@ -7,9 +7,9 @@
   <svg viewBox="0 0 15 11" class="mascot-svg" aria-hidden="true" shape-rendering="crispEdges">
     <path class="mascot-body" d="{{ _body_sleep if state == 'sleep' else _body }}"/>
     {% if state == 'warn' %}
-      <path class="mascot-eyes mascot-eyes-warn" d="M7 4h1v0.5h-1zM11 4h1v0.5h-1z"/>
+      <path class="mascot-eyes mascot-eyes-warn" d="M7 3h1v2h-1zM11 3h1v2h-1z"/>
     {% elif state == 'sleep' %}
-      <path class="mascot-eyes mascot-eyes-sleep" d="M7 4.35h1v0.3h-1zM11 4.35h1v0.3h-1z"/>
+      <path class="mascot-eyes mascot-eyes-sleep" d="M6 5h2v1h-2zM11 5h2v1h-2z"/>
     {% else %}
       <path class="mascot-eyes mascot-eyes-alert" d="M7 4h1v1h-1zM11 4h1v1h-1z"/>
     {% endif %}

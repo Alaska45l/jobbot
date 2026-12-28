@@ -9,7 +9,7 @@
 <details class="disclosure override-disclosure"{% if _ov %} data-has-override="1"{% endif %}>
   <summary>Corregir datos extraídos{% if _ov %} · {{ _ov|length }} campo{{ 's' if _ov|length != 1 else '' }}{% endif %}</summary>
   <div class="disclosure-body">
-    <p class="quiet" style="font-size:11.5px;margin-bottom:8px">Se guarda localmente sin alterar el aviso original, el historial ni tus decisiones. Dejá un campo vacío para conservar el dato extraído.</p>
+    <p class="quiet" style="margin-bottom:var(--space-3)">Se guarda localmente sin alterar el aviso original, el historial ni tus decisiones. Dejá un campo vacío para conservar el dato extraído.</p>
     <form method="post" action="/oportunidades/corregir" class="field-grid override-form" data-guard-submit>
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="hidden" name="operation_id" value="{{ op_id_factory() }}">

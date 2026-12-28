@@ -1,9 +1,10 @@
 {% extends "shell.html" %}
 {% from "override_form.html" import override_form %}
+{% from "opportunity_card.html" import origin_external_links %}
 {% block title %}{{ (row.role or row.employer) if found and row else 'Oportunidad no disponible' }}{% endblock %}
 {% block crumb %}oportunidad{% endblock %}
 {% block content %}
-<p style="margin-bottom:10px">
+<p style="margin-bottom:var(--space-3)">
   <a class="back-link" href="{{ back_url }}">← {{ back_label }}</a>
 </p>
 
@@ -17,10 +18,9 @@
 </header>
 {% if tracking_error %}<div class="flash warn" role="status">{{ tracking_error }}</div>{% endif %}
 <div class="panel">
-  <p class="quiet" style="margin-bottom:12px">No encontramos este aviso en tus listas activas, descartadas ni en tu seguimiento.</p>
+  <p class="quiet" style="margin-bottom:var(--space-3)">No encontramos este aviso en tus listas activas, descartadas ni en tu seguimiento.</p>
   <div class="btn-row">
-    <a class="btn btn-sm" href="{{ back_url }}">← {{ back_label }}</a>
-    <a class="btn btn-ghost btn-sm" href="/buscar">Explorar vacantes</a>
+    <a class="btn btn-sm" href="/buscar">Explorar vacantes</a>
     <a class="btn btn-ghost btn-sm" href="/buscar?discarded=1">Ver descartadas</a>
   </div>
 </div>
@@ -32,6 +32,7 @@
 {% set _reasons = reason_labels or {'cumplido':'Cumplido','incompatible':'No coincide','desconocido':'Sin dato','deseable':'Deseable'} %}
 {% set _states = state_labels or {'nueva':'Nueva','revisada':'Revisada','guardada':'Guardada','por_preparar':'Por preparar','postulada':'Postulada','entrevista':'Entrevista','rechazada':'Rechazada','contratada':'Contratada','archivada':'Archivada'} %}
 {% set age_days = row.days if (row.days is defined and row.days is number) else None %}
+{% set unknown = unknown|default('Sin informar', true) %}
 
 {% set _ov = row.override if (row.override is defined and row.override is mapping) else {} %}
 {% set _orig = row.original_fields if (row.original_fields is defined and row.original_fields is mapping) else {} %}
@@ -45,10 +46,13 @@
     <span class="eyebrow">{{ 'Empresa sin vacante' if is_company else 'Ficha de oportunidad' }}</span>
     <h1>{{ row.role or row.employer }}</h1>
     <p class="page-sub">
-      {{ row.employer if row.role else 'Sin puesto anunciado' }}
-      · {{ row.location or unknown }}
-      {% if not is_company %} · {{ row.shift or unknown }}{% endif %}
-      {% if age_days is not none %} · {{ 'Hoy' if age_days == 0 else ('Hace 1 día' if age_days == 1 else 'Hace ' ~ age_days ~ ' días') }}{% endif %}
+      {% set subtitle = [row.employer|default('', true)|trim] if row.role else ['Sin puesto anunciado'] %}
+      {% if row.location and row.location != unknown %}{% set subtitle = subtitle + [row.location] %}{% endif %}
+      {% if not is_company and row.shift and row.shift != unknown %}{% set subtitle = subtitle + [row.shift] %}{% endif %}
+      {% if age_days is not none %}
+        {% set subtitle = subtitle + ['Hoy' if age_days == 0 else ('Hace 1 día' if age_days == 1 else 'Hace ' ~ age_days ~ ' días')] %}
+      {% endif %}
+      {{ subtitle|select|join(' · ') }}
     </p>
   </div>
   <div class="btn-row">
@@ -99,7 +103,7 @@
     <section class="panel opp-section">
       <div class="panel-head"><h2>Requisitos</h2><span class="edited-mark">Editado manualmente</span></div>
       <ul>{% for req in ov_reqs %}<li>{{ req }}</li>{% endfor %}</ul>
-      {% if _orig.get('requirements') %}<p class="quiet" style="font-size:11.5px;margin-top:6px">Original: {{ _orig.get('requirements')|join(' · ') }}</p>{% endif %}
+      {% if _orig.get('requirements') %}<p class="quiet" style="font-size:var(--fs-xs);margin-top:var(--space-2)">Original: {{ _orig.get('requirements')|join(' · ') }}</p>{% endif %}
     </section>
     {% else %}
     {% set rns = namespace(items=[]) %}
@@ -118,21 +122,26 @@
 
     {% if rs or row.uncertain_title %}
     <details class="disclosure">
-      <summary>Compatibilidad{% if sc is number %} · {{ sc|int }}/100{% endif %}</summary>
+      <summary>Compatibilidad</summary>
       <div class="disclosure-body">
-        <p class="quiet" style="margin-bottom:8px;font-size:11.5px">El puntaje compara el aviso con tus preferencias. No predice si te van a contratar. La falta de datos no implica rechazo ni probabilidad de selección.</p>
+        <p class="quiet" style="margin-bottom:var(--space-2);font-size:var(--fs-xs)">El puntaje compara el aviso con tus preferencias. No predice si te van a contratar. La falta de datos no implica rechazo ni probabilidad de selección.</p>
         {% if row.uncertain_title %}<p>Revisá el puesto en el aviso original. Omitimos el puntaje porque la lectura es incierta.</p>{% endif %}
         {% if rs %}
-        <ul class="reasons">
+        <div class="reasons-table" role="table" aria-label="Desglose de compatibilidad">
+          <div class="reasons-head" role="row">
+            <span role="columnheader">Estado</span>
+            <span role="columnheader">Criterio</span>
+            <span role="columnheader">Descripción</span>
+          </div>
           {% for reason in rs %}
           {% set rstatus = reason.status|default('desconocido') %}
-          <li>
-            <span class="pill {{ rstatus }}">{{ _reasons.get(rstatus, rstatus) }}</span>
-            <strong>{{ reason.criterion|default('') }}</strong>
-            <span>{{ reason.detail|default('') }}</span>
-          </li>
+          <div class="reasons-row" role="row">
+            <span role="cell"><span class="pill {{ rstatus }}">{{ _reasons.get(rstatus, rstatus) }}</span></span>
+            <strong role="cell" class="reasons-criterion">{{ reason.criterion|default('') }}</strong>
+            <span role="cell" class="reasons-detail">{{ reason.detail|default('') }}</span>
+          </div>
           {% endfor %}
-        </ul>
+        </div>
         {% endif %}
       </div>
     </details>
@@ -157,9 +166,7 @@
         <div><strong>{{ item.source }}</strong> · {{ item.reference or 'Sin referencia' }}</div>
         <div class="origin-links">
           {% if sections and item.notice_id %}<a href="/avisos/{{ item.notice_id }}?return_to={{ detail_return_url|urlencode }}">Gestionar aviso →</a>{% endif %}
-          {% for href in [item.url, item.form] + (item.other_urls or []) %}
-            {% if href and (href.startswith('https://') or href.startswith('http://')) %}<a href="{{ href }}" target="_blank" rel="noopener noreferrer">{{ 'Formulario externo' if href==item.form else 'Origen externo' }} ↗</a>{% endif %}
-          {% endfor %}
+          {{ origin_external_links(item) }}
         </div>
       </div>
       {% endfor %}

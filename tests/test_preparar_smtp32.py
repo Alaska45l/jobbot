@@ -1104,3 +1104,158 @@ def test_pdf_viewer_shows_readable_name_and_page_count_across_three_views(tmp_pa
         assert m_review.status_code == 200
         assert 'data-pdf-pages="2">2 páginas</span>' in m_review.text
         assert local_client.get(f"{m_post.headers['location']}/cv").content == two_page_pdf
+
+
+def test_typst_dynamic_preview_single_compile_pages_and_smtp_profile_version(tmp_path, monkeypatch):
+    import html as _html
+    import subprocess
+    from jobbot.cv.builder import CVCompilationError
+
+    # Produce a real 2-page PDF with Typst so pdfinfo validates genuine Typst output.
+    typ_src = tmp_path / "two_pages.typ"
+    typ_out = tmp_path / "two_pages.pdf"
+    typ_src.write_text("= CV Sintetico Pagina 1\n#pagebreak()\n= CV Sintetico Pagina 2\n", encoding="utf-8")
+    subprocess.run(["typst", "compile", str(typ_src), str(typ_out)], check=True)
+    typst_pdf = typ_out.read_bytes()
+
+    store, tracking_db, cv_store, _excluded, _sent = _make_env(tmp_path, monkeypatch)
+    pm, pm_ref = _make_profile_manager(cv_store)
+    pm_id = pm_ref[3:]
+
+    # Decouple profile version from store_version: create an unrelated profile and rename it,
+    # then rename our target profile once so profile.version == 2 while store_version > 2.
+    other = pm.create_profile(
+        "Otro perfil", {"code": "CV_Barista", "title": "Otro"},
+        expected_version=pm.snapshot()["version"],
+    )
+    pm.rename_profile(other["id"], "Otro perfil v2", expected_version=pm.snapshot()["version"])
+    pm.rename_profile(pm_id, "Barista Editado", expected_version=pm.snapshot()["version"])
+    target_rec = pm.get_profile(pm_id)
+    store_ver = pm.snapshot()["version"]
+    assert target_rec["version"] == 2
+    assert store_ver > target_rec["version"]
+
+    nid = _seed_notice(store, post_id="p-typst", text=f"Buscamos Barista\nEnviar CV a {RECIPIENT}\nAsunto: TYP-1")
+    tid = _target_id_for(store, tracking_db, nid)
+
+    calls = 0
+
+    async def tracked_compile(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        return typst_pdf
+
+    monkeypatch.setattr(application, "compilar_cv_dinamico", tracked_compile)
+    monkeypatch.setattr(cit_web, "compilar_cv_dinamico", tracked_compile)
+    monkeypatch.setattr(cit_web, "dispatch_forever", _idle_dispatch)
+
+    app = cit_web.create_app(
+        store, frozenset(), port=PORT, start_workers=False, manual_dispatch=True,
+        tracking_db=tracking_db, cv_store_path=cv_store, cv_local_catalog=_empty_catalog(tmp_path),
+    )
+
+    def _iframe_src(text: str) -> str:
+        m = re.search(r'<iframe[^>]+class="pdf-frame"[^>]+src="([^"]+)"', text)
+        assert m, "Expected pdf-frame iframe src"
+        return _html.unescape(m.group(1))
+
+    # Non-loopback must not compile or expose private managed CV metadata
+    with TestClient(app, base_url=ORIGIN) as remote_client:
+        for path, params in (
+            ("/curriculums", {"preview": pm_ref}),
+            ("/preparar", {"target_id": tid, "notice_id": str(nid), "channel": "Correo", "profile": pm_ref}),
+        ):
+            r = remote_client.get(path, params=params)
+            assert r.status_code == 200
+            assert "data-pdf-restricted" in r.text
+            assert "<iframe" not in r.text
+            assert "data-pdf-pages" not in r.text
+        assert calls == 0
+
+    with TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 12345)) as client:
+        # 1) Mis CV (managed): single compile, exact page count, iframe + download reuse exact bytes
+        calls = 0
+        mis_cv = client.get("/curriculums", params={"preview": pm_ref})
+        assert mis_cv.status_code == 200
+        assert calls == 1
+        assert "data-pdf-name>Barista Editado</span>" in mis_cv.text
+        assert 'data-pdf-pages="2">2 páginas</span>' in mis_cv.text
+        assert ">v2</span>" in mis_cv.text
+        src_cv = _iframe_src(mis_cv.text)
+        assert "?vista=" in src_cv
+        assert client.get(src_cv).content == typst_pdf
+        assert client.get(src_cv + "&descargar=true").content == typst_pdf
+        assert calls == 1
+
+        # 2) Preparar (managed): single compile, exact page count, iframe reuses exact bytes
+        calls = 0
+        prep = client.get(
+            "/preparar",
+            params={"target_id": tid, "notice_id": str(nid), "channel": "Correo", "profile": pm_ref},
+        )
+        assert prep.status_code == 200
+        assert calls == 1
+        assert "data-pdf-name>Barista Editado</span>" in prep.text
+        assert 'data-pdf-pages="2">2 páginas</span>' in prep.text
+        assert ">v2</span>" in prep.text
+        src_prep = _iframe_src(prep.text)
+        assert "vista=" in src_prep
+        assert client.get(src_prep).content == typst_pdf
+        assert calls == 1
+
+        # 3) Demo / catalog profile in Mis CV and Preparar: single compile each + page count
+        calls = 0
+        demo_cv = client.get("/curriculums", params={"preview": "CV_Barista"})
+        assert demo_cv.status_code == 200
+        assert calls == 1
+        assert 'data-pdf-pages="2">2 páginas</span>' in demo_cv.text
+        src_demo_cv = _iframe_src(demo_cv.text)
+        assert client.get(src_demo_cv).content == typst_pdf
+        assert calls == 1
+
+        calls = 0
+        demo_prep = client.get("/preparar", params={"profile": "CV_Barista"})
+        assert demo_prep.status_code == 200
+        assert calls == 1
+        assert 'data-pdf-pages="2">2 páginas</span>' in demo_prep.text
+        src_demo_prep = _iframe_src(demo_prep.text)
+        assert client.get(src_demo_prep).content == typst_pdf
+        assert calls == 1
+
+        # 4) SMTP review shows real profile version (v2), NOT store_version
+        form = _fields(_forms(prep.text, f"/avisos/{nid}/preparar")[0])
+        form.update(recipient=RECIPIENT, subject="Asunto TYP", body="Cuerpo TYP", filename="CV_Typst.pdf")
+        post = client.post(f"/avisos/{nid}/preparar", data=form, headers=HEADERS, follow_redirects=False)
+        assert post.status_code == 303
+        preview_url = post.headers["location"]
+        review = client.get(preview_url)
+        assert review.status_code == 200
+        assert 'data-pdf-pages="2">2 páginas</span>' in review.text
+        assert ">v2</span>" in review.text
+        assert f">v{store_ver}</span>" not in review.text
+        assert client.get(f"{preview_url}/cv").content == typst_pdf
+
+        # Editing the profile invalidates both the SMTP draft and stale vista tokens
+        pm.rename_profile(pm_id, "Barista Editado v3", expected_version=pm.snapshot()["version"])
+        assert client.get(preview_url).status_code == 409
+        assert client.get(f"{preview_url}/cv").status_code == 409
+        calls = 0
+        assert client.get(src_prep).content == typst_pdf
+        assert calls == 1  # stale vista evicted and recompiled
+
+        # 5) Real compilation error keeps unknown page count without inventing a value
+        async def fail_compile(*_args, **_kwargs):
+            raise CVCompilationError("Fallo simulado de Typst")
+
+        monkeypatch.setattr(cit_web, "compilar_cv_dinamico", fail_compile)
+        err_cv = client.get("/curriculums", params={"preview": pm_ref})
+        assert err_cv.status_code == 200
+        assert 'data-pdf-pages="unknown"' in err_cv.text
+        assert "Páginas: —" in err_cv.text
+        err_prep = client.get(
+            "/preparar",
+            params={"target_id": tid, "notice_id": str(nid), "channel": "Correo", "profile": pm_ref},
+        )
+        assert err_prep.status_code == 200
+        assert 'data-pdf-pages="unknown"' in err_prep.text
+        assert "Páginas: —" in err_prep.text

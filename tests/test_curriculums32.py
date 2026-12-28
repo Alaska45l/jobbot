@@ -252,7 +252,7 @@ def test_mis_cv_full_lifecycle_forms_restart_and_selection(tmp_path: Path, monke
         # 4) Preview PDF inline & download using get_render_data()
         preview_page = client.get(f"/curriculums?preview={created_ref}")
         assert preview_page.status_code == 200
-        assert f'src="/curriculums/{created_ref}/pdf"' in preview_page.text
+        assert f'src="/curriculums/{created_ref}/pdf?vista=' in preview_page.text
         assert "frame-src 'self'" in preview_page.headers["content-security-policy"]
 
         pdf_resp = client.get(f"/curriculums/{created_ref}/pdf?puesto=Cajera&empresa=Faro")
@@ -663,7 +663,14 @@ def test_local_typst_pdf_catalog_selection_and_import(tmp_path, monkeypatch):
         assert restarted.get(f"/curriculums/{ref}/pdf").status_code == 404
         saved = restarted.get("/preparar", params={"target_id": "vac-local-sintetica"})
         assert f'value="{ref}" selected' in saved.text
-        assert restarted.get("/preparar", params={"profile": "CV_IT_QA"}).status_code == 200
+
+        async def allow_catalog_only(*_args, **kwargs):
+            assert kwargs.get("perfil_cv") == "CV_IT_QA"
+            return b"%PDF-1.7\n%catalog-demo\n"
+
+        with monkeypatch.context() as mp:
+            mp.setattr(cit_web, "compilar_cv_dinamico", allow_catalog_only)
+            assert restarted.get("/preparar", params={"profile": "CV_IT_QA"}).status_code == 200
         with sqlite3.connect(store.path) as db:
             for table in ("cit_outbox", "cit_attempts"):
                 assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0

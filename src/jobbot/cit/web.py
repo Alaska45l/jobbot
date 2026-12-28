@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 import os
 import re
 import secrets
 import sqlite3
+import threading
+import time
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -884,6 +887,88 @@ def create_app(
     def cv_catalog(*, preserve_ref: str = ""):
         return _build_cv_catalog(cv_manager, preserve_ref=preserve_ref, local_catalog=local_catalog)
 
+    # Short-lived, bounded cache binding HTML preview page counts to exact compiled PDF bytes.
+    _pdf_previews: OrderedDict[str, dict] = OrderedDict()
+    _pdf_previews_lock = threading.Lock()
+    _PREVIEW_CACHE_MAX = 8
+    _PREVIEW_CACHE_TTL = 60.0
+    _PREVIEW_CACHE_MAX_BYTES = 10 * 1024 * 1024
+
+    def _prune_pdf_previews(now: float) -> None:
+        expired = [k for k, v in _pdf_previews.items() if v["expires_at"] <= now]
+        for k in expired:
+            _pdf_previews.pop(k, None)
+
+    def _store_pdf_preview(
+        *, code: str, puesto: str, empresa: str, pdf: bytes,
+        filename: str, store_version: int | None, private: bool,
+    ) -> str:
+        if len(pdf) > _PREVIEW_CACHE_MAX_BYTES:
+            return ""
+        now = time.monotonic()
+        token = secrets.token_urlsafe(24)
+        with _pdf_previews_lock:
+            _prune_pdf_previews(now)
+            while len(_pdf_previews) >= _PREVIEW_CACHE_MAX:
+                _pdf_previews.popitem(last=False)
+            _pdf_previews[token] = {
+                "code": code,
+                "puesto": puesto,
+                "empresa": empresa,
+                "pdf": pdf,
+                "filename": filename,
+                "store_version": store_version,
+                "private": private,
+                "expires_at": now + _PREVIEW_CACHE_TTL,
+            }
+        return token
+
+    def _take_pdf_preview(
+        token: str, *, code: str, puesto: str, empresa: str,
+        current_store_version: int | None, is_loopback: bool,
+    ) -> dict | None:
+        if not token:
+            return None
+        now = time.monotonic()
+        with _pdf_previews_lock:
+            _prune_pdf_previews(now)
+            entry = _pdf_previews.get(token)
+            if entry is None:
+                return None
+            if entry["private"] and not is_loopback:
+                return None
+            if entry["code"] != code or entry["puesto"] != puesto or entry["empresa"] != empresa:
+                return None
+            if entry["store_version"] is not None and entry["store_version"] != current_store_version:
+                _pdf_previews.pop(token, None)
+                return None
+            _pdf_previews.move_to_end(token)
+            return entry
+
+    async def _compile_preview_pdf(
+        *, code: str, puesto: str, empresa: str,
+        filename: str, store_version: int | None, private: bool,
+        render_data: dict | None = None, perfil_cv: str | None = None,
+    ) -> tuple[int | None, str]:
+        try:
+            kwargs: dict = {
+                "puesto_objetivo": puesto,
+                "priorizar_requisitos": True,
+            }
+            if render_data is not None:
+                kwargs["render_data"] = render_data
+            else:
+                kwargs["perfil_cv"] = perfil_cv
+            pdf_bytes = await compilar_cv_dinamico(empresa or "Vista previa", [], **kwargs)
+        except (CVCompilationError, OSError):
+            return None, ""
+        pages = await asyncio.to_thread(pdf_page_count, pdf_bytes)
+        token = _store_pdf_preview(
+            code=code, puesto=puesto, empresa=empresa, pdf=pdf_bytes,
+            filename=filename, store_version=store_version, private=private,
+        )
+        return pages, token
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         tasks = []
@@ -1735,7 +1820,7 @@ def create_app(
         return RedirectResponse(_with_ok(next_dest), status_code=303)
 
     @app.get("/preparar", response_class=HTMLResponse)
-    def preparar(
+    async def preparar(
         request: Request,
         target_id: str = "",
         role: str = "",
@@ -1797,13 +1882,14 @@ def create_app(
         managed_profile_code = ""
         profile_configured = False
         cv_version = None
+        selected_render_data: dict | None = None
         candidate_name: str | None = None
         candidate_email: str | None = None
 
         def _try_select_managed(ref: str) -> bool:
             nonlocal selected_profile, selected_profile_title, selected_profile_managed
             nonlocal selected_profile_archived, managed_profile_code, profile_configured
-            nonlocal candidate_name, candidate_email, cv_version
+            nonlocal candidate_name, candidate_email, cv_version, selected_render_data
             managed_id = _managed_cv_id(ref)
             if not managed_id or cv_manager is None:
                 return False
@@ -1823,6 +1909,7 @@ def create_app(
             except (ManagerError, OSError):
                 return False
             selected_profile_title = rec["name"]
+            selected_render_data = render_data
             cv_version = render_data["version"]
             managed_profile_code = str(render_data["profile"].code)
             candidate_name = render_data["contact"]["nombre"]
@@ -1986,15 +2073,44 @@ def create_app(
         )
         if not (selected_profile_archived or local_pdf_unavailable or pdf_restricted or explicit_managed_unavailable):
             pdf_url = f"/curriculums/{selected_profile}/pdf"
-            if not selected_original_pdf:
-                pdf_role = (cit_notice["role"] or resolved_role) if cit_email_mode else resolved_role
-                pdf_employer = (cit_notice["employer"] or resolved_employer) if cit_email_mode else resolved_employer
-                pdf_url += "?" + urlencode({"puesto": pdf_role[:120], "empresa": pdf_employer[:120]})
-            if selected_local_cv and local_catalog is not None:
-                try:
-                    pdf_pages = pdf_page_count(local_catalog.pdf(selected_profile, allow_original=allow_local))
-                except (CatalogError, FileNotFoundError, OSError):
-                    pdf_pages = None
+            if selected_local_cv:
+                if not selected_original_pdf:
+                    pdf_role = (cit_notice["role"] or resolved_role) if cit_email_mode else resolved_role
+                    pdf_employer = (cit_notice["employer"] or resolved_employer) if cit_email_mode else resolved_employer
+                    pdf_url += "?" + urlencode({"puesto": pdf_role[:120], "empresa": pdf_employer[:120]})
+                if local_catalog is not None:
+                    try:
+                        pdf_pages = pdf_page_count(local_catalog.pdf(selected_profile, allow_original=allow_local))
+                    except (CatalogError, FileNotFoundError, OSError):
+                        pdf_pages = None
+            else:
+                pdf_role = ((cit_notice["role"] or resolved_role) if cit_email_mode else resolved_role)[:120]
+                pdf_employer = ((cit_notice["employer"] or resolved_employer) if cit_email_mode else resolved_employer)[:120]
+                qparams = {"puesto": pdf_role, "empresa": pdf_employer}
+                vista = ""
+                if selected_profile_managed and selected_render_data is not None:
+                    pdf_pages, vista = await _compile_preview_pdf(
+                        code=selected_profile,
+                        puesto=pdf_role,
+                        empresa=pdf_employer,
+                        render_data=selected_render_data,
+                        store_version=selected_render_data["store_version"],
+                        filename=_safe_pdf_filename(selected_profile, selected_render_data.get("name", "")),
+                        private=True,
+                    )
+                elif selected_profile in PROFILES:
+                    pdf_pages, vista = await _compile_preview_pdf(
+                        code=selected_profile,
+                        puesto=pdf_role,
+                        empresa=pdf_employer,
+                        perfil_cv=selected_profile,
+                        store_version=None,
+                        filename=f"{selected_profile}.pdf",
+                        private=profile_configured,
+                    )
+                if vista:
+                    qparams["vista"] = vista
+                pdf_url += "?" + urlencode(qparams)
         clean_return = safe_internal_return(return_to, "")
         back_url = clean_return or "/buscar"
         back_text = return_label(back_url)
@@ -2099,6 +2215,8 @@ def create_app(
         *,
         edit_id: str = "",
         preview_ref: str = "",
+        preview_url_override: str | None = None,
+        pdf_pages_override: int | None = None,
         contact_form: dict | None = None,
         cv_form: dict | None = None,
         open_editor: bool = False,
@@ -2191,11 +2309,15 @@ def create_app(
         if pdf_restricted:
             preview_url = ""
         pdf_pages: int | None = None
-        if preview_url and is_local_cv(preview_ref) and local_catalog is not None:
-            try:
-                pdf_pages = pdf_page_count(local_catalog.pdf(preview_ref, allow_original=allow_local))
-            except (CatalogError, FileNotFoundError, OSError):
-                pdf_pages = None
+        if preview_url:
+            if is_local_cv(preview_ref) and local_catalog is not None:
+                try:
+                    pdf_pages = pdf_page_count(local_catalog.pdf(preview_ref, allow_original=allow_local))
+                except (CatalogError, FileNotFoundError, OSError):
+                    pdf_pages = None
+            elif preview_url_override is not None:
+                preview_url = preview_url_override
+                pdf_pages = pdf_pages_override
 
         return view(
             request,
@@ -2241,17 +2363,58 @@ def create_app(
         return int(raw)
 
     @app.get("/curriculums", response_class=HTMLResponse)
-    def curriculums(
+    async def curriculums(
         request: Request,
         editar: str = "",
         preview: str = "",
         ok: str = "",
     ):
         flash_ok = _CV_OK_MESSAGES.get(ok, "")
+        preview_ref = preview.strip()
+        preview_url_override: str | None = None
+        pdf_pages_override: int | None = None
+        if preview_ref and not is_local_cv(preview_ref):
+            allow_local = _allow_local_original(request, port)
+            managed_id = _managed_cv_id(preview_ref)
+            if managed_id is not None and cv_manager is not None and allow_local:
+                try:
+                    render_data = await asyncio.to_thread(cv_manager.get_render_data, managed_id)
+                except (ManagerError, OSError):
+                    render_data = None
+                if render_data is not None:
+                    pdf_pages_override, vista = await _compile_preview_pdf(
+                        code=preview_ref,
+                        puesto="",
+                        empresa="",
+                        render_data=render_data,
+                        store_version=render_data["store_version"],
+                        filename=_safe_pdf_filename(preview_ref, render_data.get("name", "")),
+                        private=True,
+                    )
+                    preview_url_override = (
+                        f"/curriculums/{preview_ref}/pdf?" + urlencode({"vista": vista})
+                        if vista else f"/curriculums/{preview_ref}/pdf"
+                    )
+            elif preview_ref in PROFILES and (allow_local or not perfil_configurado(preview_ref)):
+                pdf_pages_override, vista = await _compile_preview_pdf(
+                    code=preview_ref,
+                    puesto="",
+                    empresa="",
+                    perfil_cv=preview_ref,
+                    store_version=None,
+                    filename=f"{preview_ref}.pdf",
+                    private=perfil_configurado(preview_ref),
+                )
+                preview_url_override = (
+                    f"/curriculums/{preview_ref}/pdf?" + urlencode({"vista": vista})
+                    if vista else f"/curriculums/{preview_ref}/pdf"
+                )
         return _render_curriculums(
             request,
             edit_id=editar.strip(),
-            preview_ref=preview.strip(),
+            preview_ref=preview_ref,
+            preview_url_override=preview_url_override,
+            pdf_pages_override=pdf_pages_override,
             flash_ok=flash_ok,
             status_code=200,
         )
@@ -2509,16 +2672,18 @@ def create_app(
         puesto: str = "",
         empresa: str = "",
         descargar: bool = False,
+        vista: str = "",
     ):
         private_pdf = is_local_cv(code) or _managed_cv_id(code) is not None or (
             code in PROFILES and perfil_configurado(code)
         )
-        if private_pdf and not _allow_local_original(request, port):
+        allow_local = _allow_local_original(request, port)
+        if private_pdf and not allow_local:
             raise HTTPException(403, "Abrí JobBot en 127.0.0.1 para ver este PDF privado.")
         if is_local_cv(code):
             if local_catalog is None:
                 raise HTTPException(404, "CV local inexistente.")
-            allow_original = _allow_local_original(request, port)
+            allow_original = allow_local
             try:
                 pdf = await asyncio.to_thread(local_catalog.pdf, code, allow_original=allow_original)
             except FileNotFoundError:
@@ -2542,18 +2707,26 @@ def create_app(
                 raise HTTPException(status, msg) from exc
             except OSError as exc:
                 raise HTTPException(503, "No se pudo leer el almacenamiento privado de CV.") from exc
-            try:
-                pdf = await compilar_cv_dinamico(
-                    empresa[:120] or "Vista previa",
-                    [],
-                    puesto_objetivo=puesto[:120],
-                    priorizar_requisitos=True,
-                    render_data=render_data,
-                )
-            except (CVCompilationError, OSError) as exc:
-                raise HTTPException(422, "No se pudo generar el PDF con Typst.") from exc
+            cached = _take_pdf_preview(
+                vista, code=code, puesto=puesto[:120], empresa=empresa[:120],
+                current_store_version=render_data["store_version"], is_loopback=allow_local,
+            )
+            if cached is not None:
+                pdf = cached["pdf"]
+                filename = cached["filename"]
+            else:
+                try:
+                    pdf = await compilar_cv_dinamico(
+                        empresa[:120] or "Vista previa",
+                        [],
+                        puesto_objetivo=puesto[:120],
+                        priorizar_requisitos=True,
+                        render_data=render_data,
+                    )
+                except (CVCompilationError, OSError) as exc:
+                    raise HTTPException(422, "No se pudo generar el PDF con Typst.") from exc
+                filename = _safe_pdf_filename(code, render_data.get("name", ""))
             disposition = "attachment" if descargar else "inline"
-            filename = _safe_pdf_filename(code, render_data.get("name", ""))
             return Response(
                 pdf,
                 media_type="application/pdf",
@@ -2561,21 +2734,30 @@ def create_app(
             )
         if code not in PROFILES:
             raise HTTPException(404, "Perfil de CV inexistente.")
-        try:
-            pdf = await compilar_cv_dinamico(
-                empresa[:120] or "Vista previa",
-                [],
-                perfil_cv=code,
-                puesto_objetivo=puesto[:120],
-                priorizar_requisitos=True,
-            )
-        except (CVCompilationError, OSError) as exc:
-            raise HTTPException(422, "No se pudo generar el PDF con Typst.") from exc
+        cached = _take_pdf_preview(
+            vista, code=code, puesto=puesto[:120], empresa=empresa[:120],
+            current_store_version=None, is_loopback=allow_local,
+        )
+        if cached is not None:
+            pdf = cached["pdf"]
+            filename = cached["filename"]
+        else:
+            try:
+                pdf = await compilar_cv_dinamico(
+                    empresa[:120] or "Vista previa",
+                    [],
+                    perfil_cv=code,
+                    puesto_objetivo=puesto[:120],
+                    priorizar_requisitos=True,
+                )
+            except (CVCompilationError, OSError) as exc:
+                raise HTTPException(422, "No se pudo generar el PDF con Typst.") from exc
+            filename = f"{code}.pdf"
         disposition = "attachment" if descargar else "inline"
         return Response(
             pdf,
             media_type="application/pdf",
-            headers={"Content-Disposition": f'{disposition}; filename="{code}.pdf"'},
+            headers={"Content-Disposition": f'{disposition}; filename="{filename}"'},
         )
 
     @app.get("/fuentes", response_class=HTMLResponse)
@@ -2907,7 +3089,7 @@ def create_app(
             )
         return RedirectResponse(f"/avisos/{notice_id}/previa/{token}", status_code=303)
 
-    def get_draft(request: Request, notice_id: int, token: str):
+    def _validated_draft(request: Request, notice_id: int, token: str):
         if not _allow_local_original(request, port):
             raise HTTPException(403, "Abrí JobBot en 127.0.0.1 para revisar el correo y su PDF privado.")
         draft = store.preview(notice_id, token)
@@ -2919,11 +3101,16 @@ def create_app(
         if notice["profile"] and draft["profile"] != notice["profile"]:
             raise HTTPException(409, "Volvé a generar el correo con el perfil detectado para este aviso.")
         ref = draft["cv_ref"]
+        profile_version: int | None = None
         try:
             managed_id = _managed_cv_id(ref)
             if managed_id is not None:
-                if cv_manager is None or cv_manager.get_render_data(managed_id)["store_version"] != draft["cv_revision"]:
+                if cv_manager is None:
                     raise ValueError
+                render_data = cv_manager.get_render_data(managed_id)
+                if render_data["store_version"] != draft["cv_revision"]:
+                    raise ValueError
+                profile_version = render_data["version"]
             elif is_local_cv(ref):
                 if local_catalog is None:
                     raise ValueError
@@ -2933,12 +3120,15 @@ def create_app(
             raise HTTPException(409, "El PDF cambió o dejó de estar disponible. Volvé a preparar el correo.") from None
         if not _verify_preparar_notice(draft["target_id"], notice_id, cit_path=store.path, tracking_db=tracking_db):
             raise HTTPException(409, "El aviso CIT seleccionado ya no pertenece a esta oportunidad.")
-        return draft
+        return draft, profile_version
+
+    def get_draft(request: Request, notice_id: int, token: str):
+        return _validated_draft(request, notice_id, token)[0]
 
     @app.get("/avisos/{notice_id}/previa/{token}", response_class=HTMLResponse)
     def preview(request: Request, notice_id: int, token: str):
         notice = get_notice(notice_id)
-        draft = get_draft(request, notice_id, token)
+        draft, pdf_version = _validated_draft(request, notice_id, token)
         draft_cv_ref = (draft["cv_ref"] if "cv_ref" in draft.keys() else "") or ""
         return view(
             request, "preview.html", notice=notice, draft=draft,
@@ -2946,7 +3136,7 @@ def create_app(
             draft_cv_label=_safe_cv_label(draft_cv_ref) if draft_cv_ref else "",
             pdf_url=f"/avisos/{notice_id}/previa/{token}/cv",
             pdf_kind="Original" if is_local_cv(draft_cv_ref) else "Versión editada",
-            pdf_version=None,
+            pdf_version=pdf_version,
             pdf_pages=pdf_page_count(draft["pdf"]),
             edit_url="/preparar?" + urlencode({
                 "target_id": draft["target_id"], "notice_id": notice_id, "channel": "Correo",

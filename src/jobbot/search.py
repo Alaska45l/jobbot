@@ -353,7 +353,9 @@ def local_catalogue(path):
             yield from catalogue(record, source)
 
 
-def consolidate(rows, today, tracking=None, *, discards=None, discard_available=False):
+def consolidate(
+    rows, today, tracking=None, *, discards=None, discard_available=False, cit_link_data=False,
+):
     tracking = tracking or {}
     discards = discards or {}
     known = tracking.keys() | discards.keys()
@@ -557,9 +559,11 @@ def consolidate(rows, today, tracking=None, *, discards=None, discard_available=
             _override_ambiguous=ambiguous,
             _override_aliases=alias_ids,
         )
+        hidden = {"catalog_key", "original_roles"}
+        if not cit_link_data:
+            hidden.update(("fingerprint", "cit_text"))
         group["origins"] = [
-            {k: v for k, v in origin.items() if not k.startswith("_")
-             and k not in ("fingerprint", "catalog_key", "original_roles")}
+            {k: v for k, v in origin.items() if not k.startswith("_") and k not in hidden}
             for origin in origins
         ]
     return groups
@@ -727,12 +731,13 @@ def search(
     compatible=False,
     discarded=False,
     tracking_db=None,
+    cit_link_data=False,
 ):
     return _search_impl(
         q, city, source, channel, shift, age, section,
         hide_expired=hide_expired, cit_path=cit_path, today=today, sort=sort,
         modality=modality, state=state, favorite=favorite, compatible=compatible,
-        discarded=discarded, tracking_db=tracking_db,
+        discarded=discarded, tracking_db=tracking_db, cit_link_data=cit_link_data,
     )
 
 
@@ -767,6 +772,7 @@ def _search_impl(
     discarded=False,
     tracking_db=None,
     collect_aliases=False,
+    cit_link_data=False,
 ):
     from .db.tracking import STATES, get_profile, list_discards, list_overrides, list_tracking
     from .ranking import normalize_profile, profile_version, rank
@@ -1003,7 +1009,9 @@ def _search_impl(
         for term in re.split(r"[,;\n]|\s+o\s+", q, flags=re.IGNORECASE)
         if fold(term)
     ]
-    groups = consolidate(rows, today, tracking, discards=discards, discard_available=discard_available)
+    groups = consolidate(
+        rows, today, tracking, discards=discards, discard_available=discard_available, cit_link_data=cit_link_data,
+    )
 
     alias_map = {}
     for group in groups:

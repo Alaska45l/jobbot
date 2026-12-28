@@ -104,7 +104,9 @@ CREATE TABLE IF NOT EXISTS cit_outbox (
     message_id TEXT NOT NULL UNIQUE,
     detail TEXT NOT NULL DEFAULT '',
     attempts INTEGER NOT NULL DEFAULT 0,
-    cv_ref TEXT NOT NULL DEFAULT ''
+    cv_ref TEXT NOT NULL DEFAULT '',
+    cv_revision INTEGER,
+    target_id TEXT NOT NULL DEFAULT ''
 ) STRICT;
 CREATE INDEX IF NOT EXISTS cit_outbox_dispatch ON cit_outbox(status, next_attempt);
 CREATE INDEX IF NOT EXISTS cit_outbox_dedupe ON cit_outbox(dedupe_key, status, created);
@@ -279,6 +281,10 @@ class Store:
             outbox_columns = {row["name"] for row in conn.execute("PRAGMA table_info(cit_outbox)")}
             if "cv_ref" not in outbox_columns:
                 conn.execute("ALTER TABLE cit_outbox ADD COLUMN cv_ref TEXT NOT NULL DEFAULT ''")
+            if "cv_revision" not in outbox_columns:
+                conn.execute("ALTER TABLE cit_outbox ADD COLUMN cv_revision INTEGER")
+            if "target_id" not in outbox_columns:
+                conn.execute("ALTER TABLE cit_outbox ADD COLUMN target_id TEXT NOT NULL DEFAULT ''")
             for intent in conn.execute("SELECT * FROM cit_discard_intents").fetchall():
                 try:
                     _recover_discard(conn, intent)
@@ -314,17 +320,45 @@ class Store:
             row = conn.execute("SELECT id FROM cit_notices WHERE fingerprint = ?", (fingerprint,)).fetchone()
             return row["id"] if row else None
 
-    def save_notice(self, fingerprint: str, notice: Notice, historical: bool) -> int:
+    @staticmethod
+    def _insert_notice(conn, fingerprint: str, notice: Notice, historical: bool) -> int:
         phone_only = has_phone_only(notice.text, phone=notice.phone, email=notice.email or notice.email_hint)
+        conn.execute("""
+            INSERT INTO cit_notices (
+                fingerprint, text, role, employer, profile, email, phone, whatsapp,
+                address, subject, evidence, reason, actionable, physical_only, email_hint, phone_only, historical, discovered
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(fingerprint) DO NOTHING
+        """, (fingerprint, *astuple(notice), phone_only, historical, now_us()))
+        return conn.execute("SELECT id FROM cit_notices WHERE fingerprint = ?", (fingerprint,)).fetchone()["id"]
+
+    def save_notice(self, fingerprint: str, notice: Notice, historical: bool) -> int:
         with self.connect() as conn:
-            conn.execute("""
-                INSERT INTO cit_notices (
-                    fingerprint, text, role, employer, profile, email, phone, whatsapp,
-                    address, subject, evidence, reason, actionable, physical_only, email_hint, phone_only, historical, discovered
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(fingerprint) DO NOTHING
-            """, (fingerprint, *astuple(notice), phone_only, historical, now_us()))
-            return conn.execute("SELECT id FROM cit_notices WHERE fingerprint = ?", (fingerprint,)).fetchone()["id"]
+            return self._insert_notice(conn, fingerprint, notice, historical)
+
+    def import_reviewed_notice(self, fingerprint: str, notice: Notice, *, url: str, published: int) -> int:
+        """Persist one reviewed cache origin for manual preparation, outside automatic dispatch."""
+        post_id = f"reviewed-cache:{fingerprint}"
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT id, discarded FROM cit_notices WHERE fingerprint = ?", (fingerprint,),
+            ).fetchone()
+            if existing is not None:
+                imported = conn.execute(
+                    "SELECT 1 FROM cit_post_notices WHERE post_id = ? AND notice_id = ?",
+                    (post_id, existing["id"]),
+                ).fetchone()
+                if imported and not existing["discarded"]:
+                    return existing["id"]
+                raise Conflict("El aviso ya existe en CIT. Revisá su vínculo o estado en gestión CIT.")
+            notice_id = self._insert_notice(conn, fingerprint, notice, historical=True)
+            conn.execute(
+                "INSERT INTO cit_posts (id, url, published, updated, ready) VALUES (?, ?, ?, ?, 1)",
+                (post_id, url, published, now_us()),
+            )
+            conn.execute("INSERT INTO cit_post_notices VALUES (?, ?, '')", (post_id, notice_id))
+            return notice_id
 
     def finish_post(self, post: Post, notices: dict[int, str]) -> None:
         with self.connect() as conn:
@@ -510,7 +544,10 @@ class Store:
         if duplicate:
             raise Conflict("Ya hay una postulación para el mismo puesto, correo y referencia.")
 
-    def save_draft(self, notice_id: int, draft: Draft, *, automatic: bool = False) -> str:
+    def save_draft(
+        self, notice_id: int, draft: Draft, *, automatic: bool = False,
+        cv_revision: int | None = None, target_id: str = "",
+    ) -> str:
         token = secrets.token_urlsafe(24)
         now = int(time())
         with self.connect() as conn:
@@ -549,11 +586,11 @@ class Store:
             conn.execute("""
                 INSERT INTO cit_outbox (
                     notice_id, token, status, mode, created, next_attempt, recipient, sender,
-                    profile, subject, body, filename, pdf, message_id, dedupe_key, cv_ref
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    profile, subject, body, filename, pdf, message_id, dedupe_key, cv_ref, cv_revision, target_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 notice_id, token, "pendiente" if automatic else "borrador",
-                "auto" if automatic else "manual", now, now, *astuple(draft)
+                "auto" if automatic else "manual", now, now, *astuple(draft), cv_revision, target_id
             ))
         return token
 

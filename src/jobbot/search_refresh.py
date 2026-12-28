@@ -31,7 +31,7 @@ def _decode_items(source, payload):
         raise ValueError
     template = listing(source, {})
     required = template.keys() - _EXTRA_FIELDS
-    allowed_extra = {"fingerprint", "original_roles"} if source == "CIT" else set()
+    allowed_extra = {"fingerprint", "original_roles", "cit_text"} if source == "CIT" else set()
     for item in items:
         if (
             not isinstance(item, dict) or item.get("source") != source
@@ -53,6 +53,10 @@ def _decode_items(source, payload):
         if "fingerprint" in item:
             fp = item["fingerprint"]
             if not isinstance(fp, str) or fp != text(fp):
+                raise ValueError
+        if "cit_text" in item:
+            original = item["cit_text"]
+            if not isinstance(original, str) or not 0 < len(original) <= 12000:
                 raise ValueError
         if "original_roles" in item:
             roles = item["original_roles"]
@@ -136,6 +140,9 @@ class Feed:
                 )
                 if isinstance(fingerprint, str) and text(fingerprint):
                     entry["fingerprint"] = text(fingerprint)
+                    original = notice["text"]
+                    if 0 < len(original) <= 12000:
+                        entry["cit_text"] = original
                 self.entries.append(entry)
 
 

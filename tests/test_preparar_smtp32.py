@@ -250,6 +250,11 @@ def _make_profile_manager(cv_store: Path) -> tuple[ProfileManager, str]:
     return pm, f"pm-{created['id']}"
 
 
+async def _idle_dispatch(*_args):
+    """Keep the app's worker live while the test drives dispatch_once explicitly."""
+    await asyncio.Event().wait()
+
+
 def test_preparar_builtin_full_flow_with_mocked_smtp(tmp_path, monkeypatch):
     store, tracking_db, cv_store, _excluded, sent = _make_env(tmp_path, monkeypatch)
     nid = _seed_notice(store)
@@ -263,11 +268,12 @@ def test_preparar_builtin_full_flow_with_mocked_smtp(tmp_path, monkeypatch):
     monkeypatch.setattr(application, "compilar_cv_dinamico", fake_compile)
     monkeypatch.setattr(cit_web, "compilar_cv_dinamico", fake_compile)
 
+    monkeypatch.setattr(cit_web, "dispatch_forever", _idle_dispatch)
     app = cit_web.create_app(
-        store, frozenset(), port=PORT, start_workers=False,
+        store, frozenset(), port=PORT, start_workers=False, manual_dispatch=True,
         tracking_db=tracking_db, cv_store_path=cv_store, cv_local_catalog=_empty_catalog(tmp_path),
     )
-    with TestClient(app, base_url=ORIGIN) as client:
+    with TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 12345)) as client:
         prep = client.get(
             "/preparar",
             params={"target_id": tid, "notice_id": str(nid), "channel": "Correo", "profile": "CV_Barista"},
@@ -354,11 +360,12 @@ def test_preparar_managed_cv_separates_cit_identity_and_preserves_pdf(tmp_path, 
     monkeypatch.setattr(application, "compilar_cv_dinamico", fake_compile)
     monkeypatch.setattr(cit_web, "compilar_cv_dinamico", fake_compile)
 
+    monkeypatch.setattr(cit_web, "dispatch_forever", _idle_dispatch)
     app = cit_web.create_app(
-        store, frozenset(), port=PORT, start_workers=False,
+        store, frozenset(), port=PORT, start_workers=False, manual_dispatch=True,
         tracking_db=tracking_db, cv_store_path=cv_store, cv_local_catalog=_empty_catalog(tmp_path),
     )
-    with TestClient(app, base_url=ORIGIN) as client:
+    with TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 12345)) as client:
         prep = client.get(
             "/preparar",
             params={"target_id": tid, "notice_id": str(nid), "channel": "Correo", "profile": pm_ref},
@@ -442,8 +449,9 @@ def test_preparar_local_paired_and_original_pdfs_without_typst(tmp_path, monkeyp
     nid_orig = _seed_notice(store, post_id="p-orig", text=f"Buscamos Barista\nEnviar CV a {RECIPIENT}\nAsunto: ORIG-2", subject="ORIG-2")
     tid_orig = _target_id_for(store, tracking_db, nid_orig)
 
+    monkeypatch.setattr(cit_web, "dispatch_forever", _idle_dispatch)
     app = cit_web.create_app(
-        store, frozenset(), port=PORT, start_workers=False,
+        store, frozenset(), port=PORT, start_workers=False, manual_dispatch=True,
         tracking_db=tracking_db, cv_store_path=cv_store, cv_local_catalog=catalog,
     )
 
@@ -457,7 +465,7 @@ def test_preparar_local_paired_and_original_pdfs_without_typst(tmp_path, monkeyp
         assert remote_form["disabled_submit"]
         remote_data = _fields(remote_form)
         remote_data.update(recipient=RECIPIENT, subject="X", body="Y", filename="CV.pdf")
-        assert remote_client.post(f"/avisos/{nid_orig}/preparar", data=remote_data, headers=HEADERS).status_code == 422
+        assert remote_client.post(f"/avisos/{nid_orig}/preparar", data=remote_data, headers=HEADERS).status_code == 403
 
     # Loopback client succeeds for both paired local PDF and standalone original PDF
     with TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 12345)) as local_client:
@@ -537,11 +545,12 @@ def test_preparar_security_guards_and_incompatible_flows(tmp_path, monkeypatch):
         email="", phone="+5492235550100", whatsapp=1, phone_only=1, actionable=0,
     )
 
+    monkeypatch.setattr(cit_web, "dispatch_forever", _idle_dispatch)
     app = cit_web.create_app(
-        store, frozenset(), port=PORT, start_workers=False,
+        store, frozenset(), port=PORT, start_workers=False, manual_dispatch=True,
         tracking_db=tracking_db, cv_store_path=cv_store, cv_local_catalog=catalog,
     )
-    with TestClient(app, base_url=ORIGIN) as client:
+    with TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 12345)) as client:
         # 1) Mismatched target_id -> stays local on GET, 409 on POST
         mismatch = client.get("/preparar", params={"target_id": tid1, "notice_id": str(nid_other), "channel": "Correo"})
         assert not _forms(mismatch.text, f"/avisos/{nid_other}/preparar")
@@ -627,7 +636,7 @@ def test_preparar_unconfigured_profile_keeps_policy_gate(tmp_path, monkeypatch):
         store, frozenset(), port=PORT, start_workers=False,
         tracking_db=tracking_db, cv_store_path=cv_store, cv_local_catalog=_empty_catalog(tmp_path),
     )
-    with TestClient(app, base_url=ORIGIN) as client:
+    with TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 12345)) as client:
         prep = client.get("/preparar", params={"target_id": tid, "notice_id": str(nid), "channel": "Correo", "profile": pm_ref})
         assert prep.status_code == 200
         assert "previsualizar y confirmar el envío por smtp" in prep.text.lower()
@@ -907,7 +916,7 @@ def test_preparar_blocks_missing_explicit_or_saved_managed_cv(tmp_path, monkeypa
         tracking_db=tracking_db, cv_store_path=cv_store,
         cv_local_catalog=_empty_catalog(tmp_path),
     )
-    with TestClient(app, base_url=ORIGIN) as client:
+    with TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 12345)) as client:
         # 1) Explicit missing pm-* ref blocks preview submit in CIT email mode
         explicit = client.get(
             "/preparar",

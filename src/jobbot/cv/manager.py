@@ -251,6 +251,14 @@ class ProfileManager:
                 pass
             raise ManagerError("No se pudo guardar el almacenamiento privado de CV.") from exc
 
+    @contextmanager
+    def hold_revision(self, expected_version: int) -> Iterator[None]:
+        """Prevent edits while a reviewed version is committed to the application queue."""
+        with self._writer_lock():
+            if self._read_unlocked()["version"] != expected_version:
+                raise VersionConflict("El CV cambió. Volvé a preparar el correo.")
+            yield
+
     def _change(self, expected_version: int, callback):
         if type(expected_version) is not int or expected_version < 0:
             raise ManagerError("La versión del editor es inválida.")

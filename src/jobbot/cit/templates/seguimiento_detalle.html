@@ -25,7 +25,7 @@
   <section class="panel">
     <div class="panel-head">
       <h2>Editar seguimiento</h2>
-      <a class="btn btn-ghost btn-sm" href="/preparar?target_id={{ target_id|urlencode }}&amp;role={{ (record.role or '')|urlencode }}&amp;employer={{ (record.employer or '')|urlencode }}&amp;channel={{ (record.channel or '')|urlencode }}&amp;profile={{ (record.cv or '')|urlencode }}{% if return_to %}&amp;return_to={{ return_to|urlencode }}{% endif %}">Preparar CV →</a>
+      <a class="btn btn-ghost btn-sm" href="/preparar?target_id={{ target_id|urlencode }}&amp;role={{ (record.role or '')|urlencode }}&amp;employer={{ (record.employer or '')|urlencode }}&amp;channel={{ (record.channel or '')|urlencode }}{% if return_to %}&amp;return_to={{ return_to|urlencode }}{% endif %}">Preparar CV →</a>
     </div>
     <form method="post" action="/seguimiento" data-guard-submit>
       <input type="hidden" name="csrf" value="{{ csrf }}">

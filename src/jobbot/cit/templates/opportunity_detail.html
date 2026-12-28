@@ -153,7 +153,7 @@
       <div class="panel-head"><h2>Acciones</h2></div>
       <div class="btn-row">
         {% if not is_company %}
-          <a class="btn{% if tr_locked %} btn-ghost{% endif %} btn-sm" href="/preparar?target_id={{ target_id|urlencode }}&amp;role={{ (row.role or '')|urlencode }}&amp;employer={{ (row.employer or '')|urlencode }}&amp;channel={{ (row.channels[0] if row.channels else '')|urlencode }}&amp;profile={{ (row.profile if row.profile and row.profile != 'Elegir manualmente' else '')|urlencode }}&amp;notice_id={{ row.notice_id or '' }}&amp;return_to={{ detail_return_url|urlencode }}">Preparar postulación →</a>
+          <a class="btn{% if tr_locked %} btn-ghost{% endif %} btn-sm" href="/preparar?target_id={{ target_id|urlencode }}&amp;role={{ (row.role or '')|urlencode }}&amp;employer={{ (row.employer or '')|urlencode }}&amp;channel={{ (tr.channel if tr and tr.channel else (row.channels[0] if row.channels else ''))|urlencode }}&amp;return_to={{ detail_return_url|urlencode }}">Preparar postulación →</a>
         {% else %}
           <a class="btn btn-sm" href="/seguimiento?kind=espontanea&amp;employer={{ (row.employer or '')|urlencode }}&amp;return_to={{ detail_return_url|urlencode }}">Registrar espontánea →</a>
           <a class="btn btn-ghost btn-sm" href="/preparar?target_id={{ target_id|urlencode }}&amp;role=&amp;employer={{ (row.employer or '')|urlencode }}&amp;channel={{ (row.channels[0] if row.channels else '')|urlencode }}&amp;return_to={{ detail_return_url|urlencode }}">Preparar CV</a>

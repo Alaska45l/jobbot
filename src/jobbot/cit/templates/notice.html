@@ -2,7 +2,7 @@
 {% from "notice_action.html" import notice_action %}
 {% block cit_title %}{{ notice.display_role or "Aviso" }}{% endblock %}
 {% block main %}
-{% set _cit_status = {'revision':'Por revisar','pendiente':'En cola','enviando':'Enviando','aceptado':'Postulada','rechazado':'Rechazada','incierto':'Envío incierto','borrador':'Borrador','obsoleto':'Obsoleto'} %}
+{% set _cit_status = {'revision':'Por revisar','pendiente':'En cola','enviando':'Enviando','aceptado':'Aceptada por servidor SMTP','rechazado':'Rechazada','incierto':'Envío incierto','borrador':'Borrador','obsoleto':'Obsoleto'} %}
 <div class="btn-row" style="justify-content:space-between;margin-bottom:var(--space-3)">
   <a class="back-link" href="{{ back_url }}">← {{ back_label }}</a>
   <div class="btn-row">
@@ -127,14 +127,15 @@
         </div>
         {% endif %}
         {% if stale %}<div class="flash warn">El borrador anterior usa otro CV. Generá una vista previa con el perfil detectado.</div>{% endif %}
-        {% if not smtp_ready %}<div class="flash warn">Falta configurar el correo de salida. Podés preparar el borrador.</div>{% endif %}
+        {% if smtp_unavailable_reason %}<div class="flash warn">{{ smtp_unavailable_reason }}</div>{% endif %}
         {% if error %}<div class="flash err" role="alert">{{ error }}</div>{% endif %}
         <form action="/avisos/{{ notice.id }}/preparar" method="post" style="display:grid;gap:var(--space-2)">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <input type="hidden" name="profile" value="{{ selected_profile }}">
+          {% if linked_target_id %}<input type="hidden" name="target_id" value="{{ linked_target_id }}">{% endif %}
           {% if cv_ref %}
           <input type="hidden" name="cv_ref" value="{{ cv_ref }}">
-          <p class="quiet" style="font-size:11.5px;margin:0">Adjunto PDF seleccionado: <strong>{{ cv_ref_label }}</strong> · <a class="link-u" href="/preparar?notice_id={{ notice.id }}&amp;profile={{ cv_ref|urlencode }}&amp;channel=Correo{% if return_to %}&amp;return_to={{ return_to|urlencode }}{% endif %}">Cambiar CV →</a></p>
+          <p class="quiet" style="font-size:11.5px;margin:0">Adjunto PDF seleccionado: <strong>{{ cv_ref_label }}</strong> · <a class="link-u" href="/preparar?notice_id={{ notice.id }}&amp;profile={{ cv_ref|urlencode }}&amp;channel=Correo{% if linked_target_id %}&amp;target_id={{ linked_target_id|urlencode }}{% endif %}{% if return_to %}&amp;return_to={{ return_to|urlencode }}{% endif %}">Cambiar CV →</a></p>
           {% endif %}
           <label>Destinatario <input required type="email" name="recipient" maxlength="254" value="{{ values.recipient or '' }}"></label>
           <label>Asunto <input required name="subject" maxlength="160" value="{{ values.subject or '' }}"></label>

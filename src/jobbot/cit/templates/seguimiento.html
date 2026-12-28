@@ -147,7 +147,7 @@
       </div>
       <div class="btn-row">
         <a class="btn btn-ghost btn-sm" href="/seguimiento/detalle?target_id={{ (rec.target_id or '')|urlencode }}&amp;return_to={{ seg_return|urlencode }}">Editar / historial →</a>
-        <a class="btn btn-ghost btn-sm" href="/preparar?target_id={{ (rec.target_id or '')|urlencode }}&amp;role={{ (rec.role or '')|urlencode }}&amp;employer={{ (rec.employer or '')|urlencode }}&amp;channel={{ (rec.channel or '')|urlencode }}&amp;profile={{ (rec.cv or '')|urlencode }}&amp;return_to={{ seg_return|urlencode }}">Preparar CV</a>
+        <a class="btn btn-ghost btn-sm" href="/preparar?target_id={{ (rec.target_id or '')|urlencode }}&amp;role={{ (rec.role or '')|urlencode }}&amp;employer={{ (rec.employer or '')|urlencode }}&amp;channel={{ (rec.channel or '')|urlencode }}&amp;return_to={{ seg_return|urlencode }}">Preparar CV</a>
       </div>
     </div>
     {% endfor %}

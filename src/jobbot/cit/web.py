@@ -8,7 +8,9 @@ import re
 import secrets
 import sqlite3
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime, timezone
+from email.utils import parseaddr
 from pathlib import Path
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
@@ -20,6 +22,8 @@ from jobbot.cit.application import (
     MANUAL_PROFILE, compile_application_cv, notice_keywords, prepare_draft,
     review_notice, sender_address, suggested_filename, suggested_message, suggested_whatsapp, whatsapp_url,
 )
+from jobbot.cit.extract import extract_notice
+from jobbot.cit.ocr import Line
 from jobbot.cit.search_web import (
     ACTIVE_STATES,
     APPLIED_STATES,
@@ -58,6 +62,7 @@ from jobbot.cit.search_web import (
     with_fragment,
 )
 from jobbot.cit.service import DAILY_LIMIT, SEND_INTERVAL, collect_forever, dispatch_forever
+from jobbot.cit.source import allowed_url
 from jobbot.cit.store import MOVE_SECTIONS, Conflict, DiscardDecision, Store
 from jobbot.cv.builder import CVCompilationError, compilar_cv_dinamico
 from jobbot.cv.importer import CVImportError, MAX_DOCX_BYTES, MAX_PDF_BYTES, import_cv
@@ -66,6 +71,7 @@ from jobbot.cv.manager import ManagerError, ProfileManager, VersionConflict
 from jobbot.cv.profiles import CONTACT, DEFAULT_SECTIONS, PROFILE_ALIASES, PROFILES, perfil_configurado
 from jobbot.db.applications import esta_excluido
 from jobbot.matching import cit_asset_keys, reconcile_cit_targets
+from jobbot.outreach.mailer import ConfigSMTP
 from jobbot.search import CITY, SOURCES, UNKNOWN, cit_search_role, listing, paths
 from jobbot.search_refresh import cached, enabled
 
@@ -635,23 +641,19 @@ def _allow_local_original(request: Request, port: int) -> bool:
     return (
         request.client is not None
         and request.client.host == "127.0.0.1"
+        and request.headers.get("x-forwarded-for") is None
+        and request.headers.get("forwarded") is None
         and request.headers.get("sec-fetch-site") in (None, "none", "same-origin")
         and request.headers.get("origin") in (None, f"http://127.0.0.1:{port}")
     )
 
 
-def _verify_preparar_notice(
-    target_id: str,
-    notice_id: int,
-    *,
-    cit_path: Path,
-    tracking_db: Path | None,
-) -> bool:
-    """Confirm target_id links unambiguously to notice_id (no target_id means direct CIT link)."""
-    if not target_id:
-        return True
-    if target_id.startswith("emp-"):
-        return False
+def _preparar_opportunity(
+    target_id: str, *, cit_path: Path, tracking_db: Path | None,
+) -> dict:
+    """Resolve an exact catalog identity with the same reconciliation used by Explore."""
+    if not target_id or target_id.startswith("emp-"):
+        return {}
     for state in ("", "archivada"):
         try:
             snapshot = call_search(
@@ -660,20 +662,43 @@ def _verify_preparar_notice(
                 cit_path=cit_path,
                 discarded=False,
                 tracking_db=tracking_db,
+                cit_link_data=True,
             )
         except (ValueError, sqlite3.Error, OSError):
-            return False
+            return {}
         matches = [item for item in snapshot.get("items", []) if item.get("target_id") == target_id]
         if matches:
-            if len(matches) != 1:
-                return False
-            origins = {
-                origin["notice_id"]
-                for origin in matches[0].get("origins", [])
-                if origin.get("source") == "CIT" and origin.get("notice_id") is not None
-            }
-            return origins == {notice_id}
-    return False
+            return matches[0] if len(matches) == 1 else {}
+    return {}
+
+
+def _persistent_cit_origins(item: dict) -> dict[int, dict]:
+    return {
+        origin["notice_id"]: origin
+        for origin in item.get("origins", [])
+        if origin.get("source") == "CIT" and origin.get("notice_id") is not None
+    }
+
+
+def _cache_cit_origins(item: dict) -> list[dict]:
+    return [
+        origin for origin in item.get("origins", [])
+        if origin.get("source") == "CIT"
+        and origin.get("notice_id") is None
+        and re.fullmatch(r"[0-9a-f]{64}", origin.get("fingerprint") or "")
+        and allowed_url(origin.get("url") or "")
+        and origin.get("cit_text")
+        and origin.get("published")
+    ]
+
+
+def _verify_preparar_notice(
+    target_id: str, notice_id: int, *, cit_path: Path, tracking_db: Path | None,
+) -> bool:
+    """Check explicit selection against the current origins; direct CIT links have no target."""
+    return not target_id or notice_id in _persistent_cit_origins(
+        _preparar_opportunity(target_id, cit_path=cit_path, tracking_db=tracking_db)
+    )
 
 
 def _cit_explore_discard(notice, records, *, cit_path, tracking_db):
@@ -873,9 +898,11 @@ def create_app(
             tasks = [
                 asyncio.create_task(dispatch_forever(store, frozenset(), asyncio.Event())),
             ]
+        _app.state.dispatch_task = tasks[-1] if tasks else None
         try:
             yield
         finally:
+            _app.state.dispatch_task = None
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -966,18 +993,30 @@ def create_app(
             raise HTTPException(403, "Formulario vencido. Volvé a abrir la bandeja.")
         return values
 
+    def smtp_issue() -> str:
+        try:
+            ConfigSMTP.from_env()
+        except ValueError:
+            return "Falta configurar el correo de salida (SMTP) o su configuración es inválida."
+        task = getattr(app.state, "dispatch_task", None)
+        if task is None or task.done():
+            return "El despachador SMTP está detenido. El borrador queda disponible para revisión."
+        return ""
+
     def _safe_cv_label(cv_ref: str) -> str:
         _, labels, _, _ = cv_catalog(preserve_ref=cv_ref)
         return labels.get(cv_ref, "CV seleccionado")
 
     async def _resolve_cv_attachment(
         cv_ref: str, *, profile: str, notice, allow_original: bool,
-    ) -> tuple[bytes | None, str]:
+    ) -> tuple[bytes | None, str, int | None]:
         raw = cv_ref.strip()
         if not raw or raw == profile:
-            return None, ""
+            return None, "", None
         managed_id = _managed_cv_id(raw)
         if managed_id is not None:
+            if not allow_original:
+                raise ValueError("El PDF privado sólo está disponible desde el equipo local.")
             if cv_manager is None:
                 raise ValueError("El CV seleccionado no está disponible.")
             render_data = await asyncio.to_thread(cv_manager.get_render_data, managed_id)
@@ -988,8 +1027,10 @@ def create_app(
                 priorizar_requisitos=True,
                 render_data=render_data,
             )
-            return pdf, raw
+            return pdf, raw, render_data["store_version"]
         if is_local_cv(raw):
+            if not allow_original:
+                raise ValueError("El PDF privado sólo está disponible desde el equipo local.")
             if local_catalog is None:
                 raise ValueError("El catálogo local de CV no está disponible.")
             try:
@@ -998,7 +1039,7 @@ def create_app(
                 raise ValueError("El PDF vinculado no está disponible.") from None
             except (CatalogError, OSError):
                 raise ValueError("El PDF vinculado es inaccesible o incompatible.") from None
-            return pdf, raw
+            return pdf, raw, None
         raise ValueError("El CV seleccionado no es válido.")
 
     def render_notice(request: Request, notice, *, requested=None, regenerate=False, values=None, error="", status_code=200, return_to: str = ""):
@@ -1048,7 +1089,10 @@ def create_app(
             values=defaults if values is None else values,
             saved=saved if not stale and saved and saved["profile"] == profile else None, stale=stale,
             can_edit=can_edit,
-            smtp_ready=bool(address and all(os.getenv(key) for key in ("SMTP_HOST", "SMTP_USER", "SMTP_PASS"))),
+            smtp_unavailable_reason=smtp_issue(),
+            linked_target_id=(
+                values.get("target_id", "") if values is not None else saved["target_id"] if saved else ""
+            ),
             error=error or (sender_error if can_edit else ""), selected_profile=profile, keywords=notice_keywords(notice, profile),
             cv_ref=active_cv_ref, cv_ref_label=_safe_cv_label(active_cv_ref) if active_cv_ref else "",
             whatsapp_body=whatsapp_body, whatsapp_link=whatsapp_url(notice["phone"], whatsapp_body) if whatsapp_body else "",
@@ -1707,23 +1751,27 @@ def create_app(
             if target_id
             else None
         )
-        raw_notice = None
-        cit_notice = None
-        parsed_notice_id = int(notice_id) if notice_id.isdigit() else None
-        if parsed_notice_id is not None:
-            raw_notice = store.get_notice(parsed_notice_id)
-            if raw_notice is None or raw_notice["reason"] == "Publicidad":
-                parsed_notice_id = None
-            else:
-                cit_notice = review_notice(raw_notice)
-        cit_link_ok = bool(
-            cit_notice is not None
-            and _verify_preparar_notice(
-                target_id, parsed_notice_id, cit_path=store.path, tracking_db=tracking_db,
-            )
+        opportunity = _preparar_opportunity(
+            target_id, cit_path=store.path, tracking_db=tracking_db,
         )
-        cit_can_prepare = bool(cit_notice is not None and cit_link_ok and can_prepare_email(cit_notice))
-        raw_profile = profile or (str(existing.get("cv") or "") if existing else "")
+        origins = _persistent_cit_origins(opportunity)
+        requested_notice_id = (
+            int(notice_id) if notice_id.isascii() and notice_id.isdecimal() and len(notice_id) <= 18 else None
+        )
+        parsed_notice_id = requested_notice_id
+        if not notice_id and len(origins) == 1:
+            parsed_notice_id = next(iter(origins))
+        cit_link_ok = parsed_notice_id is not None and (
+            not target_id or parsed_notice_id in origins
+        )
+        raw_notice = store.get_notice(parsed_notice_id) if cit_link_ok else None
+        cit_notice = (
+            review_notice(raw_notice)
+            if raw_notice is not None and raw_notice["reason"] != "Publicidad"
+            else None
+        )
+        cit_can_prepare = bool(cit_notice is not None and can_prepare_email(cit_notice))
+        raw_profile = profile
         saved_peek = (
             store.preview(parsed_notice_id)
             if cit_can_prepare and cit_notice["status"] == "borrador"
@@ -1735,6 +1783,8 @@ def create_app(
         if not raw_profile and saved_peek and not saved_peek_stale:
             saved_peek_ref = (saved_peek["cv_ref"] if "cv_ref" in saved_peek.keys() else "") or ""
             raw_profile = saved_peek_ref or saved_peek["profile"]
+        if not raw_profile:
+            raw_profile = (existing or {}).get("cv") or opportunity.get("profile") or ""
         cv_options, _cv_labels, default_cv_ref, cv_error = cv_catalog(
             preserve_ref=raw_profile if _managed_cv_id(raw_profile) or is_local_cv(raw_profile) else "",
         )
@@ -1746,13 +1796,14 @@ def create_app(
         explicit_managed_unavailable = False
         managed_profile_code = ""
         profile_configured = False
+        cv_version = None
         candidate_name: str | None = None
         candidate_email: str | None = None
 
         def _try_select_managed(ref: str) -> bool:
             nonlocal selected_profile, selected_profile_title, selected_profile_managed
             nonlocal selected_profile_archived, managed_profile_code, profile_configured
-            nonlocal candidate_name, candidate_email
+            nonlocal candidate_name, candidate_email, cv_version
             managed_id = _managed_cv_id(ref)
             if not managed_id or cv_manager is None:
                 return False
@@ -1772,6 +1823,7 @@ def create_app(
             except (ManagerError, OSError):
                 return False
             selected_profile_title = rec["name"]
+            cv_version = render_data["version"]
             managed_profile_code = str(render_data["profile"].code)
             candidate_name = render_data["contact"]["nombre"]
             candidate_email = render_data["contact"]["email"]
@@ -1839,27 +1891,32 @@ def create_app(
         cit_profile_mismatch = False
         cit_original_not_local = False
         cit_profile_configured = False
-        cit_smtp_ready = False
         cit_sender_error = ""
         cit_saved = None
         cit_saved_stale = False
         cit_values: dict[str, str] = {}
         cit_submit_blocked = False
         cit_email_unavailable_reason = ""
-        if parsed_notice_id is not None and active_channel == "Correo" and not cit_can_prepare:
-            if not cit_link_ok:
+        if active_channel == "Correo" and not cit_can_prepare:
+            if len(origins) > 1 and not cit_link_ok:
+                cit_email_unavailable_reason = "Elegí el aviso CIT que querés usar para preparar el correo."
+            elif notice_id and not cit_link_ok:
+                cit_email_unavailable_reason = "El aviso elegido no tiene un vínculo único verificado con esta oportunidad."
+            elif cit_notice is None and not _cache_cit_origins(opportunity) and "CIT" in opportunity.get("sources", ()):
+                cit_email_unavailable_reason = "Actualizá la fuente CIT para recuperar un origen que se pueda vincular."
+            elif cit_notice is None:
                 cit_email_unavailable_reason = (
-                    "Este resultado no tiene un vínculo único verificado con el aviso CIT. "
-                    "Abrí gestión CIT antes de preparar el correo."
-                )
-            elif cit_notice["section"] != "avisos":
-                cit_email_unavailable_reason = (
-                    "Este aviso CIT está en otra sección y no admite envío directo por correo desde aquí."
+                    "El envío SMTP requiere un aviso CIT persistente y vinculado a esta oportunidad."
                 )
             elif cit_notice["status"] not in _EDITABLE:
-                cit_email_unavailable_reason = (
-                    "Este aviso CIT ya tiene una postulación en curso o registrada. Revisalo en gestión CIT."
-                )
+                cit_email_unavailable_reason = {
+                    "pendiente": "La postulación está en cola para envío por SMTP.",
+                    "enviando": "El despachador está procesando la postulación.",
+                    "aceptado": "El servidor SMTP ya aceptó la postulación.",
+                    "incierto": "El resultado del envío es incierto. Revisá gestión CIT antes de tomar otra acción.",
+                }.get(cit_notice["status"], "Este aviso CIT ya tiene una postulación registrada.")
+            elif cit_notice["section"] != "avisos":
+                cit_email_unavailable_reason = "Este aviso CIT está en otra sección y no admite envío directo por correo."
             else:
                 cit_email_unavailable_reason = (
                     "Este aviso CIT no admite preparación directa por correo. Usá el borrador local o abrí gestión CIT."
@@ -1893,9 +1950,6 @@ def create_app(
             except ValueError:
                 cit_sender = ""
                 cit_sender_error = "Configurá una dirección de correo válida para el remitente."
-            cit_smtp_ready = bool(
-                cit_sender and all(os.getenv(key) for key in ("SMTP_HOST", "SMTP_USER", "SMTP_PASS"))
-            )
             cit_saved_stale = saved_peek_stale
             saved_cv_ref = (saved_peek["cv_ref"] if saved_peek and "cv_ref" in saved_peek.keys() else "") or ""
             saved_matches = bool(
@@ -1915,14 +1969,20 @@ def create_app(
             if saved_matches:
                 cit_values = {key: saved_peek[key] for key in cit_values}
             cit_submit_blocked = bool(
-                selected_profile_archived
+                not _allow_local_original(request, port)
+                or not cit_profile_configured
+                or cit_sender_error
+                or selected_profile_archived
                 or local_pdf_unavailable
                 or explicit_managed_unavailable
                 or cit_profile_mismatch
                 or cit_original_not_local
             )
         pdf_url = ""
-        if not selected_profile_archived and not local_pdf_unavailable:
+        pdf_restricted = not _allow_local_original(request, port) and (
+            selected_local_cv or selected_profile_managed or profile_configured
+        )
+        if not (selected_profile_archived or local_pdf_unavailable or pdf_restricted or explicit_managed_unavailable):
             pdf_url = f"/curriculums/{selected_profile}/pdf"
             if not selected_original_pdf:
                 pdf_role = (cit_notice["role"] or resolved_role) if cit_email_mode else resolved_role
@@ -1950,7 +2010,16 @@ def create_app(
             selected_original_pdf=selected_original_pdf,
             cv_options=cv_options,
             cv_warning=" ".join(filter(None, (cv_warning, cv_error))),
-            notice_id=parsed_notice_id,
+            notice_id=parsed_notice_id if cit_link_ok and cit_notice is not None else None,
+            smtp_notice_choices=tuple(
+                (identifier, " · ".join(filter(None, (
+                    origin.get("role") or "Puesto por identificar",
+                    origin.get("employer"), origin.get("published"), f"Aviso {identifier}",
+                ))))
+                for identifier, origin in origins.items()
+            ) if len(origins) > 1 else (),
+            smtp_import_choices=_cache_cit_origins(opportunity) if not origins and active_channel == "Correo" else (),
+            smtp_unavailable_reason=cit_email_unavailable_reason or (smtp_issue() if cit_email_mode else ""),
             cit_email_mode=cit_email_mode,
             cit_profile=cit_profile,
             cit_cv_ref=cit_cv_ref,
@@ -1958,16 +2027,18 @@ def create_app(
             cit_managed_unavailable=explicit_managed_unavailable,
             cit_original_not_local=cit_original_not_local,
             cit_profile_configured=cit_profile_configured,
-            cit_smtp_ready=cit_smtp_ready,
             cit_sender_error=cit_sender_error,
             cit_saved=cit_saved,
             cit_saved_stale=cit_saved_stale,
             cit_values=cit_values,
             cit_submit_blocked=cit_submit_blocked,
-            cit_email_unavailable_reason=cit_email_unavailable_reason,
             draft_subject=draft_subject,
             draft_body=draft_body,
             pdf_url=pdf_url,
+            pdf_restricted=pdf_restricted,
+            pdf_version=cv_version,
+            pdf_kind=("Original" if selected_local_cv else
+                      "Versión editada" if selected_profile_managed or profile_configured else "Demostración"),
             tracking_available=tracked is not None,
             tracking_error=tracking_error,
             existing_record=existing,
@@ -1979,6 +2050,41 @@ def create_app(
             back_url=back_url,
             back_label=back_text,
         )
+
+    @app.post("/preparar/vincular-cit")
+    async def prepare_import_cit(request: Request):
+        values = await form(request)
+        if not _allow_local_original(request, port):
+            raise HTTPException(403, "Abrí JobBot en 127.0.0.1 para vincular un aviso.")
+        target_id = values.get("target_id", "")
+        fingerprint = values.get("fingerprint", "")
+        opportunity = await asyncio.to_thread(
+            _preparar_opportunity, target_id, cit_path=store.path, tracking_db=tracking_db,
+        )
+        origins = _persistent_cit_origins(opportunity)
+        existing = [identifier for identifier, origin in origins.items() if origin.get("fingerprint") == fingerprint]
+        candidates = [origin for origin in _cache_cit_origins(opportunity) if origin["fingerprint"] == fingerprint]
+        if len(existing) == 1:
+            notice_id = existing[0]
+        elif not origins and len(candidates) == 1:
+            origin = candidates[0]
+            lines = tuple(Line(line.strip()) for line in origin["cit_text"].splitlines() if line.strip())
+            notice = extract_notice(lines)
+            if not notice.text or notice.reason == "Publicidad":
+                raise HTTPException(422, "El aviso en caché no tiene texto apto para vincular.")
+            published = datetime.fromisoformat(origin["published"]).replace(tzinfo=_ZONE)
+            try:
+                notice_id = await asyncio.to_thread(
+                    store.import_reviewed_notice, fingerprint, replace(notice, actionable=False), url=origin["url"],
+                    published=int(published.timestamp() * 1_000_000),
+                )
+            except Conflict as exc:
+                raise HTTPException(409, str(exc)) from exc
+        else:
+            raise HTTPException(409, "El origen en caché cambió. Volvé a abrir la oportunidad.")
+        params = {key: values[key] for key in ("role", "employer", "profile", "return_to") if values.get(key)}
+        params.update(target_id=target_id, notice_id=str(notice_id), channel="Correo")
+        return RedirectResponse("/preparar?" + urlencode(params), status_code=303)
 
     def _render_curriculums(
         request: Request,
@@ -2047,6 +2153,8 @@ def create_app(
         local_assets, local_error = _read_local_catalog(local_catalog)
         preview_url = ""
         preview_title = ""
+        pdf_kind = ""
+        pdf_version = None
         if preview_ref:
             managed_id = _managed_cv_id(preview_ref)
             if managed_id and cv_manager is not None and snapshot is not None:
@@ -2054,6 +2162,8 @@ def create_app(
                 if match is not None:
                     preview_url = f"/curriculums/{preview_ref}/pdf"
                     preview_title = match["name"]
+                    pdf_kind = "Versión editada"
+                    pdf_version = match["version"]
                 else:
                     flash_err = flash_err or "El CV seleccionado no está disponible para vista previa."
             elif is_local_cv(preview_ref):
@@ -2061,11 +2171,16 @@ def create_app(
                 if item.get("available"):
                     preview_url = f"/curriculums/{preview_ref}/pdf"
                     preview_title = item["name"]
+                    pdf_kind = "Original"
                 else:
                     flash_err = flash_err or "El PDF del CV local no está disponible."
             elif preview_ref in PROFILES:
                 preview_url = f"/curriculums/{preview_ref}/pdf"
                 preview_title = PROFILES[preview_ref].title
+                pdf_kind = "Versión editada" if perfil_configurado(preview_ref) else "Demostración"
+        pdf_restricted = bool(preview_url and pdf_kind != "Demostración" and not _allow_local_original(request, port))
+        if pdf_restricted:
+            preview_url = ""
 
         return view(
             request,
@@ -2095,6 +2210,9 @@ def create_app(
             preview_ref=preview_ref,
             preview_url=preview_url,
             preview_title=preview_title,
+            pdf_kind=pdf_kind,
+            pdf_version=pdf_version,
+            pdf_restricted=pdf_restricted,
             flash_ok=flash_ok,
             flash_err=flash_err,
             conflict_err=conflict_err,
@@ -2376,6 +2494,11 @@ def create_app(
         empresa: str = "",
         descargar: bool = False,
     ):
+        private_pdf = is_local_cv(code) or _managed_cv_id(code) is not None or (
+            code in PROFILES and perfil_configurado(code)
+        )
+        if private_pdf and not _allow_local_original(request, port):
+            raise HTTPException(403, "Abrí JobBot en 127.0.0.1 para ver este PDF privado.")
         if is_local_cv(code):
             if local_catalog is None:
                 raise HTTPException(404, "CV local inexistente.")
@@ -2708,12 +2831,14 @@ def create_app(
         return RedirectResponse(_SECTIONS[notice["section"]][0], status_code=303)
 
     @app.get("/avisos/{notice_id}/cv")
-    async def offline_cv(notice_id: int, perfil: str | None = None, descargar: bool = False):
+    async def offline_cv(request: Request, notice_id: int, perfil: str | None = None, descargar: bool = False):
         notice = await asyncio.to_thread(get_notice, notice_id)
         direct = notice["section"] in MOVE_SECTIONS or (notice["section"] == "avisos" and notice["whatsapp"])
         if not notice["source_url"] or not direct:
             raise HTTPException(404, "Este aviso no tiene un CV para entrega directa")
         profile = select_profile(notice, perfil)
+        if perfil_configurado(profile) and not _allow_local_original(request, port):
+            raise HTTPException(403, "Abrí JobBot en 127.0.0.1 para ver este PDF privado.")
         try:
             pdf = await compile_application_cv(notice, profile)
         except (CVCompilationError, OSError) as exc:
@@ -2731,12 +2856,14 @@ def create_app(
         if target_id and not await asyncio.to_thread(
             _verify_preparar_notice, target_id, notice_id, cit_path=store.path, tracking_db=tracking_db,
         ):
-            raise HTTPException(409, "El vínculo con el aviso CIT cambió o no es único.")
+            raise HTTPException(409, "El aviso CIT seleccionado ya no pertenece a esta oportunidad.")
+        if not _allow_local_original(request, port):
+            raise HTTPException(403, "Abrí JobBot en 127.0.0.1 para preparar un PDF privado.")
         profile = select_profile(notice, values.get("profile"))
         requested_cv_ref = values.get("cv_ref", "").strip()
         allow_original = _allow_local_original(request, port)
         try:
-            pdf_bytes, resolved_cv_ref = await _resolve_cv_attachment(
+            pdf_bytes, resolved_cv_ref, cv_revision = await _resolve_cv_attachment(
                 requested_cv_ref, profile=profile, notice=notice, allow_original=allow_original,
             )
             sender = sender_address(os.getenv("SMTP_USER"))
@@ -2746,7 +2873,9 @@ def create_app(
                 subject=values.get("subject", ""), body=values.get("body", ""), filename=values.get("filename", ""),
                 pdf_bytes=pdf_bytes, cv_ref=resolved_cv_ref,
             )
-            token = await asyncio.to_thread(store.save_draft, notice_id, draft)
+            token = await asyncio.to_thread(
+                store.save_draft, notice_id, draft, cv_revision=cv_revision, target_id=target_id,
+            )
         except (Conflict, CVCompilationError, ManagerError, CatalogError, OSError, ValueError) as exc:
             if isinstance(exc, (CVCompilationError, OSError)):
                 message = (
@@ -2762,7 +2891,9 @@ def create_app(
             )
         return RedirectResponse(f"/avisos/{notice_id}/previa/{token}", status_code=303)
 
-    def get_draft(notice_id: int, token: str):
+    def get_draft(request: Request, notice_id: int, token: str):
+        if not _allow_local_original(request, port):
+            raise HTTPException(403, "Abrí JobBot en 127.0.0.1 para revisar el correo y su PDF privado.")
         draft = store.preview(notice_id, token)
         if draft is None:
             raise HTTPException(409, "La vista previa cambió, venció o ya fue confirmada.")
@@ -2771,35 +2902,69 @@ def create_app(
             raise HTTPException(409, "El aviso ya no admite un borrador por correo.")
         if notice["profile"] and draft["profile"] != notice["profile"]:
             raise HTTPException(409, "Volvé a generar el correo con el perfil detectado para este aviso.")
+        ref = draft["cv_ref"]
+        try:
+            managed_id = _managed_cv_id(ref)
+            if managed_id is not None:
+                if cv_manager is None or cv_manager.get_render_data(managed_id)["store_version"] != draft["cv_revision"]:
+                    raise ValueError
+            elif is_local_cv(ref):
+                if local_catalog is None:
+                    raise ValueError
+                if local_catalog.pdf(ref, allow_original=_allow_local_original(request, port)) != draft["pdf"]:
+                    raise ValueError
+        except (ManagerError, CatalogError, OSError, ValueError):
+            raise HTTPException(409, "El PDF cambió o dejó de estar disponible. Volvé a preparar el correo.") from None
+        if not _verify_preparar_notice(draft["target_id"], notice_id, cit_path=store.path, tracking_db=tracking_db):
+            raise HTTPException(409, "El aviso CIT seleccionado ya no pertenece a esta oportunidad.")
         return draft
 
     @app.get("/avisos/{notice_id}/previa/{token}", response_class=HTMLResponse)
     def preview(request: Request, notice_id: int, token: str):
         notice = get_notice(notice_id)
-        draft = get_draft(notice_id, token)
+        draft = get_draft(request, notice_id, token)
         draft_cv_ref = (draft["cv_ref"] if "cv_ref" in draft.keys() else "") or ""
         return view(
             request, "preview.html", notice=notice, draft=draft,
             draft_cv_ref=draft_cv_ref,
             draft_cv_label=_safe_cv_label(draft_cv_ref) if draft_cv_ref else "",
+            pdf_url=f"/avisos/{notice_id}/previa/{token}/cv",
+            pdf_kind="Original" if is_local_cv(draft_cv_ref) else "Versión editada",
+            pdf_version=None,
+            edit_url="/preparar?" + urlencode({
+                "target_id": draft["target_id"], "notice_id": notice_id, "channel": "Correo",
+                "profile": draft_cv_ref or draft["profile"],
+            }),
+            smtp_unavailable_reason=smtp_issue(),
             section=notice["section"],
         )
 
     @app.get("/avisos/{notice_id}/previa/{token}/cv")
-    def pdf(notice_id: int, token: str):
-        draft = get_draft(notice_id, token)
+    def pdf(request: Request, notice_id: int, token: str):
+        draft = get_draft(request, notice_id, token)
         return Response(draft["pdf"], media_type="application/pdf")
 
     @app.post("/avisos/{notice_id}/confirmar")
     async def confirm(request: Request, notice_id: int):
         values = await form(request)
         token = values.get("token", "")
-        draft = await asyncio.to_thread(get_draft, notice_id, token)
+        draft = await asyncio.to_thread(get_draft, request, notice_id, token)
+        if issue := smtp_issue():
+            raise HTTPException(409, issue)
+        if parseaddr(draft["sender"])[1] != sender_address(os.getenv("SMTP_USER")):
+            raise HTTPException(409, "Cambió el remitente SMTP. Volvé a preparar el correo.")
         if not perfil_configurado(draft["profile"]) or await asyncio.to_thread(esta_excluido, draft["recipient"]):
             raise HTTPException(409, "Verificá los datos privados del perfil y la lista de destinatarios excluidos.")
+        def confirm_reviewed():
+            if _managed_cv_id(draft["cv_ref"]) is not None and cv_manager is not None:
+                with cv_manager.hold_revision(draft["cv_revision"]):
+                    store.confirm(notice_id, token)
+            else:
+                store.confirm(notice_id, token)
+
         try:
-            await asyncio.to_thread(store.confirm, notice_id, token)
-        except Conflict as exc:
+            await asyncio.to_thread(confirm_reviewed)
+        except (Conflict, ManagerError) as exc:
             raise HTTPException(409, str(exc)) from exc
         return RedirectResponse(f"/avisos/{notice_id}", status_code=303)
 

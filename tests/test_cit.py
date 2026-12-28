@@ -526,9 +526,16 @@ def test_local_bandeja_preserves_preview_and_requires_same_origin(store, monkeyp
     with store.connect() as conn:
         conn.execute("UPDATE cit_notices SET profile = '', role = '' WHERE id = ?", (notice,))
     old_token = store.save_draft(notice, replace(_draft(), profile="CV_Atencion_Cliente"))
-    app = create_app(store, frozenset(), port=8765, start_workers=False)
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.invalid")
+    monkeypatch.setenv("SMTP_PASS", "synthetic-pass")
+
+    async def idle_dispatch(*_args):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(web, "dispatch_forever", idle_dispatch)
+    app = create_app(store, frozenset(), port=8765, start_workers=False, manual_dispatch=True)
     origin = "http://127.0.0.1:8765"
-    async def review():
+    async def review_browser():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=origin) as browser:
             page = await browser.get(f"/avisos/{notice}")
             assert page.headers["Referrer-Policy"] == "same-origin"
@@ -554,6 +561,10 @@ def test_local_bandeja_preserves_preview_and_requires_same_origin(store, monkeyp
             for expected in (303, 409):
                 result = await browser.post(confirm, data={"token": token, "csrf": csrf}, headers={"Origin": origin})
                 assert result.status_code == expected
+
+    async def review():
+        async with app.router.lifespan_context(app):
+            await review_browser()
 
     asyncio.run(review())
     row = store.claim(frozenset(), daily_limit=12, interval=0)

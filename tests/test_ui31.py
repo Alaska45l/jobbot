@@ -483,14 +483,14 @@ def test_prepare_and_curriculums_pdf_without_sending(env31, monkeypatch):
         return b"%PDF-1.7-synthetic"
 
     monkeypatch.setattr(cit_web, "compilar_cv_dinamico", fake_compile)
-    with TestClient(app, base_url=ORIGIN) as client:
+    with TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 12345)) as client:
         prep = client.get(
             "/preparar?target_id=web-1&role=Reposici%C3%B3n&employer=Costa%20Demo&channel=WhatsApp&profile=CV_Caja_Reposicion&notice_id=1"
         )
         assert prep.status_code == 200
         assert "nunca envía correos" in prep.text.lower()
         assert "frame-src 'self'" in prep.headers["content-security-policy"]
-        assert "Abrir gestión CIT" in prep.text
+        assert "Abrir gestión CIT" not in prep.text
         assert "Costa Demo" in prep.text
 
         curriculums = client.get("/curriculums")

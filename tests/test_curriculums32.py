@@ -150,7 +150,7 @@ def test_mis_cv_full_lifecycle_forms_restart_and_selection(tmp_path: Path, monke
 
     monkeypatch.setattr(cit_web, "compilar_cv_dinamico", fake_compile)
 
-    with TestClient(app, base_url=ORIGIN) as client:
+    with TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 12345)) as client:
         page = client.get("/curriculums")
         assert page.status_code == 200
         assert "Contacto compartido" in page.text
@@ -409,7 +409,7 @@ def test_mis_cv_full_lifecycle_forms_restart_and_selection(tmp_path: Path, monke
         start_workers=False,
         tracking_db=catalog_db,
     )
-    with TestClient(restarted_app, base_url=ORIGIN) as client:
+    with TestClient(restarted_app, base_url=ORIGIN, client=("127.0.0.1", 12345)) as client:
         page = client.get("/curriculums")
         assert page.status_code == 200
         assert "Lucía Sintética" in page.text
@@ -427,7 +427,7 @@ def test_mis_cv_full_lifecycle_forms_restart_and_selection(tmp_path: Path, monke
 def test_mis_cv_conflicts_validation_and_permissions(tmp_path: Path, monkeypatch):
     app, _store, _catalog_db, cv_store = _setup_env(tmp_path, monkeypatch, with_cv_store=True)
 
-    with TestClient(app, base_url=ORIGIN) as client:
+    with TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 12345)) as client:
         page = client.get("/curriculums")
         contact_form = _field_dict(_forms(page.text, "/curriculums/contacto")[0])
 
@@ -463,7 +463,7 @@ def test_mis_cv_conflicts_validation_and_permissions(tmp_path: Path, monkeypatch
 def test_compatibility_without_cv_manager(tmp_path: Path, monkeypatch):
     app, _store, _catalog_db, cv_store = _setup_env(tmp_path, monkeypatch, with_cv_store=False)
 
-    with TestClient(app, base_url=ORIGIN) as client:
+    with TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 12345)) as client:
         page = client.get("/curriculums")
         assert page.status_code == 200
         assert "Modo catálogo" in page.text
@@ -618,7 +618,7 @@ def test_local_typst_pdf_catalog_selection_and_import(tmp_path, monkeypatch):
         raise AssertionError("an existing PDF must never be compiled")
 
     monkeypatch.setattr(cit_web, "compilar_cv_dinamico", forbid_compile)
-    with TestClient(app(), base_url=ORIGIN) as client:
+    with TestClient(app(), base_url=ORIGIN, client=("127.0.0.1", 12345)) as client:
         page = client.get("/curriculums")
         assert "PDF ausente" in page.text and "PDF inaccesible" in page.text
         assert "private-label" not in page.text
@@ -641,7 +641,7 @@ def test_local_typst_pdf_catalog_selection_and_import(tmp_path, monkeypatch):
         assert linked.status_code == 303
         assert "generic" not in linked.headers["location"]
 
-    with TestClient(app(), base_url=ORIGIN) as restarted:
+    with TestClient(app(), base_url=ORIGIN, client=("127.0.0.1", 12345)) as restarted:
         prepared = restarted.get("/preparar", params={
             "target_id": "vac-local-sintetica", "role": "Puesto sintético", "employer": "Empresa sintética",
         })
@@ -688,7 +688,7 @@ def test_initial_catalog_and_csrf_refresh_keep_the_selected_pdf(tmp_path, monkey
         store, frozenset(), port=8766, start_workers=False, tracking_db=tracking_db,
         cv_store_path=profile_store, cv_local_catalog=catalog,
     )
-    with TestClient(app, base_url=ORIGIN) as client:
+    with TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 12345)) as client:
         assert not catalog.inventory.exists()
         assert "CV local" in client.get("/preparar").text
         page = client.get("/curriculums")
@@ -775,7 +775,7 @@ def test_standalone_originals_are_enrolled_locally_and_opened_on_demand(tmp_path
             "pdfs_available": 2, "pdfs_absent": 0, "pdfs_inaccessible": 0,
             "templates_available": 1, "templates_absent": 0, "templates_inaccessible": 0,
         }
-        with TestClient(app(), base_url=ORIGIN) as client:
+        with TestClient(app(), base_url=ORIGIN, client=("127.0.0.1", 12345)) as client:
             page = client.get("/curriculums")
             assert page.status_code == 200
             assert "PDF original 1" in page.text and "PDF original 2" in page.text
@@ -800,7 +800,7 @@ def test_standalone_originals_are_enrolled_locally_and_opened_on_demand(tmp_path
             assert _post_form(client, "/curriculums/vincular", {
                 **link, "typ": "ordinary.typ", "pdf": "preview/CV_excluded.pdf",
             }).status_code == 422
-        with TestClient(app(), base_url=ORIGIN) as restarted:
+        with TestClient(app(), base_url=ORIGIN, client=("127.0.0.1", 12345)) as restarted:
             page = restarted.get("/preparar")
             assert f'value="{refs[1]}" selected' in page.text
             assert f'/curriculums/{refs[1]}/pdf?descargar=true' in page.text
@@ -816,12 +816,12 @@ def test_standalone_originals_are_enrolled_locally_and_opened_on_demand(tmp_path
             assert f'value="{refs[1]}" selected' in restarted.get("/preparar").text
 
     with TestClient(app(), base_url=ORIGIN) as nonlocal_client:
-        assert nonlocal_client.get(f"/curriculums/{refs[0]}/pdf").status_code == 404
+        assert nonlocal_client.get(f"/curriculums/{refs[0]}/pdf").status_code == 403
     with TestClient(app(), base_url=ORIGIN, client=("127.0.0.1", 12345)) as local_client:
         for ref, content in zip(refs, originals):
             pdf_url = f"/curriculums/{ref}/pdf"
-            assert local_client.get(pdf_url, headers={"Sec-Fetch-Site": "same-site"}).status_code == 404
-            assert local_client.get(pdf_url, headers={"Origin": "http://127.0.0.1:12345"}).status_code == 404
+            assert local_client.get(pdf_url, headers={"Sec-Fetch-Site": "same-site"}).status_code == 403
+            assert local_client.get(pdf_url, headers={"Origin": "http://127.0.0.1:12345"}).status_code == 403
             response = local_client.get(pdf_url, headers={"Sec-Fetch-Site": "same-origin"})
             assert response.content == content
             assert response.headers["cache-control"] == "no-store"
@@ -904,7 +904,7 @@ def test_independent_new_profiles_compile_without_mixing_contacts(tmp_path, monk
         store, frozenset(), port=8766, start_workers=False, tracking_db=tracking_db,
         cv_store_path=profile_store, cv_local_catalog=catalog,
     )
-    with TestClient(app, base_url=ORIGIN) as client:
+    with TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 12345)) as client:
         for name, email in (("Ada Sintética", "ada@example.test"), ("Eva Sintética", "eva@example.test")):
             form = _forms(client.get("/curriculums").text, "/curriculums/crear")[0]
             fields = {key: values for key, values in _field_dict(form).items()}

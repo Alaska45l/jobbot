@@ -39,7 +39,8 @@ _NONCE_PATHS = frozenset(
     }
 )
 _FRAME_PDF_PATHS = frozenset({"/preparar", "/curriculums"})
-_EMBEDDABLE_PDF_RE = re.compile(r"^/curriculums/[^/]+/pdf$")
+_PREVIEW_RE = re.compile(r"/avisos/[0-9]+/previa/[^/]+")
+_EMBEDDABLE_PDF_RE = re.compile(r"/(?:curriculums/[^/]+/pdf|avisos/[0-9]+/previa/[^/]+/cv)")
 
 
 def local_app(port, lifespan=None):
@@ -69,13 +70,13 @@ def local_app(port, lifespan=None):
             and response.status_code == 200
             and content_type == "application/pdf"
             and not is_download
-            and bool(_EMBEDDABLE_PDF_RE.match(request.url.path))
+            and bool(_EMBEDDABLE_PDF_RE.fullmatch(request.url.path))
         )
         frame_ancestors = "'self'" if allow_same_origin_frame else "'none'"
         csp = f"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors {frame_ancestors}; base-uri 'none'"
         if needs_nonce and content_type == "text/html":
             csp += f"; script-src 'nonce-{request.state.search_nonce}'"
-        if request.url.path in _FRAME_PDF_PATHS:
+        if request.url.path in _FRAME_PDF_PATHS or _PREVIEW_RE.fullmatch(request.url.path):
             csp += "; frame-src 'self'"
         response.headers.update(
             {

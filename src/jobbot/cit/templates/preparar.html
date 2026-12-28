@@ -107,8 +107,11 @@
       {% endif %}
       {% if cit_sender_error %}
       <div class="flash err" role="alert">{{ cit_sender_error }}</div>
-      {% elif not cit_smtp_ready %}
-      <div class="flash warn" role="status">Falta configurar el correo de salida (SMTP). Podés preparar el borrador y revisar la vista previa.</div>
+      {% elif smtp_unavailable_reason %}
+      <div class="flash warn" role="status">{{ smtp_unavailable_reason }}</div>
+      {% endif %}
+      {% if not cit_values.recipient %}
+      <p class="quiet">El aviso no tiene un destinatario verificado. Ingresá el correo sólo si lo confirmaste en la publicación.</p>
       {% endif %}
       {% if cit_saved_stale %}
       <div class="flash warn" role="status">El borrador anterior usa otro perfil CIT. Generá una nueva vista previa para actualizarlo.</div>
@@ -132,7 +135,7 @@
           <input required name="filename" maxlength="128" value="{{ cit_values.filename or '' }}">
         </label>
         <div class="btn-row" style="margin-top:4px">
-          <button type="submit"{% if cit_submit_blocked %} disabled{% endif %}>Previsualizar correo</button>
+          <button type="submit"{% if cit_submit_blocked %} disabled{% endif %}>Revisar correo y PDF</button>
           <button type="button" class="btn-ghost" data-copy-target="draft-body" data-copy-status="copy-status">Copiar borrador</button>
           {% if cit_saved %}
           <a class="btn btn-ghost btn-sm" href="/avisos/{{ notice_id }}/previa/{{ cit_saved.token }}">Vista previa guardada</a>
@@ -141,9 +144,45 @@
         </div>
       </form>
       {% else %}
-      {% if notice_id and active_channel == 'Correo' and cit_email_unavailable_reason %}
-      <p class="quiet" style="margin-bottom:8px;font-size:11.5px">{{ cit_email_unavailable_reason }}</p>
+      {% if active_channel == 'Correo' and smtp_unavailable_reason %}
+      <p class="quiet" role="status">{{ smtp_unavailable_reason }}</p>
       {% endif %}
+      {% if active_channel == 'Correo' and smtp_notice_choices %}
+      <form action="/preparar" method="get" class="btn-row">
+        <input type="hidden" name="target_id" value="{{ target_id }}">
+        <input type="hidden" name="role" value="{{ role }}">
+        <input type="hidden" name="employer" value="{{ employer }}">
+        <input type="hidden" name="profile" value="{{ selected_profile }}">
+        <input type="hidden" name="channel" value="Correo">
+        <input type="hidden" name="return_to" value="{{ return_to }}">
+        <label>Aviso de origen
+          <select name="notice_id" required>
+            <option value="">Elegí un aviso</option>
+            {% for id, label in smtp_notice_choices %}
+            <option value="{{ id }}">{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <button type="submit">Usar aviso</button>
+      </form>
+      {% endif %}
+      {% for origin in smtp_import_choices %}
+      <details>
+        <summary>Revisar aviso en caché · {{ origin.published }}</summary>
+        <p class="quiet preserve">{{ origin.cit_text }}</p>
+        <p><a class="link-u" href="{{ origin.url }}" target="_blank" rel="noopener noreferrer">Abrir publicación original ↗</a></p>
+        <form action="/preparar/vincular-cit" method="post">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="target_id" value="{{ target_id }}">
+          <input type="hidden" name="fingerprint" value="{{ origin.fingerprint }}">
+          <input type="hidden" name="role" value="{{ role }}">
+          <input type="hidden" name="employer" value="{{ employer }}">
+          <input type="hidden" name="profile" value="{{ selected_profile }}">
+          <input type="hidden" name="return_to" value="{{ return_to }}">
+          <button type="submit">Vincular aviso revisado</button>
+        </form>
+      </details>
+      {% endfor %}
       <label>Asunto / referencia
         <input id="draft-subject" readonly value="{{ draft_subject }}">
       </label>

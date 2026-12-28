@@ -1077,7 +1077,7 @@ def test_unified_search_to_preview_with_synthetic_aticma_no_send(sample, monkeyp
     monkeypatch.setattr(cit_web, "dispatch_forever", fake_dispatch)
 
     app = cit_web.create_app(store, frozenset(), port=8766, start_workers=False)
-    with TestClient(app, base_url=ORIGIN, follow_redirects=False) as client:
+    with TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 12345), follow_redirects=False) as client:
         page = client.get("/buscar?q=cajera")
         assert page.status_code == 200
         assert 'href="/avisos/1"' in page.text

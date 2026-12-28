@@ -107,7 +107,7 @@ def test_import_security_limits_csrf_origin_and_errors(tmp_path: Path, monkeypat
     def forbid_import(*_args, **_kwargs):
         raise AssertionError("import_cv must not run when request violates pre-processing limits")
 
-    with TestClient(app, base_url=ORIGIN) as client:
+    with TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 12345)) as client:
         page = client.get("/curriculums")
         assert page.status_code == 200
         assert 'id="importar-cv"' in page.text
@@ -212,7 +212,7 @@ def test_import_docx_draft_escape_cancel_confirm_independent_and_prepare(tmp_pat
         + paragraph("pytest; SQL")
     )
 
-    with TestClient(app, base_url=ORIGIN) as client:
+    with TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 12345)) as client:
         page = client.get("/curriculums")
         csrf = _field_dict(_forms(page.text, "/curriculums/importar")[0])["csrf"][0]
 
@@ -335,7 +335,7 @@ def test_import_pdf_draft_flow_and_column_warning(tmp_path: Path, monkeypatch):
     )
     upload_pdf = pdf(["Nombre: Persona PDF", "pdf-demo@example.test", "Puesto: Operaciones"])
 
-    with TestClient(app, base_url=ORIGIN) as client:
+    with TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 12345)) as client:
         page = client.get("/curriculums")
         csrf = _field_dict(_forms(page.text, "/curriculums/importar")[0])["csrf"][0]
         resp = _upload(client, csrf, "cv-texto.pdf", upload_pdf, "application/pdf")

@@ -282,6 +282,7 @@ def call_search(
     sort: str = "date",
     discarded: bool = False,
     tracking_db: Path | None = None,
+    cit_link_data: bool = False,
 ) -> dict:
     signature = inspect.signature(search).parameters
     supports_sort = "sort" in signature
@@ -292,6 +293,8 @@ def call_search(
         kwargs["discarded"] = discarded
     if "tracking_db" in signature:
         kwargs["tracking_db"] = tracking_db
+    if cit_link_data and "cit_link_data" in signature:
+        kwargs["cit_link_data"] = True
     data = search(**params, **kwargs)
     if not supports_sort and sort == "score":
         ordered = sorted(

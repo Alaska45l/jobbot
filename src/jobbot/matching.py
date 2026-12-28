@@ -287,8 +287,9 @@ def reconcile_cit_targets(
     historical_roles_by_fp: Mapping[str, Iterable[str]] | None = None,
     history_roles_by_id: Mapping[str, Iterable[str]] | None = None,
     extra_known_ids: Collection[str] = (),
+    extra_known_id_sets: Sequence[Collection[str]] = (),
 ) -> CitReconciliation:
-    """Resolve CIT items against persisted tracking/discard IDs without merging distinct notices.
+    """Resolve CIT items against persisted tracking/discard/override IDs without merging distinct notices.
 
     - Single-notice CIT fingerprints get a title-invariant canonical ID (``cit-asset``) and
       recover their 3.1 ``("cit", fp, old_role)`` record even after ``@`` -> ``Vendedor/a ambulante``.
@@ -297,11 +298,21 @@ def reconcile_cit_targets(
       1-to-1; if multiple roles changed simultaneously on the same fingerprint, it flags
       ambiguity instead of guessing.
     - Never emits a migration that collides with an existing row in the same store.
+      Separate stores (tracking, ``extra_known_ids``, and each entry of ``extra_known_id_sets``)
+      are checked independently so cross-table records never trigger false collisions.
     """
     records = known_records or {}
     primary_ids = set(records.keys())
-    secondary_ids = set(extra_known_ids)
-    all_known_ids = primary_ids | secondary_ids
+    extra_ids = set(extra_known_ids)
+    decision_known_ids = primary_ids | extra_ids
+    secondary_sets = [extra_ids] if extra_ids else []
+    for extra_set in extra_known_id_sets:
+        materialized = set(extra_set)
+        if materialized:
+            secondary_sets.append(materialized)
+    all_known_ids = set(primary_ids)
+    for id_set in secondary_sets:
+        all_known_ids.update(id_set)
 
     source_collections: Sequence[Iterable[Mapping[str, Any]]] = (
         collections if collections is not None else (items,)
@@ -383,9 +394,9 @@ def reconcile_cit_targets(
             aliases_by_canonical[canonical].append(alias)
 
     def has_store_collision(old_id: str, new_id: str) -> bool:
-        return (old_id in primary_ids and new_id in primary_ids) or (
-            old_id in secondary_ids and new_id in secondary_ids
-        )
+        if old_id in primary_ids and new_id in primary_ids:
+            return True
+        return any(old_id in id_set and new_id in id_set for id_set in secondary_sets)
 
     # Group CIT vacancy indices by scope: fingerprint when present, else (notice_id, url) or index.
     by_fp_indices: dict[str, list[int]] = defaultdict(list)
@@ -402,9 +413,12 @@ def reconcile_cit_targets(
     # 1. Resolve fingerprinted CIT items (both single-notice and multi-notice assets).
     for fp, indices in by_fp_indices.items():
         for idx in indices:
+            extra_roles = list(observed_roles_by_fp.get(fp, ()))
+            if fp not in multi_fps:
+                extra_roles.extend(_LEGACY_OCR_NOISE_ROLES)
             for h_key in cit_historical_keys(
                 items[idx],
-                historical_roles=observed_roles_by_fp.get(fp, ()),
+                historical_roles=extra_roles,
             ):
                 if fp not in multi_fps or h_key == target_key(items[idx], stable_cit=False):
                     register_alias(canonical_list[idx], h_key)
@@ -434,7 +448,7 @@ def reconcile_cit_targets(
                         resolved_list[idx] = ""
                 else:
                     migrations[old_id] = canonical
-                    effective = canonical if canonical in all_known_ids else old_id
+                    effective = canonical if canonical in decision_known_ids else old_id
                     for idx in indices:
                         hist_match_list[idx] = old_id
                         resolved_list[idx] = effective
@@ -455,9 +469,12 @@ def reconcile_cit_targets(
             for canonical, c_indices in by_canonical.items():
                 if canonical in all_known_ids:
                     claimed.add(canonical)
-                    for idx in c_indices:
-                        hist_match_list[idx] = canonical
-                        resolved_list[idx] = canonical
+                    if canonical in decision_known_ids:
+                        for idx in c_indices:
+                            hist_match_list[idx] = canonical
+                            resolved_list[idx] = canonical
+                    else:
+                        unmatched_canonicals.append(canonical)
                 else:
                     unmatched_canonicals.append(canonical)
 
@@ -510,7 +527,7 @@ def reconcile_cit_targets(
                     resolved_list[idx] = ""
             else:
                 migrations[old_id] = canonical
-                effective = canonical if canonical in all_known_ids else old_id
+                effective = canonical if canonical in decision_known_ids else old_id
                 for idx in indices:
                     hist_match_list[idx] = old_id
                     resolved_list[idx] = effective

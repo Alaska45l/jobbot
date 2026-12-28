@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import secrets
 import sqlite3
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException, Request
@@ -24,38 +25,231 @@ from jobbot.cit.search_web import (
     APPLIED_STATES,
     AVAILABILITY_OPTIONS,
     CHANNEL_OPTIONS,
+    DISCARD_SCOPE_NOTICE,
     FINAL_STATES,
     KIND_LABELS,
     MODALITY_OPTIONS,
+    OVERRIDE_NOTICE_MESSAGES,
     PRESET_ROLES,
     REASON_LABELS,
     SHIFT_OPTIONS,
     STATE_LABELS,
     TRACKING_STATES,
     WEIGHT_FIELDS,
-    call_search,
     annotate_discards,
+    annotate_overrides,
+    call_search,
+    card_anchor,
+    discard_items,
+    discard_problem,
     install_search,
     new_operation_id,
     parse_form_urlencoded,
-    read_history_safe,
     read_discards_safe,
+    read_history_safe,
+    read_overrides_safe,
     read_profile_safe,
     read_tracking_safe,
+    return_label,
+    safe_internal_return,
+    strip_fragment,
     tracking_by_target,
     tracking_module,
+    with_fragment,
 )
 from jobbot.cit.service import DAILY_LIMIT, SEND_INTERVAL, collect_forever, dispatch_forever
-from jobbot.cit.store import MOVE_SECTIONS, Conflict, Store
+from jobbot.cit.store import MOVE_SECTIONS, Conflict, DiscardDecision, Store
 from jobbot.cv.builder import CVCompilationError, compilar_cv_dinamico
-from jobbot.cv.profiles import CONTACT, PROFILES, perfil_configurado
+from jobbot.cv.importer import CVImportError, MAX_DOCX_BYTES, MAX_PDF_BYTES, import_cv
+from jobbot.cv.local_catalog import CatalogError, LocalCatalog, is_local_cv
+from jobbot.cv.manager import ManagerError, ProfileManager, VersionConflict
+from jobbot.cv.profiles import CONTACT, DEFAULT_SECTIONS, PROFILE_ALIASES, PROFILES, perfil_configurado
 from jobbot.db.applications import esta_excluido
-from jobbot.search import CITY, SOURCES, UNKNOWN
-from jobbot.search_refresh import enabled
+from jobbot.matching import cit_asset_keys, reconcile_cit_targets
+from jobbot.search import CITY, SOURCES, UNKNOWN, cit_search_role, listing, paths
+from jobbot.search_refresh import cached, enabled
 
 _ZONE = ZoneInfo("America/Argentina/Buenos_Aires")
 _EDITABLE = {None, "borrador", "rechazado", "obsoleto"}
 _MAX_FORM = 48 * 1024
+_MAX_IMPORT_REQUEST_BYTES = MAX_PDF_BYTES + 64 * 1024
+_MAX_IMPORT_PARTS = 8
+_BOUNDARY_RE = re.compile(rb"^[A-Za-z0-9'()+_,-./:=? ]{1,70}$")
+_DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+class _ImportRequestError(ValueError):
+    def __init__(self, status_code: int, message: str):
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
+
+
+def _strip_url_scheme(value: str) -> str:
+    lowered = value.lower()
+    if lowered.startswith("https://"):
+        return value[8:]
+    if lowered.startswith("http://"):
+        return value[7:]
+    return value
+
+
+def _cv_form_from_import(draft) -> dict:
+    contact = {
+        field: (
+            _strip_url_scheme(str(draft.contact.get(field) or ""))
+            if field in ("portfolio", "github")
+            else str(draft.contact.get(field) or "")
+        )
+        for field in _CV_CONTACT_FIELDS
+    }
+    return {
+        "profile_id": "",
+        "independent_contact": True,
+        "contact": contact,
+        "name": "",
+        "code": MANUAL_PROFILE,
+        "title": str(draft.profile.get("title") or ""),
+        "summary": str(draft.profile.get("summary") or ""),
+        "accent": "#234B72",
+        "experience_text": "",
+        "education_text": "",
+        "projects_text": "",
+        "skills_text": "\n".join(str(s) for s in (draft.profile.get("skills") or [])),
+        "idiomas": str(draft.profile.get("idiomas") or ""),
+        "emphasis_text": "",
+        "sections": list(DEFAULT_SECTIONS),
+        "show_portfolio": bool(contact["portfolio"]),
+        "show_github": bool(contact["github"]),
+        "show_photo": False,
+        "food_handling": False,
+    }
+
+
+def _detect_import_kind(filename: str, content_type: str) -> str:
+    base = filename.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
+    ext_kind = "pdf" if base.endswith(".pdf") else "docx" if base.endswith(".docx") else ""
+    mime = content_type.split(";", 1)[0].strip().lower()
+    mime_kind = "pdf" if mime == "application/pdf" else "docx" if mime == _DOCX_MIME else ""
+    if ext_kind and mime_kind and ext_kind != mime_kind:
+        raise _ImportRequestError(422, "La extensión y el tipo del archivo no coinciden.")
+    kind = ext_kind or mime_kind
+    if not kind:
+        raise _ImportRequestError(422, "Elegí un PDF con texto o un DOCX.")
+    return kind
+
+
+def _extract_multipart_boundary(content_type: str) -> bytes:
+    if not content_type:
+        raise _ImportRequestError(415, "Formato de carga inválido.")
+    head, *params = content_type.split(";")
+    if head.strip().lower() != "multipart/form-data":
+        raise _ImportRequestError(415, "Formato de carga inválido.")
+    boundary = ""
+    for raw_param in params:
+        key, sep, val = raw_param.partition("=")
+        if sep and key.strip().lower() == "boundary":
+            boundary = val.strip()
+            if len(boundary) >= 2 and boundary[0] == '"' and boundary[-1] == '"':
+                boundary = boundary[1:-1]
+            break
+    raw_boundary = boundary.encode("ascii", errors="ignore")
+    if not raw_boundary or raw_boundary.decode("ascii") != boundary or not _BOUNDARY_RE.fullmatch(raw_boundary):
+        raise _ImportRequestError(415, "Formato de carga inválido.")
+    return raw_boundary
+
+
+async def _parse_cv_import_multipart(request: Request, csrf_token: str) -> tuple[bytes, str]:
+    boundary = _extract_multipart_boundary(request.headers.get("content-type", ""))
+    raw_length = request.headers.get("content-length")
+    if raw_length is not None:
+        raw_length = raw_length.strip()
+        if not raw_length.isdigit():
+            raise _ImportRequestError(400, "Solicitud de carga inválida.")
+        if int(raw_length) > _MAX_IMPORT_REQUEST_BYTES:
+            raise _ImportRequestError(413, "El archivo supera el límite permitido (PDF 10 MiB / DOCX 5 MiB).")
+
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > _MAX_IMPORT_REQUEST_BYTES:
+            raise _ImportRequestError(413, "El archivo supera el límite permitido (PDF 10 MiB / DOCX 5 MiB).")
+
+    opening = b"--" + boundary + b"\r\n"
+    delimiter = b"\r\n--" + boundary
+    if not body.startswith(opening):
+        raise _ImportRequestError(400, "Solicitud de carga inválida.")
+
+    cursor = len(opening)
+    token: str | None = None
+    file_bytes: bytes | None = None
+    file_kind = ""
+    part_count = 0
+    while True:
+        part_count += 1
+        if part_count > _MAX_IMPORT_PARTS:
+            raise _ImportRequestError(400, "Demasiados campos en la carga.")
+        end_pos = body.find(delimiter, cursor)
+        if end_pos == -1:
+            raise _ImportRequestError(400, "Solicitud de carga incompleta.")
+        part = bytes(body[cursor:end_pos])
+        after = bytes(body[end_pos + len(delimiter):end_pos + len(delimiter) + 2])
+        if after == b"--":
+            finished = True
+        elif after == b"\r\n":
+            finished = False
+            cursor = end_pos + len(delimiter) + 2
+        else:
+            raise _ImportRequestError(400, "Solicitud de carga inválida.")
+
+        header_blob, sep, payload = part.partition(b"\r\n\r\n")
+        if not sep:
+            raise _ImportRequestError(400, "Encabezado de archivo inválido.")
+        headers: dict[str, str] = {}
+        try:
+            for line in header_blob.decode("utf-8", errors="strict").split("\r\n"):
+                hkey, hsep, hval = line.partition(":")
+                if not hsep:
+                    raise _ImportRequestError(400, "Encabezado de archivo inválido.")
+                headers[hkey.strip().lower()] = hval.strip()
+        except UnicodeError as exc:
+            raise _ImportRequestError(400, "Encabezado de archivo inválido.") from exc
+
+        disp = headers.get("content-disposition", "")
+        from email.message import Message
+        msg = Message()
+        msg["Content-Disposition"] = disp
+        if msg.get_content_disposition() != "form-data":
+            raise _ImportRequestError(400, "Encabezado de archivo inválido.")
+        field_name = msg.get_param("name", header="content-disposition") or ""
+        if field_name == "csrf":
+            if token is not None:
+                raise _ImportRequestError(400, "Token duplicado.")
+            try:
+                token = payload.decode("utf-8", errors="strict")
+            except UnicodeError as exc:
+                raise _ImportRequestError(400, "Solicitud de carga inválida.") from exc
+        elif field_name == "archivo":
+            if file_bytes is not None:
+                raise _ImportRequestError(422, "Subí un solo archivo por vez.")
+            filename = msg.get_param("filename", header="content-disposition") or ""
+            if isinstance(filename, tuple):
+                filename = filename[2]
+            file_kind = _detect_import_kind(str(filename), headers.get("content-type", ""))
+            file_bytes = payload
+
+        if finished:
+            break
+
+    if token is None or not secrets.compare_digest(token.encode("utf-8"), csrf_token.encode("utf-8")):
+        raise _ImportRequestError(403, "Formulario vencido. Volvé a abrir la página.")
+    if file_bytes is None or not file_bytes:
+        raise _ImportRequestError(422, "El archivo está vacío o no se pudo leer.")
+    max_bytes = MAX_PDF_BYTES if file_kind == "pdf" else MAX_DOCX_BYTES
+    if len(file_bytes) > max_bytes:
+        limit_mib = max_bytes // (1024 * 1024)
+        raise _ImportRequestError(413, f"El archivo supera el límite de {limit_mib} MiB.")
+    return file_bytes, file_kind
 _SECTIONS = {
     "avisos": ("/", "Avisos"),
     "telefono": ("/telefono", "Teléfono"),
@@ -68,6 +262,7 @@ _SAFE_NEXT_PATHS = (
     "/inicio",
     "/buscar",
     "/guardadas",
+    "/oportunidades/detalle",
     "/seguimiento",
     "/seguimiento/detalle",
     "/preparar",
@@ -76,6 +271,340 @@ _SAFE_NEXT_PATHS = (
 _QUICK_PATHS = {"/inicio", "/buscar"}
 _SAVE_STATES = frozenset({"nueva", "revisada", "guardada"})
 _TRACKING_FILTERS = {"activas": ACTIVE_STATES, "finalizadas": FINAL_STATES}
+_MANAGED_CV_PREFIX = "pm-"
+_CV_CONTACT_FIELDS = ("nombre", "ubicacion", "email", "telefono", "portfolio", "github")
+_CV_SECTION_OPTIONS = (
+    ("experience", "Experiencia"),
+    ("education", "Educación"),
+    ("projects", "Proyectos"),
+    ("skills", "Herramientas y conocimientos"),
+    ("idiomas", "Idiomas"),
+)
+_CV_OK_MESSAGES = {
+    "contacto": "Contacto compartido guardado.",
+    "creado": "CV creado y guardado localmente.",
+    "editado": "Cambios del CV guardados.",
+    "duplicado": "Copia del CV creada.",
+    "archivado": "CV archivado. Se conserva en el historial.",
+    "restaurado": "CV restaurado y disponible nuevamente.",
+    "predeterminado": "CV predeterminado actualizado.",
+    "vinculado": "CV vinculado al catálogo local.",
+    "catalogo-actualizado": "Catálogo local actualizado.",
+}
+_SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _managed_cv_ref(profile_id: str) -> str:
+    return f"{_MANAGED_CV_PREFIX}{profile_id}"
+
+
+def _managed_cv_id(ref: str) -> str | None:
+    if ref.startswith(_MANAGED_CV_PREFIX) and len(ref) > len(_MANAGED_CV_PREFIX):
+        return ref[len(_MANAGED_CV_PREFIX):]
+    return None
+
+
+def _safe_pdf_filename(ref: str, name: str = "") -> str:
+    base = _SAFE_FILENAME_RE.sub("_", (name or ref).strip()).strip("._-")[:80]
+    return f"{base or 'cv'}.pdf"
+
+
+def _normalize_multiline(raw: str) -> str:
+    return raw.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _format_cv_entries(entries: list[dict] | None) -> str:
+    blocks = []
+    for item in entries or []:
+        header = str(item.get("name") or "").strip()
+        period = str(item.get("period") or "").strip()
+        detail = str(item.get("detail") or "").strip()
+        if period or detail:
+            header = f"{header} | {period}"
+        if detail:
+            header = f"{header} | {detail}"
+        lines = [header]
+        url = str(item.get("url") or "").strip()
+        if url:
+            lines.append(f"URL: {url}")
+        for point in item.get("points") or []:
+            text = str(point).strip()
+            if text:
+                lines.append(f"- {text}")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+def _parse_cv_entries(raw: str, label: str) -> list[dict]:
+    normalized = _normalize_multiline(raw).strip()
+    if not normalized:
+        return []
+    entries = []
+    for block in re.split(r"\n\s*\n", normalized):
+        lines = [line.strip() for line in block.splitlines() if line.strip()]
+        if not lines:
+            continue
+        header_parts = [part.strip() for part in lines[0].split("|", 2)]
+        name = header_parts[0]
+        if not name:
+            raise ManagerError(f"Cada bloque de {label} debe empezar con un nombre.")
+        period = header_parts[1] if len(header_parts) > 1 else ""
+        detail = header_parts[2] if len(header_parts) > 2 else ""
+        url = ""
+        points = []
+        for line in lines[1:]:
+            if line.lower().startswith("url:"):
+                url = line[4:].strip()
+            elif line.startswith("-"):
+                point = line[1:].strip()
+                if point:
+                    points.append(point)
+            else:
+                points.append(line)
+        entries.append({
+            "name": name,
+            "period": period,
+            "detail": detail,
+            "url": url,
+            "points": points,
+        })
+    return entries
+
+
+def _parse_cv_lines(raw: str) -> list[str]:
+    return [line.strip() for line in _normalize_multiline(raw).splitlines() if line.strip()]
+
+
+def _parse_cv_emphasis(raw: str) -> list[str]:
+    return _split_list(_normalize_multiline(raw))
+
+
+def _cv_contact_form(contact: dict | None) -> dict:
+    data = contact if isinstance(contact, dict) else {}
+    return {field: str(data.get(field) or "") for field in _CV_CONTACT_FIELDS}
+
+
+def _cv_form_from_record(record: dict | None) -> dict:
+    if record is None:
+        return {
+            "profile_id": "",
+            "independent_contact": False,
+            "contact": _cv_contact_form(None),
+            "name": "",
+            "code": MANUAL_PROFILE,
+            "title": "",
+            "summary": "",
+            "accent": "#234B72",
+            "experience_text": "",
+            "education_text": "",
+            "projects_text": "",
+            "skills_text": "",
+            "idiomas": "",
+            "emphasis_text": "",
+            "sections": list(DEFAULT_SECTIONS),
+            "show_portfolio": False,
+            "show_github": False,
+            "show_photo": False,
+            "food_handling": False,
+        }
+    prof = record.get("profile") if isinstance(record.get("profile"), dict) else {}
+    return {
+        "profile_id": str(record.get("id") or ""),
+        "independent_contact": bool(record.get("contact")),
+        "contact": _cv_contact_form(record.get("contact")),
+        "name": str(record.get("name") or ""),
+        "code": str(prof.get("code") or MANUAL_PROFILE),
+        "title": str(prof.get("title") or ""),
+        "summary": str(prof.get("summary") or ""),
+        "accent": str(prof.get("accent") or "#234B72"),
+        "experience_text": _format_cv_entries(prof.get("experience")),
+        "education_text": _format_cv_entries(prof.get("education")),
+        "projects_text": _format_cv_entries(prof.get("projects")),
+        "skills_text": "\n".join(str(s) for s in (prof.get("skills") or [])),
+        "idiomas": str(prof.get("idiomas") or ""),
+        "emphasis_text": ", ".join(str(e) for e in (prof.get("emphasis") or [])),
+        "sections": [str(s) for s in (prof.get("sections") or DEFAULT_SECTIONS)],
+        "show_portfolio": bool(prof.get("show_portfolio")),
+        "show_github": bool(prof.get("show_github")),
+        "show_photo": bool(prof.get("show_photo")),
+        "food_handling": bool(prof.get("food_handling")),
+    }
+
+
+def _cv_form_from_fields(fields: dict[str, list[str]]) -> dict:
+    def val(name: str, default: str = "") -> str:
+        return fields.get(name, [default])[0].strip()
+
+    def checked(name: str) -> bool:
+        return any(v.strip().lower() in ("1", "true", "on", "yes") for v in fields.get(name, []))
+
+    allowed_sections = {key for key, _ in _CV_SECTION_OPTIONS}
+    return {
+        "profile_id": val("profile_id"),
+        "independent_contact": checked("independent_contact"),
+        "contact": {field: val(f"contact_{field}") for field in _CV_CONTACT_FIELDS},
+        "name": val("name"),
+        "code": val("code", MANUAL_PROFILE),
+        "title": val("title"),
+        "summary": _normalize_multiline(fields.get("summary", [""])[0]).strip(),
+        "accent": val("accent", "#234B72") or "#234B72",
+        "experience_text": _normalize_multiline(fields.get("experience_text", [""])[0]).strip(),
+        "education_text": _normalize_multiline(fields.get("education_text", [""])[0]).strip(),
+        "projects_text": _normalize_multiline(fields.get("projects_text", [""])[0]).strip(),
+        "skills_text": _normalize_multiline(fields.get("skills_text", [""])[0]).strip(),
+        "idiomas": val("idiomas"),
+        "emphasis_text": _normalize_multiline(fields.get("emphasis_text", [""])[0]).strip(),
+        "sections": [s for s in fields.get("sections", []) if s in allowed_sections],
+        "show_portfolio": checked("show_portfolio"),
+        "show_github": checked("show_github"),
+        "show_photo": checked("show_photo"),
+        "food_handling": checked("food_handling"),
+    }
+
+
+def _cv_payload_from_form(form_state: dict, *, previous_sections: list[str] | None = None) -> dict:
+    selected_sections = set(form_state["sections"])
+    ordered_sections = [s for s in (previous_sections or []) if s in selected_sections]
+    for key, _ in _CV_SECTION_OPTIONS:
+        if key in selected_sections and key not in ordered_sections:
+            ordered_sections.append(key)
+    return {
+        "code": form_state["code"],
+        "title": form_state["title"],
+        "summary": form_state["summary"],
+        "accent": form_state["accent"],
+        "experience": _parse_cv_entries(form_state["experience_text"], "Experiencia"),
+        "education": _parse_cv_entries(form_state["education_text"], "Educación"),
+        "projects": _parse_cv_entries(form_state["projects_text"], "Proyectos"),
+        "skills": _parse_cv_lines(form_state["skills_text"]),
+        "idiomas": form_state["idiomas"],
+        "emphasis": _parse_cv_emphasis(form_state["emphasis_text"]),
+        "sections": ordered_sections,
+        "show_portfolio": bool(form_state["show_portfolio"]),
+        "show_github": bool(form_state["show_github"]),
+        "show_photo": bool(form_state["show_photo"]),
+        "food_handling": bool(form_state["food_handling"]),
+    }
+
+
+def _read_cv_store_safe(cv_manager: ProfileManager | None) -> tuple[dict | None, str]:
+    if cv_manager is None:
+        return None, ""
+    try:
+        return cv_manager.snapshot(), ""
+    except (ManagerError, OSError):
+        return None, "No se pudo leer el almacenamiento privado de CV."
+
+
+def _read_local_catalog(catalog: LocalCatalog | None) -> tuple[dict, str]:
+    if catalog is None:
+        return {}, ""
+    try:
+        return catalog.options(), ""
+    except (CatalogError, OSError):
+        return {}, "No se pudo leer el catálogo de documentos locales."
+
+
+def _build_cv_catalog(
+    cv_manager: ProfileManager | None,
+    *,
+    preserve_ref: str = "",
+    local_catalog: LocalCatalog | None = None,
+) -> tuple[list[dict], dict[str, str], str, str]:
+    """Return (options, labels_map, default_ref, error) without mutating disk."""
+    snapshot, error = _read_cv_store_safe(cv_manager)
+    options: list[dict] = []
+    labels: dict[str, str] = {}
+    default_ref = ""
+    records_by_ref: dict[str, dict] = {}
+    if snapshot is not None:
+        default_id = snapshot.get("default_id")
+        for rec in snapshot.get("profiles") or []:
+            ref = _managed_cv_ref(rec["id"])
+            records_by_ref[ref] = rec
+            labels[ref] = f"{rec['name']} (archivado)" if rec.get("archived") else rec["name"]
+            if rec.get("archived"):
+                continue
+            is_default = rec["id"] == default_id
+            if is_default:
+                default_ref = ref
+            prof = rec.get("profile") or {}
+            options.append({
+                "ref": ref,
+                "name": rec["name"],
+                "title": str(prof.get("title") or rec["name"]),
+                "code": str(prof.get("code") or ""),
+                "label": f"{rec['name']} — {prof.get('title', '')}" + (" (predeterminado)" if is_default else ""),
+                "managed": True,
+                "archived": False,
+                "default": is_default,
+                "configured": True,
+            })
+    local_options, local_error = _read_local_catalog(local_catalog)
+    for ref, item in local_options.items():
+        labels[ref] = item["name"]
+    local_default = snapshot["default_id"] if snapshot else None
+    if local_default and is_local_cv(local_default):
+        default_ref = local_default
+    for ref, item in local_options.items():
+        if not item["available"] and ref not in (preserve_ref, default_ref):
+            continue
+        is_default = ref == default_ref
+        label = item["name"]
+        if is_default:
+            label += " (predeterminado)"
+        if not item["available"]:
+            label += " (PDF no disponible)"
+        options.append({
+            "ref": ref, "name": item["name"], "title": item["name"], "label": label,
+            "managed": False, "archived": False, "default": is_default, "configured": item["available"],
+        })
+    for code, prof in PROFILES.items():
+        labels[code] = prof.title
+        options.append({
+            "ref": code,
+            "name": prof.title,
+            "title": prof.title,
+            "code": code,
+            "label": f"{prof.title} ({code})",
+            "managed": False,
+            "archived": False,
+            "default": False,
+            "configured": perfil_configurado(code),
+        })
+    if preserve_ref and not any(opt["ref"] == preserve_ref for opt in options):
+        if preserve_ref in records_by_ref:
+            rec = records_by_ref[preserve_ref]
+            prof = rec.get("profile") or {}
+            options.insert(0, {
+                "ref": preserve_ref,
+                "name": rec["name"],
+                "title": str(prof.get("title") or rec["name"]),
+                "code": str(prof.get("code") or ""),
+                "label": f"{rec['name']} (archivado)",
+                "managed": True,
+                "archived": True,
+                "default": False,
+                "configured": True,
+            })
+        else:
+            alias_target = PROFILE_ALIASES.get(preserve_ref)
+            base_title = PROFILES[alias_target].title if alias_target in PROFILES else preserve_ref
+            if is_local_cv(preserve_ref):
+                base_title = "CV local (PDF no disponible)"
+            labels.setdefault(preserve_ref, base_title)
+            options.insert(0, {
+                "ref": preserve_ref,
+                "name": preserve_ref,
+                "title": base_title,
+                "code": preserve_ref,
+                "label": base_title if is_local_cv(preserve_ref) else f"{base_title} (anterior: {preserve_ref})",
+                "managed": False,
+                "archived": False,
+                "default": False,
+                "configured": False,
+            })
+    return options, labels, default_ref, " ".join(filter(None, (error, local_error)))
 
 
 def _date(microseconds: int | None) -> str:
@@ -87,21 +616,101 @@ def _split_list(raw: str) -> list[str]:
 
 
 def _safe_redirect(raw: str, fallback: str) -> str:
-    if not raw or not raw.startswith("/") or raw.startswith("//"):
+    candidate = safe_internal_return(raw, "")
+    if not candidate:
         return fallback
-    parsed = urlsplit(raw)
-    if parsed.scheme or parsed.netloc:
-        return fallback
-    if parsed.path in _SAFE_NEXT_PATHS:
-        return raw
+    if urlsplit(candidate).path in _SAFE_NEXT_PATHS:
+        return candidate
     return fallback
 
 
 def _with_ok(url: str, value: str = "1") -> str:
     parsed = urlsplit(url)
-    encoded_ok = urlencode({"ok": value})
-    query = f"{parsed.query}&{encoded_ok}" if parsed.query else encoded_ok
-    return urlunsplit(parsed._replace(query=query))
+    pairs = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k != "ok"]
+    pairs.append(("ok", value))
+    return urlunsplit(("", "", parsed.path, urlencode(pairs), parsed.fragment))
+
+
+def _allow_local_original(request: Request, port: int) -> bool:
+    return (
+        request.client is not None
+        and request.client.host == "127.0.0.1"
+        and request.headers.get("sec-fetch-site") in (None, "none", "same-origin")
+        and request.headers.get("origin") in (None, f"http://127.0.0.1:{port}")
+    )
+
+
+def _verify_preparar_notice(
+    target_id: str,
+    notice_id: int,
+    *,
+    cit_path: Path,
+    tracking_db: Path | None,
+) -> bool:
+    """Confirm target_id links unambiguously to notice_id (no target_id means direct CIT link)."""
+    if not target_id:
+        return True
+    if target_id.startswith("emp-"):
+        return False
+    for state in ("", "archivada"):
+        try:
+            snapshot = call_search(
+                params={"city": "", "source": "", "state": state},
+                hide_expired=False,
+                cit_path=cit_path,
+                discarded=False,
+                tracking_db=tracking_db,
+            )
+        except (ValueError, sqlite3.Error, OSError):
+            return False
+        matches = [item for item in snapshot.get("items", []) if item.get("target_id") == target_id]
+        if matches:
+            if len(matches) != 1:
+                return False
+            origins = {
+                origin["notice_id"]
+                for origin in matches[0].get("origins", [])
+                if origin.get("source") == "CIT" and origin.get("notice_id") is not None
+            }
+            return origins == {notice_id}
+    return False
+
+
+def _cit_explore_discard(notice, records, *, cit_path, tracking_db):
+    """Find an explicit decision only through an exact, actionable CIT origin."""
+    notice_id = notice["id"]
+    matches = [
+        (item, origins) for item, origins in discard_items(cit_path=cit_path, tracking_db=tracking_db, source="CIT")
+        if notice_id in origins
+    ]
+    if not matches:
+        # A title or ready post can disappear from search while its decision survives.
+        # Check canonical and historical IDs before treating the action as local.
+        fingerprint = notice["fingerprint"]
+        origins = [
+            item for item in cached(paths()[2])[0]
+            if item["source"] == "CIT" and item.get("fingerprint") == fingerprint
+        ]
+        role = cit_search_role(dict(notice)) or "Puesto por identificar"
+        local = dict(listing("CIT", dict(notice, role=role)), fingerprint=fingerprint, notice_id=notice_id)
+        plan = reconcile_cit_targets([local, *origins], collections=([local], origins), extra_known_ids=records.keys())
+        ids = set(cit_asset_keys([local], collections=([local],)))
+        ids.update(plan.canonical_ids)
+        ids.update(plan.target_ids)
+        ids.update(plan.historical_matches)
+        ids.update(alias for aliases in plan.aliases_by_canonical.values() for alias in aliases)
+        if ids.intersection(records):
+            raise Conflict("Este aviso tiene una decisión en Explorar, pero el vínculo ya no se puede verificar.")
+        return None
+    item, origins = matches[0]
+    if len(matches) != 1 or origins != {notice_id}:
+        raise Conflict("Hay más de una coincidencia CIT en Explorar. Revisá los avisos antes de cambiarlos.")
+    if not item.get("discard_available"):
+        raise Conflict("No se pudo vincular el descarte de Explorar con este aviso CIT. Revisá ambas vistas.")
+    decision = records.get(item["target_id"])
+    if item["discard_version"] != (decision["version"] if decision else 0):
+        raise Conflict("El descarte cambió en Explorar. Recargá el aviso CIT e intentá de nuevo.")
+    return decision
 
 
 def _profile_form_from(profile: dict | None) -> dict:
@@ -163,21 +772,32 @@ def _guardadas_counts(items: list[dict]) -> dict[str, int]:
     }
 
 
-def _local_draft_for_channel(channel: str, *, role: str, employer: str, profile_code: str) -> tuple[str, str]:
-    cv = PROFILES[profile_code]
-    name = os.getenv("SENDER_NAME") or CONTACT["nombre"]
-    sender = ""
-    try:
-        sender = sender_address(os.getenv("SMTP_USER"))
-    except ValueError:
-        sender = ""
-    target_role = role or cv.title
+def _local_draft_for_channel(
+    channel: str,
+    *,
+    role: str,
+    employer: str,
+    profile_code: str,
+    cv_title: str | None = None,
+    candidate_name: str | None = None,
+    candidate_email: str | None = None,
+) -> tuple[str, str]:
+    title = cv_title if cv_title is not None else PROFILES[profile_code].title
+    name = candidate_name if candidate_name is not None else (os.getenv("SENDER_NAME") or CONTACT["nombre"])
+    if candidate_email is not None:
+        sender = candidate_email
+    else:
+        try:
+            sender = sender_address(os.getenv("SMTP_USER"))
+        except ValueError:
+            sender = ""
+    target_role = role or title
     subject = f"Postulación - {target_role}" + (f" · {employer}" if employer else "")
     greeting = f"Hola, equipo de {employer}," if employer else "Hola,"
     if channel == "WhatsApp":
         body = (
             f"{greeting} te escribo por la búsqueda de {target_role}. "
-            f"Te adjunto mi CV en PDF ({cv.title}) para que puedan revisarlo. "
+            f"Te adjunto mi CV en PDF ({title}) para que puedan revisarlo. "
             f"¡Muchas gracias!\n{name}"
         )
         return subject, body
@@ -191,7 +811,7 @@ def _local_draft_for_channel(channel: str, *, role: str, employer: str, profile_
     if channel == "Presencial":
         body = (
             f"Entrega presencial para {employer or 'la empresa'} ({target_role}):\n\n"
-            f"Llevar CV impreso ({cv.title}). Presentación sugerida: "
+            f"Llevar CV impreso ({title}). Presentación sugerida: "
             f"\"Hola, buen día. Vengo a acercar mi CV para el puesto de {target_role}. Quedo a disposición.\""
         )
         return f"Entrega presencial - {target_role}", body
@@ -200,13 +820,13 @@ def _local_draft_for_channel(channel: str, *, role: str, employer: str, profile_
             f"Presentación breve para formulario ({target_role}):\n\n"
             f"Me interesa postularme al puesto de {target_role}"
             + (f" en {employer}." if employer else ".")
-            + f" Adjunto mi CV ({cv.title}) y quedo a disposición para una entrevista. Saludos, {name}."
+            + f" Adjunto mi CV ({title}) y quedo a disposición para una entrevista. Saludos, {name}."
         )
         return subject, body
     body = "\n\n".join(filter(None, (
         greeting,
         f"Les escribo con interés en postularme para {target_role}." if role else "Les acerco mi CV para futuras búsquedas laborales.",
-        f"Adjunto mi CV en PDF ({cv.title}). Quedo a disposición para conversar sobre la oportunidad. Muchas gracias por su tiempo.",
+        f"Adjunto mi CV en PDF ({title}). Quedo a disposición para conversar sobre la oportunidad. Muchas gracias por su tiempo.",
         "\n".join(filter(None, (name, sender))),
     )))
     return subject, body
@@ -218,8 +838,27 @@ def create_app(
     *,
     port: int,
     start_workers: bool = True,
+    manual_dispatch: bool = False,
     tracking_db: Path | None = None,
+    cv_store_path: Path | None = None,
+    cv_local_catalog: LocalCatalog | None = None,
 ) -> FastAPI:
+    resolved_cv_path: Path | None = None
+    if cv_store_path is not None:
+        resolved_cv_path = Path(cv_store_path)
+    else:
+        env_cv_path = os.getenv("JOBBOT_CV_STORE_PATH", "").strip()
+        if env_cv_path:
+            resolved_cv_path = Path(env_cv_path).expanduser()
+    cv_manager = ProfileManager(resolved_cv_path) if resolved_cv_path is not None else None
+    checkout = Path(__file__).resolve().parents[3]
+    local_catalog = cv_local_catalog
+    if local_catalog is None and cv_manager is not None and (checkout / ".git").exists():
+        local_catalog = LocalCatalog.for_checkout(checkout)
+
+    def cv_catalog(*, preserve_ref: str = ""):
+        return _build_cv_catalog(cv_manager, preserve_ref=preserve_ref, local_catalog=local_catalog)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         tasks = []
@@ -228,6 +867,11 @@ def create_app(
             tasks = [
                 asyncio.create_task(collect_forever(store, profiles, auto_ready)),
                 asyncio.create_task(dispatch_forever(store, profiles, auto_ready)),
+            ]
+        elif manual_dispatch:
+            # Never set auto_ready and pass empty profiles so Store.claim only dispatches mode='manual'.
+            tasks = [
+                asyncio.create_task(dispatch_forever(store, frozenset(), asyncio.Event())),
             ]
         try:
             yield
@@ -240,6 +884,11 @@ def create_app(
 
     app, views = local_app(port, lifespan)
     views.env.filters["date"] = _date
+    views.env.globals.update(
+        card_anchor=card_anchor,
+        with_fragment=with_fragment,
+        return_label=return_label,
+    )
     csrf = secrets.token_urlsafe(32)
     install_search(
         app,
@@ -249,6 +898,7 @@ def create_app(
         integrated=True,
         tracking_db=tracking_db,
         csrf=csrf,
+        cit_store=store,
     )
 
     def view(request: Request, template: str, *, status_code: int = 200, **context):
@@ -268,6 +918,8 @@ def create_app(
                 "kind_labels": KIND_LABELS,
                 "reason_labels": REASON_LABELS,
                 "channel_options": CHANNEL_OPTIONS,
+                "shift_options": SHIFT_OPTIONS,
+                "modality_options": MODALITY_OPTIONS,
                 "op_id_factory": new_operation_id,
                 **context,
             },
@@ -314,7 +966,42 @@ def create_app(
             raise HTTPException(403, "Formulario vencido. Volvé a abrir la bandeja.")
         return values
 
-    def render_notice(request: Request, notice, *, requested=None, regenerate=False, values=None, error="", status_code=200):
+    def _safe_cv_label(cv_ref: str) -> str:
+        _, labels, _, _ = cv_catalog(preserve_ref=cv_ref)
+        return labels.get(cv_ref, "CV seleccionado")
+
+    async def _resolve_cv_attachment(
+        cv_ref: str, *, profile: str, notice, allow_original: bool,
+    ) -> tuple[bytes | None, str]:
+        raw = cv_ref.strip()
+        if not raw or raw == profile:
+            return None, ""
+        managed_id = _managed_cv_id(raw)
+        if managed_id is not None:
+            if cv_manager is None:
+                raise ValueError("El CV seleccionado no está disponible.")
+            render_data = await asyncio.to_thread(cv_manager.get_render_data, managed_id)
+            pdf = await compilar_cv_dinamico(
+                (notice["employer"] or "")[:120] or "Vista previa",
+                [],
+                puesto_objetivo=(notice["role"] or "")[:120],
+                priorizar_requisitos=True,
+                render_data=render_data,
+            )
+            return pdf, raw
+        if is_local_cv(raw):
+            if local_catalog is None:
+                raise ValueError("El catálogo local de CV no está disponible.")
+            try:
+                pdf = await asyncio.to_thread(local_catalog.pdf, raw, allow_original=allow_original)
+            except FileNotFoundError:
+                raise ValueError("El PDF vinculado no está disponible.") from None
+            except (CatalogError, OSError):
+                raise ValueError("El PDF vinculado es inaccesible o incompatible.") from None
+            return pdf, raw
+        raise ValueError("El CV seleccionado no es válido.")
+
+    def render_notice(request: Request, notice, *, requested=None, regenerate=False, values=None, error="", status_code=200, return_to: str = ""):
         can_edit = can_prepare_email(notice)
         direct = notice["section"] in ("avisos", "telefono") and bool(notice["source_url"])
         name = os.getenv("SENDER_NAME") or CONTACT["nombre"]
@@ -326,8 +1013,12 @@ def create_app(
             address = ""
             sender_error = "Configurá una dirección de correo válida para el remitente."
         saved = store.preview(notice["id"]) if can_edit and notice["status"] == "borrador" else None
+        saved_cv_ref = (saved["cv_ref"] if saved and "cv_ref" in saved.keys() else "") or ""
         stale = bool(saved and notice["profile"] and saved["profile"] != notice["profile"])
         profile = select_profile(notice, requested or (saved["profile"] if saved and not stale else None))
+        active_cv_ref = (values.get("cv_ref", "") if values is not None else (saved_cv_ref if not stale and saved and saved["profile"] == profile else "")).strip()
+        if active_cv_ref == profile:
+            active_cv_ref = ""
         subject, body = suggested_message(notice, profile, name, address)
         defaults = {
             "recipient": notice["email"] if notice["actionable"] else "",
@@ -339,6 +1030,19 @@ def create_app(
                 defaults.update(subject=subject, body=body)
         whatsapp_body = suggested_whatsapp(notice, profile, name) if direct and notice["whatsapp"] else ""
         pause = store.dispatch_pause(daily_limit=DAILY_LIMIT, interval=SEND_INTERVAL) if notice["status"] == "pendiente" else None
+        raw_back = return_to if return_to else request.query_params.get("return_to", "")
+        if not raw_back:
+            referer = request.headers.get("referer", "")
+            if referer:
+                ref_parts = urlsplit(referer)
+                expected_origin = f"http://127.0.0.1:{port}"
+                if f"{ref_parts.scheme}://{ref_parts.netloc}" == expected_origin:
+                    ref_rel = urlunsplit(("", "", ref_parts.path, ref_parts.query, ref_parts.fragment))
+                    if ref_parts.path in ("/inicio", "/buscar", "/guardadas", "/oportunidades/detalle"):
+                        raw_back = ref_rel
+        clean_return = safe_internal_return(raw_back, "")
+        back_url = clean_return or _SECTIONS[notice["section"]][0]
+        back_text = return_label(clean_return) if clean_return else f"Volver a {_SECTIONS[notice['section']][1]}"
         return view(
             request, "notice.html", status_code=status_code, notice=notice, email=address, name=name,
             values=defaults if values is None else values,
@@ -346,8 +1050,10 @@ def create_app(
             can_edit=can_edit,
             smtp_ready=bool(address and all(os.getenv(key) for key in ("SMTP_HOST", "SMTP_USER", "SMTP_PASS"))),
             error=error or (sender_error if can_edit else ""), selected_profile=profile, keywords=notice_keywords(notice, profile),
+            cv_ref=active_cv_ref, cv_ref_label=_safe_cv_label(active_cv_ref) if active_cv_ref else "",
             whatsapp_body=whatsapp_body, whatsapp_link=whatsapp_url(notice["phone"], whatsapp_body) if whatsapp_body else "",
             section=notice["section"], dispatch_pause=pause, regenerated=regenerate,
+            return_to=clean_return, back_url=back_url, back_label=back_text,
         )
 
     def _safe_search_snapshot(*, section: str = "jobs", sort: str = "date", city: str = "") -> dict:
@@ -371,6 +1077,7 @@ def create_app(
             return {
                 "items": [],
                 "warnings": ["No se pudo leer el índice de búsqueda local."],
+                "search_available": False,
                 "states": {},
                 "total": 0,
                 "jobs": 0,
@@ -383,6 +1090,7 @@ def create_app(
         request: Request,
         ok: str = "",
         discard_notice: str = "",
+        override_notice: str = "",
         undo_target: str = "",
         undo_operation: str = "",
         undo_next: str = "",
@@ -404,7 +1112,8 @@ def create_app(
             and tracked_state(item) in (*_SAVE_STATES, "por_preparar")
         ]
         discard_records, discard_error = read_discards_safe(db_path=tracking_db)
-        top_items = annotate_discards(matches[:6], discard_records)
+        override_records, override_error = read_overrides_safe(db_path=tracking_db)
+        top_items = annotate_overrides(annotate_discards(matches[:6], discard_records), override_records)
         undo = None
         if undo_target and undo_operation and discard_records is not None:
             decision = discard_records.get(undo_target)
@@ -428,6 +1137,10 @@ def create_app(
         reminders.sort(key=lambda r: r["reminder"])
         saved_count = sum(1 for r in rows if r.get("favorite") or r.get("state") in ("guardada", "por_preparar"))
         applied_count = sum(r.get("state") in ACTIVE_STATES for r in rows)
+        search_available = snapshot.get("search_available", True)
+        warnings = list(dict.fromkeys(
+            warning for warning in (*snapshot["warnings"], profile_error) if warning and warning != tracking_error
+        ))
         counts = store.status_counts()
         return view(
             request,
@@ -437,10 +1150,13 @@ def create_app(
             unknown=UNKNOWN,
             jobs=snapshot["jobs"],
             companies=snapshot["companies"],
-            warnings=snapshot["warnings"],
+            warnings=warnings,
             top_items=top_items,
-            new_today=sum(1 for item in matches if item.get("first_published") == today_iso
-                          and tracked_state(item) == "nueva"),
+            search_available=search_available,
+            new_today=(
+                sum(item.get("first_published") == today_iso and tracked_state(item) == "nueva" for item in matches)
+                if search_available and tracked is not None else None
+            ),
             interviews=sum(r.get("state") == "entrevista" for r in rows),
             reminder_count=len(reminders),
             saved_count=saved_count,
@@ -448,20 +1164,27 @@ def create_app(
             reminders=reminders[:6],
             tracking_map=tracking_map,
             tracking_available=tracked is not None,
-            tracking_error=" ".join(filter(None, (tracking_error, profile_error))),
+            tracking_error=tracking_error,
             discard_error=discard_error,
             discard_notice=(
                 "No se pudo completar el descarte. Revisá el almacenamiento local."
                 if discard_error or discard_notice == "read"
                 else "El descarte cambió. Recargá la búsqueda e intentá de nuevo."
                 if discard_notice == "conflict"
-                else "Oportunidad descartada."
+                else "Oportunidad descartada. " + DISCARD_SCOPE_NOTICE
                 if discard_notice == "discarded"
-                else "Oportunidad restaurada."
+                else "Oportunidad restaurada. " + DISCARD_SCOPE_NOTICE
                 if discard_notice == "restored"
                 else ""
             ),
             discard_notice_kind=discard_notice,
+            override_error=override_error,
+            override_notice_kind=override_notice,
+            override_notice=(
+                OVERRIDE_NOTICE_MESSAGES["read"]
+                if override_error or override_notice == "read"
+                else OVERRIDE_NOTICE_MESSAGES.get(override_notice, "")
+            ),
             undo=undo,
             flash_ok="Oportunidad guardada." if ok else "",
             counts=counts,
@@ -482,6 +1205,7 @@ def create_app(
             items = [r for r in all_rows if r.get("state") == "por_preparar"]
         else:
             items = [r for r in all_rows if r.get("favorite") or r.get("state") in ("guardada", "por_preparar")]
+        _cv_opts, cv_labels, _default_cv, cv_err = cv_catalog()
         return view(
             request,
             "guardadas.html",
@@ -489,10 +1213,155 @@ def create_app(
             filtro=filtro,
             items=items,
             counts=counts,
+            cv_labels=cv_labels,
             tracking_available=tracked is not None,
-            tracking_error=tracking_error,
+            tracking_error=" ".join(filter(None, (tracking_error, cv_err))),
             flash_ok="Seguimiento actualizado." if ok else "",
             flash_err="",
+        )
+
+    @app.get("/oportunidades/detalle", response_class=HTMLResponse)
+    def opportunity_detail(
+        request: Request,
+        target_id: str = "",
+        return_to: str = "",
+        ok: str = "",
+        override_notice: str = "",
+    ):
+        clean_tid = target_id.strip()[:240]
+        clean_return = safe_internal_return(return_to, "")
+        back_url = clean_return or "/buscar"
+        back_text = return_label(back_url)
+        back_list_url = strip_fragment(back_url)
+        if not clean_tid:
+            return view(
+                request,
+                "opportunity_detail.html",
+                status_code=400,
+                active_nav="buscar",
+                found=False,
+                target_id="",
+                row=None,
+                tr=None,
+                is_company=False,
+                return_to=clean_return,
+                back_url=back_list_url,
+                back_label=back_text,
+                unknown=UNKNOWN,
+                flash_ok="",
+                tracking_available=False,
+                tracking_error="Falta el identificador de la oportunidad.",
+                detail_return_url="/buscar",
+            )
+
+        found_row = None
+        is_company = clean_tid.startswith("emp-")
+        try:
+            for section, discarded_flag in (("jobs", False), ("jobs", True), ("companies", False), ("companies", True)):
+                snap = call_search(
+                    params={"q": "", "city": "", "source": "", "channel": "", "shift": "", "age": "", "section": section},
+                    hide_expired=False,
+                    cit_path=store.path,
+                    discarded=discarded_flag,
+                    tracking_db=tracking_db,
+                )
+                hit = next((item for item in snap["items"] if item.get("target_id") == clean_tid), None)
+                if hit is not None:
+                    found_row = hit
+                    is_company = section == "companies"
+                    break
+        except (ValueError, sqlite3.Error, OSError):
+            found_row = None
+
+        tracked, tracking_error = read_tracking_safe(db_path=tracking_db)
+        tr = tracking_by_target(tracked).get(clean_tid)
+        discard_records, discard_error = read_discards_safe(db_path=tracking_db)
+        override_records, override_error = read_overrides_safe(db_path=tracking_db)
+        if found_row is not None:
+            found_row = annotate_overrides(annotate_discards([found_row], discard_records), override_records)[0]
+
+        if found_row is None and tr is None:
+            return view(
+                request,
+                "opportunity_detail.html",
+                status_code=404,
+                active_nav="buscar",
+                found=False,
+                target_id=clean_tid,
+                row=None,
+                tr=None,
+                is_company=is_company,
+                return_to=clean_return,
+                back_url=back_list_url,
+                back_label=back_text,
+                unknown=UNKNOWN,
+                flash_ok="",
+                tracking_available=tracked is not None,
+                tracking_error=" ".join(filter(None, (tracking_error, discard_error))),
+                detail_return_url="/buscar",
+            )
+
+        if found_row is None and tr is not None:
+            # Synthesize a minimal read view from tracking history when the source post disappeared.
+            is_company = tr.get("kind") == "espontanea"
+            found_row = {
+                "target_id": clean_tid,
+                "role": tr.get("role") or "",
+                "employer": tr.get("employer") or "Sin informar",
+                "location": "",
+                "shift": "",
+                "status": "Sin aviso activo",
+                "published": tr.get("applied_on") or "",
+                "detected": "",
+                "sources": ["Seguimiento local"],
+                "channels": [tr["channel"]] if tr.get("channel") else [],
+                "origins": [],
+                "conditions": ["El aviso original ya no figura en el índice local. Se conserva tu seguimiento."],
+                "profile": tr.get("cv") or "",
+                "score": None,
+                "reasons": [],
+                "discard_available": False,
+                "discarded": False,
+                "discard_version": 0,
+                "override": {},
+                "original_fields": {},
+                "override_version": 0,
+                "override_updated_at": "",
+                "override_available": False,
+            }
+
+        detail_self = "/oportunidades/detalle?" + urlencode(
+            {"target_id": clean_tid, **({"return_to": clean_return} if clean_return else {})}
+        )
+        nav_path = urlsplit(back_url).path
+        active_nav = "inicio" if nav_path == "/inicio" else ("guardadas" if nav_path == "/guardadas" else "buscar")
+        _cv_opts, cv_labels, _default_cv, _cv_err = cv_catalog()
+        return view(
+            request,
+            "opportunity_detail.html",
+            active_nav=active_nav,
+            found=True,
+            target_id=clean_tid,
+            row=found_row,
+            tr=tr,
+            is_company=is_company,
+            cv_labels=cv_labels,
+            return_to=clean_return,
+            back_url=back_url,
+            back_label=back_text,
+            detail_return_url=detail_self,
+            unknown=UNKNOWN,
+            flash_ok="Cambios guardados." if ok else "",
+            override_error=override_error,
+            override_notice_kind=override_notice,
+            override_notice=(
+                OVERRIDE_NOTICE_MESSAGES["read"]
+                if override_error or override_notice == "read"
+                else OVERRIDE_NOTICE_MESSAGES.get(override_notice, "")
+            ),
+            tracking_available=tracked is not None,
+            tracking_error=" ".join(filter(None, (tracking_error, discard_error))),
+            op_id=new_operation_id(),
         )
 
     def _render_seguimiento_board(
@@ -505,6 +1374,7 @@ def create_app(
         flash_err: str = "",
         conflict_record: dict | None = None,
         status_code: int = 200,
+        return_to: str = "",
     ):
         tracked, tracking_error = read_tracking_safe(db_path=tracking_db)
         all_rows = tracked or []
@@ -515,6 +1385,10 @@ def create_app(
             for r in all_rows
             if (not kind or r.get("kind") == kind) and (states is None or r.get("state") in states)
         ]
+        cv_options, cv_labels, default_cv_ref, cv_error = cv_catalog()
+        board_draft = dict(draft) if draft is not None else _empty_tracking_draft()
+        if draft is None and default_cv_ref and not board_draft.get("cv"):
+            board_draft["cv"] = default_cv_ref
         return view(
             request,
             "seguimiento.html",
@@ -525,11 +1399,17 @@ def create_app(
             items=filtered,
             counts=counts,
             tracking_available=tracked is not None,
-            tracking_error=tracking_error,
-            draft=draft or _empty_tracking_draft(),
+            tracking_error=" ".join(filter(None, (tracking_error, cv_error))),
+            draft=board_draft,
+            cv_options=cv_options,
+            cv_labels=cv_labels,
+            default_cv_ref=default_cv_ref,
             flash_ok=flash_ok,
             flash_err=flash_err,
             conflict_record=conflict_record,
+            return_to=return_to,
+            back_url=return_to,
+            back_label=return_label(return_to) if return_to else "",
         )
 
     @app.get("/seguimiento", response_class=HTMLResponse)
@@ -539,6 +1419,7 @@ def create_app(
         state: str = "",
         employer: str = "",
         role: str = "",
+        return_to: str = "",
         ok: str = "",
     ):
         if kind and kind not in ("vinculada", "espontanea"):
@@ -546,12 +1427,17 @@ def create_app(
         if state and state not in TRACKING_STATES and state not in _TRACKING_FILTERS:
             raise HTTPException(400, "Estado de seguimiento inválido.")
         draft = _empty_tracking_draft(kind=kind or "espontanea", employer=employer, role=role)
+        _, _, default_cv_ref, _ = cv_catalog()
+        if default_cv_ref:
+            draft["cv"] = default_cv_ref
+        clean_return = safe_internal_return(return_to, "")
         return _render_seguimiento_board(
             request,
             kind=kind,
             state=state,
             draft=draft,
             flash_ok="Seguimiento guardado." if ok else "",
+            return_to=clean_return,
         )
 
     def _render_seguimiento_detail(
@@ -563,10 +1449,12 @@ def create_app(
         flash_err: str = "",
         conflict_err: str = "",
         status_code: int = 200,
+        return_to: str = "",
     ):
         tracked, tracking_error = read_tracking_safe(db_path=tracking_db)
         default_kind = "espontanea" if target_id.startswith("emp-") else "vinculada"
-        record = next((r for r in (tracked or []) if r.get("target_id") == target_id), None) or {
+        existing = next((r for r in (tracked or []) if r.get("target_id") == target_id), None)
+        record = existing or {
             "target_id": target_id,
             "kind": default_kind,
             "employer": "",
@@ -580,6 +1468,10 @@ def create_app(
             "channel": "",
             "cv": "",
         }
+        preserve_cv = str((form_data or record).get("cv") or "")
+        cv_options, cv_labels, default_cv_ref, cv_error = cv_catalog(
+            preserve_ref=str(existing.get("cv") or "") if existing else preserve_cv,
+        )
         entries, hist_error = read_history_safe(target_id, db_path=tracking_db)
         default_form = {
             "kind": str(record.get("kind") or default_kind),
@@ -588,12 +1480,25 @@ def create_app(
             "role": "" if record.get("kind") == "espontanea" else str(record.get("role") or ""),
             "applied_on": str(record.get("applied_on") or ""),
             "channel": str(record.get("channel") or ""),
-            "cv": str(record.get("cv") or ""),
+            "cv": str(record.get("cv") or "") if existing else default_cv_ref,
             "reminder": str(record.get("reminder") or ""),
             "next_action": str(record.get("next_action") or ""),
             "notes": str(record.get("notes") or ""),
             "favorite": bool(record.get("favorite")),
         }
+        raw_back = return_to if return_to else request.query_params.get("return_to", "")
+        if not raw_back:
+            referer = request.headers.get("referer", "")
+            if referer:
+                ref_parts = urlsplit(referer)
+                expected_origin = f"http://127.0.0.1:{port}"
+                if f"{ref_parts.scheme}://{ref_parts.netloc}" == expected_origin:
+                    ref_rel = urlunsplit(("", "", ref_parts.path, ref_parts.query, ref_parts.fragment))
+                    if ref_parts.path in ("/inicio", "/buscar", "/guardadas", "/oportunidades/detalle"):
+                        raw_back = ref_rel
+        clean_return = safe_internal_return(raw_back, "")
+        back_url = clean_return or "/seguimiento"
+        back_text = return_label(back_url)
         return view(
             request,
             "seguimiento_detalle.html",
@@ -602,23 +1507,29 @@ def create_app(
             target_id=target_id,
             record=record,
             form_data=form_data or default_form,
+            cv_options=cv_options,
+            cv_labels=cv_labels,
             entries=entries,
             op_id=new_operation_id(),
             tracking_available=tracked is not None,
-            tracking_error=tracking_error or hist_error,
+            tracking_error=" ".join(filter(None, (tracking_error, hist_error, cv_error))),
             flash_ok=flash_ok,
             flash_err=flash_err,
             conflict_err=conflict_err,
+            return_to=clean_return,
+            back_url=back_url,
+            back_label=back_text,
         )
 
     @app.get("/seguimiento/detalle", response_class=HTMLResponse)
-    def seguimiento_detalle(request: Request, target_id: str = "", ok: str = ""):
+    def seguimiento_detalle(request: Request, target_id: str = "", return_to: str = "", ok: str = ""):
         if not target_id or len(target_id) > 240:
             raise HTTPException(400, "Identificador de seguimiento inválido.")
         return _render_seguimiento_detail(
             request,
             target_id,
             flash_ok="Cambios guardados." if ok else "",
+            return_to=return_to,
         )
 
     @app.post("/seguimiento")
@@ -725,8 +1636,23 @@ def create_app(
             return render_err("Tipo de seguimiento inválido.")
         if effective_state not in TRACKING_STATES:
             return render_err("Estado de seguimiento inválido.")
-        if "cv" in payload and payload["cv"] and payload["cv"] not in PROFILES:
-            return render_err("Perfil de CV inválido.")
+        if "cv" in payload and payload["cv"]:
+            chosen_cv = payload["cv"]
+            preserved_cv = str(existing.get("cv") or "") if existing else ""
+            if chosen_cv != preserved_cv and is_local_cv(chosen_cv):
+                assets, _ = _read_local_catalog(local_catalog)
+                if not assets.get(chosen_cv, {}).get("available"):
+                    return render_err("El PDF del CV local no está disponible.")
+            elif chosen_cv != preserved_cv and chosen_cv not in PROFILES:
+                managed_id = _managed_cv_id(chosen_cv)
+                if not managed_id or cv_manager is None:
+                    return render_err("Perfil de CV inválido.")
+                try:
+                    managed_rec = cv_manager.get_profile(managed_id)
+                except (ManagerError, OSError):
+                    return render_err("Perfil de CV inválido.")
+                if managed_rec.get("archived"):
+                    return render_err("Un CV archivado no se puede elegir para una nueva postulación.")
         if effective_state in APPLIED_STATES and (not effective_applied_on or not effective_channel):
             return render_err("Para registrar Postulada, Entrevista, Rechazada o Contratada debés indicar fecha de postulación y canal.")
         if not target_id and not effective_employer:
@@ -773,6 +1699,7 @@ def create_app(
         channel: str = "",
         profile: str = "",
         notice_id: str = "",
+        return_to: str = "",
     ):
         tracked, tracking_error = read_tracking_safe(db_path=tracking_db)
         existing = (
@@ -780,24 +1707,230 @@ def create_app(
             if target_id
             else None
         )
+        raw_notice = None
+        cit_notice = None
+        parsed_notice_id = int(notice_id) if notice_id.isdigit() else None
+        if parsed_notice_id is not None:
+            raw_notice = store.get_notice(parsed_notice_id)
+            if raw_notice is None or raw_notice["reason"] == "Publicidad":
+                parsed_notice_id = None
+            else:
+                cit_notice = review_notice(raw_notice)
+        cit_link_ok = bool(
+            cit_notice is not None
+            and _verify_preparar_notice(
+                target_id, parsed_notice_id, cit_path=store.path, tracking_db=tracking_db,
+            )
+        )
+        cit_can_prepare = bool(cit_notice is not None and cit_link_ok and can_prepare_email(cit_notice))
         raw_profile = profile or (str(existing.get("cv") or "") if existing else "")
-        selected_profile = raw_profile if raw_profile in PROFILES else MANUAL_PROFILE
+        saved_peek = (
+            store.preview(parsed_notice_id)
+            if cit_can_prepare and cit_notice["status"] == "borrador"
+            else None
+        )
+        saved_peek_stale = bool(
+            saved_peek and cit_notice["profile"] and saved_peek["profile"] != cit_notice["profile"]
+        )
+        if not raw_profile and saved_peek and not saved_peek_stale:
+            saved_peek_ref = (saved_peek["cv_ref"] if "cv_ref" in saved_peek.keys() else "") or ""
+            raw_profile = saved_peek_ref or saved_peek["profile"]
+        cv_options, _cv_labels, default_cv_ref, cv_error = cv_catalog(
+            preserve_ref=raw_profile if _managed_cv_id(raw_profile) or is_local_cv(raw_profile) else "",
+        )
+        cv_warning = ""
+        selected_profile = ""
+        selected_profile_title = ""
+        selected_profile_managed = False
+        selected_profile_archived = False
+        explicit_managed_unavailable = False
+        managed_profile_code = ""
+        profile_configured = False
+        candidate_name: str | None = None
+        candidate_email: str | None = None
+
+        def _try_select_managed(ref: str) -> bool:
+            nonlocal selected_profile, selected_profile_title, selected_profile_managed
+            nonlocal selected_profile_archived, managed_profile_code, profile_configured
+            nonlocal candidate_name, candidate_email
+            managed_id = _managed_cv_id(ref)
+            if not managed_id or cv_manager is None:
+                return False
+            try:
+                rec = cv_manager.get_profile(managed_id)
+            except (ManagerError, OSError):
+                return False
+            selected_profile = ref
+            selected_profile_managed = True
+            profile_configured = True
+            if rec.get("archived"):
+                selected_profile_archived = True
+                selected_profile_title = f"{rec['name']} (archivado)"
+                return True
+            try:
+                render_data = cv_manager.get_render_data(managed_id)
+            except (ManagerError, OSError):
+                return False
+            selected_profile_title = rec["name"]
+            managed_profile_code = str(render_data["profile"].code)
+            candidate_name = render_data["contact"]["nombre"]
+            candidate_email = render_data["contact"]["email"]
+            return True
+
+        if raw_profile:
+            if is_local_cv(raw_profile):
+                selected_profile = raw_profile
+            elif _managed_cv_id(raw_profile):
+                if not _try_select_managed(raw_profile):
+                    explicit_managed_unavailable = True
+                    cv_warning = "El CV seleccionado no está disponible. Se muestra el CV predeterminado."
+            elif raw_profile in PROFILES:
+                selected_profile = raw_profile
+            elif raw_profile in PROFILE_ALIASES:
+                selected_profile = PROFILE_ALIASES[raw_profile]
+
+        if not selected_profile and default_cv_ref:
+            if is_local_cv(default_cv_ref):
+                selected_profile = default_cv_ref
+            else:
+                _try_select_managed(default_cv_ref)
+
+        if not selected_profile:
+            selected_profile = MANUAL_PROFILE
+
+        selected_local_cv = is_local_cv(selected_profile)
+        local_pdf_unavailable = False
+        selected_original_pdf = False
+        if selected_local_cv:
+            assets, _ = _read_local_catalog(local_catalog)
+            item = assets.get(selected_profile, {})
+            selected_original_pdf = item.get("standalone", False)
+            selected_profile_title = item.get("name", "CV local")
+            profile_configured = item.get("available", False)
+            local_pdf_unavailable = not profile_configured
+            if local_pdf_unavailable:
+                cv_warning = "El PDF de este CV local está ausente o es inaccesible. Elegí otro CV para continuar."
+            candidate_name = ""
+            candidate_email = ""
+        elif not selected_profile_managed:
+            selected_profile_title = PROFILES[selected_profile].title
+            profile_configured = perfil_configurado(selected_profile)
+
+        # Ensure the currently selected option is always present in the picker.
+        if not any(opt["ref"] == selected_profile for opt in cv_options):
+            cv_options, _, _, _ = cv_catalog(preserve_ref=selected_profile)
+
         raw_channel = channel or (str(existing.get("channel") or "") if existing else "")
         active_channel = raw_channel if raw_channel in CHANNEL_OPTIONS else "Correo"
         resolved_role = role or (str(existing.get("role") or "") if existing else "")
         resolved_employer = employer or (str(existing.get("employer") or "") if existing else "")
-        parsed_notice_id = int(notice_id) if notice_id.isdigit() else None
-        if parsed_notice_id is not None and store.get_notice(parsed_notice_id) is None:
-            parsed_notice_id = None
         draft_subject, draft_body = _local_draft_for_channel(
             active_channel,
             role=resolved_role[:200],
             employer=resolved_employer[:200],
-            profile_code=selected_profile,
+            profile_code=MANUAL_PROFILE if selected_profile_managed or selected_local_cv else selected_profile,
+            cv_title=selected_profile_title if selected_profile_managed or selected_local_cv else None,
+            candidate_name=candidate_name,
+            candidate_email=candidate_email,
         )
-        pdf_url = f"/curriculums/{selected_profile}/pdf?" + urlencode(
-            {"puesto": resolved_role[:120], "empresa": resolved_employer[:120]}
-        )
+        cit_email_mode = bool(cit_can_prepare and active_channel == "Correo")
+        cit_profile = ""
+        cit_cv_ref = ""
+        cit_profile_mismatch = False
+        cit_original_not_local = False
+        cit_profile_configured = False
+        cit_smtp_ready = False
+        cit_sender_error = ""
+        cit_saved = None
+        cit_saved_stale = False
+        cit_values: dict[str, str] = {}
+        cit_submit_blocked = False
+        cit_email_unavailable_reason = ""
+        if parsed_notice_id is not None and active_channel == "Correo" and not cit_can_prepare:
+            if not cit_link_ok:
+                cit_email_unavailable_reason = (
+                    "Este resultado no tiene un vínculo único verificado con el aviso CIT. "
+                    "Abrí gestión CIT antes de preparar el correo."
+                )
+            elif cit_notice["section"] != "avisos":
+                cit_email_unavailable_reason = (
+                    "Este aviso CIT está en otra sección y no admite envío directo por correo desde aquí."
+                )
+            elif cit_notice["status"] not in _EDITABLE:
+                cit_email_unavailable_reason = (
+                    "Este aviso CIT ya tiene una postulación en curso o registrada. Revisalo en gestión CIT."
+                )
+            else:
+                cit_email_unavailable_reason = (
+                    "Este aviso CIT no admite preparación directa por correo. Usá el borrador local o abrí gestión CIT."
+                )
+        if cit_email_mode:
+            if explicit_managed_unavailable:
+                cv_warning = (
+                    "El CV seleccionado no está disponible. "
+                    "Elegí otro CV válido antes de previsualizar o confirmar el correo."
+                )
+            if cit_notice["profile"]:
+                cit_profile = cit_notice["profile"]
+            elif selected_profile_managed and managed_profile_code in PROFILES:
+                cit_profile = managed_profile_code
+            elif selected_profile in PROFILES:
+                cit_profile = selected_profile
+            else:
+                cit_profile = MANUAL_PROFILE
+            cit_cv_ref = selected_profile if (selected_profile_managed or selected_local_cv) else ""
+            cit_profile_mismatch = bool(
+                not selected_profile_managed
+                and not selected_local_cv
+                and cit_notice["profile"]
+                and selected_profile != cit_notice["profile"]
+            )
+            cit_original_not_local = bool(selected_original_pdf and not _allow_local_original(request, port))
+            cit_profile_configured = perfil_configurado(cit_profile)
+            sender_name = os.getenv("SENDER_NAME") or CONTACT["nombre"]
+            try:
+                cit_sender = sender_address(os.getenv("SMTP_USER"))
+            except ValueError:
+                cit_sender = ""
+                cit_sender_error = "Configurá una dirección de correo válida para el remitente."
+            cit_smtp_ready = bool(
+                cit_sender and all(os.getenv(key) for key in ("SMTP_HOST", "SMTP_USER", "SMTP_PASS"))
+            )
+            cit_saved_stale = saved_peek_stale
+            saved_cv_ref = (saved_peek["cv_ref"] if saved_peek and "cv_ref" in saved_peek.keys() else "") or ""
+            saved_matches = bool(
+                saved_peek
+                and not cit_saved_stale
+                and saved_peek["profile"] == cit_profile
+                and saved_cv_ref == cit_cv_ref
+            )
+            cit_saved = saved_peek if saved_matches else None
+            cit_subj, cit_body = suggested_message(cit_notice, cit_profile, sender_name, cit_sender)
+            cit_values = {
+                "recipient": cit_notice["email"] if cit_notice["actionable"] else "",
+                "subject": cit_subj,
+                "body": cit_body,
+                "filename": suggested_filename(sender_name),
+            }
+            if saved_matches:
+                cit_values = {key: saved_peek[key] for key in cit_values}
+            cit_submit_blocked = bool(
+                selected_profile_archived
+                or local_pdf_unavailable
+                or explicit_managed_unavailable
+                or cit_profile_mismatch
+                or cit_original_not_local
+            )
+        pdf_url = ""
+        if not selected_profile_archived and not local_pdf_unavailable:
+            pdf_url = f"/curriculums/{selected_profile}/pdf"
+            if not selected_original_pdf:
+                pdf_role = (cit_notice["role"] or resolved_role) if cit_email_mode else resolved_role
+                pdf_employer = (cit_notice["employer"] or resolved_employer) if cit_email_mode else resolved_employer
+                pdf_url += "?" + urlencode({"puesto": pdf_role[:120], "empresa": pdf_employer[:120]})
+        clean_return = safe_internal_return(return_to, "")
+        back_url = clean_return or "/buscar"
+        back_text = return_label(back_url)
         return view(
             request,
             "preparar.html",
@@ -808,8 +1941,30 @@ def create_app(
             channel=raw_channel[:40],
             active_channel=active_channel,
             selected_profile=selected_profile,
-            profile_configured=perfil_configurado(selected_profile),
+            selected_profile_title=selected_profile_title,
+            selected_profile_managed=selected_profile_managed,
+            selected_profile_archived=selected_profile_archived,
+            profile_configured=profile_configured,
+            local_pdf_unavailable=local_pdf_unavailable,
+            selected_local_cv=selected_local_cv,
+            selected_original_pdf=selected_original_pdf,
+            cv_options=cv_options,
+            cv_warning=" ".join(filter(None, (cv_warning, cv_error))),
             notice_id=parsed_notice_id,
+            cit_email_mode=cit_email_mode,
+            cit_profile=cit_profile,
+            cit_cv_ref=cit_cv_ref,
+            cit_profile_mismatch=cit_profile_mismatch,
+            cit_managed_unavailable=explicit_managed_unavailable,
+            cit_original_not_local=cit_original_not_local,
+            cit_profile_configured=cit_profile_configured,
+            cit_smtp_ready=cit_smtp_ready,
+            cit_sender_error=cit_sender_error,
+            cit_saved=cit_saved,
+            cit_saved_stale=cit_saved_stale,
+            cit_values=cit_values,
+            cit_submit_blocked=cit_submit_blocked,
+            cit_email_unavailable_reason=cit_email_unavailable_reason,
             draft_subject=draft_subject,
             draft_body=draft_body,
             pdf_url=pdf_url,
@@ -820,11 +1975,29 @@ def create_app(
             form_applied_on=str(existing.get("applied_on") or "") if existing else "",
             form_notes=str(existing.get("notes") or "") if existing else "",
             op_id=new_operation_id(),
+            return_to=clean_return,
+            back_url=back_url,
+            back_label=back_text,
         )
 
-    @app.get("/curriculums", response_class=HTMLResponse)
-    def curriculums(request: Request):
-        items = [
+    def _render_curriculums(
+        request: Request,
+        *,
+        edit_id: str = "",
+        preview_ref: str = "",
+        contact_form: dict | None = None,
+        cv_form: dict | None = None,
+        open_editor: bool = False,
+        open_contact: bool = False,
+        open_import: bool = False,
+        import_draft: dict | None = None,
+        from_import: bool = False,
+        flash_ok: str = "",
+        flash_err: str = "",
+        conflict_err: str = "",
+        status_code: int = 200,
+    ):
+        catalog_items = [
             {
                 "code": code,
                 "title": prof.title,
@@ -833,15 +2006,420 @@ def create_app(
             }
             for code, prof in PROFILES.items()
         ]
-        return view(request, "curriculums.html", active_nav="curriculums", items=items)
+        snapshot, store_error = _read_cv_store_safe(cv_manager)
+        managed_active: list[dict] = []
+        managed_archived: list[dict] = []
+        default_id = None
+        store_version = 0
+        contact_data = None
+        editing_record = None
+        if snapshot is not None:
+            store_version = snapshot["version"]
+            default_id = snapshot.get("default_id")
+            contact_data = snapshot.get("contact")
+            for rec in snapshot.get("profiles") or []:
+                enriched = {
+                    **rec,
+                    "ref": _managed_cv_ref(rec["id"]),
+                    "is_default": rec["id"] == default_id,
+                }
+                if rec.get("archived"):
+                    managed_archived.append(enriched)
+                else:
+                    managed_active.append(enriched)
+                if edit_id and rec["id"] == edit_id and not rec.get("archived"):
+                    editing_record = rec
+
+        if cv_form is None:
+            cv_form_state = _cv_form_from_record(editing_record)
+        else:
+            cv_form_state = cv_form
+        if editing_record is not None or (cv_form is not None and cv_form.get("profile_id")):
+            open_editor = True
+        if edit_id and editing_record is None and cv_form is None and not flash_err:
+            flash_err = "El CV solicitado no está disponible para edición."
+
+        if contact_form is None:
+            contact_form_state = _cv_contact_form(contact_data)
+        else:
+            contact_form_state = contact_form
+
+        local_assets, local_error = _read_local_catalog(local_catalog)
+        preview_url = ""
+        preview_title = ""
+        if preview_ref:
+            managed_id = _managed_cv_id(preview_ref)
+            if managed_id and cv_manager is not None and snapshot is not None:
+                match = next((r for r in managed_active if r["id"] == managed_id), None)
+                if match is not None:
+                    preview_url = f"/curriculums/{preview_ref}/pdf"
+                    preview_title = match["name"]
+                else:
+                    flash_err = flash_err or "El CV seleccionado no está disponible para vista previa."
+            elif is_local_cv(preview_ref):
+                item = local_assets.get(preview_ref, {})
+                if item.get("available"):
+                    preview_url = f"/curriculums/{preview_ref}/pdf"
+                    preview_title = item["name"]
+                else:
+                    flash_err = flash_err or "El PDF del CV local no está disponible."
+            elif preview_ref in PROFILES:
+                preview_url = f"/curriculums/{preview_ref}/pdf"
+                preview_title = PROFILES[preview_ref].title
+
+        return view(
+            request,
+            "curriculums.html",
+            status_code=status_code,
+            active_nav="curriculums",
+            items=catalog_items,
+            cv_manager_enabled=cv_manager is not None,
+            cv_store_error=store_error,
+            local_catalog_enabled=local_catalog is not None,
+            local_assets=local_assets.values(),
+            local_catalog_error=local_error,
+            store_version=store_version,
+            contact_data=contact_data,
+            contact_form=contact_form_state,
+            open_contact=open_contact or (cv_manager is not None and contact_data is None and not store_error),
+            managed_active=managed_active,
+            managed_archived=managed_archived,
+            default_id=default_id,
+            cv_form=cv_form_state,
+            is_editing=bool(cv_form_state.get("profile_id")),
+            open_editor=open_editor,
+            open_import=open_import,
+            import_draft=import_draft,
+            from_import=from_import or bool(import_draft),
+            section_options=_CV_SECTION_OPTIONS,
+            preview_ref=preview_ref,
+            preview_url=preview_url,
+            preview_title=preview_title,
+            flash_ok=flash_ok,
+            flash_err=flash_err,
+            conflict_err=conflict_err,
+        )
+
+    def _parse_expected_version(fields: dict[str, list[str]]) -> int:
+        raw = fields.get("expected_version", [""])[0].strip()
+        if not raw.isdigit():
+            raise ManagerError("La versión del editor es inválida. Recargá Mis CV.")
+        return int(raw)
+
+    @app.get("/curriculums", response_class=HTMLResponse)
+    def curriculums(
+        request: Request,
+        editar: str = "",
+        preview: str = "",
+        ok: str = "",
+    ):
+        flash_ok = _CV_OK_MESSAGES.get(ok, "")
+        return _render_curriculums(
+            request,
+            edit_id=editar.strip(),
+            preview_ref=preview.strip(),
+            flash_ok=flash_ok,
+            status_code=200,
+        )
+
+    @app.post("/curriculums/contacto")
+    async def curriculums_save_contact(request: Request):
+        fields = await parse_form_urlencoded(
+            request, csrf, max_bytes=_MAX_FORM, max_fields=20, token_field="csrf"
+        )
+        if cv_manager is None:
+            return _render_curriculums(
+                request,
+                flash_err="La gestión privada de CV no está habilitada en esta instancia.",
+                status_code=503,
+            )
+        submitted = {field: fields.get(field, [""])[0].strip() for field in _CV_CONTACT_FIELDS}
+        try:
+            expected_version = _parse_expected_version(fields)
+            await asyncio.to_thread(
+                cv_manager.set_shared_contact, submitted, expected_version=expected_version,
+            )
+        except VersionConflict as exc:
+            return _render_curriculums(
+                request,
+                contact_form=submitted,
+                open_contact=True,
+                conflict_err=str(exc),
+                status_code=409,
+            )
+        except (ManagerError, OSError) as exc:
+            return _render_curriculums(
+                request,
+                contact_form=submitted,
+                open_contact=True,
+                flash_err=str(exc) or "No se pudo guardar el contacto compartido.",
+                status_code=422,
+            )
+        return RedirectResponse("/curriculums?ok=contacto", status_code=303)
+
+    @app.post("/curriculums/crear")
+    @app.post("/curriculums/editar")
+    async def curriculums_save_profile(request: Request):
+        is_edit = request.url.path.endswith("/editar")
+        fields = await parse_form_urlencoded(
+            request, csrf, max_bytes=_MAX_FORM, max_fields=40, token_field="csrf"
+        )
+        if cv_manager is None:
+            return _render_curriculums(
+                request,
+                flash_err="La gestión privada de CV no está habilitada en esta instancia.",
+                status_code=503,
+            )
+        form_state = _cv_form_from_fields(fields)
+        from_import = not is_edit and fields.get("from_import", [""])[0] == "1"
+        confirm_import = fields.get("confirm_import", [""])[0] == "1"
+        if not is_edit:
+            form_state["profile_id"] = ""
+        if from_import:
+            if not form_state["independent_contact"]:
+                return _render_curriculums(
+                    request,
+                    cv_form=form_state,
+                    open_editor=True,
+                    from_import=True,
+                    flash_err="Los CV importados se guardan con contacto independiente para no modificar el contacto compartido.",
+                    status_code=422,
+                )
+            if not confirm_import:
+                return _render_curriculums(
+                    request,
+                    cv_form=form_state,
+                    open_editor=True,
+                    from_import=True,
+                    flash_err="Confirmá explícitamente que revisaste los datos extraídos antes de guardar.",
+                    status_code=422,
+                )
+        try:
+            expected_version = _parse_expected_version(fields)
+            previous_sections = None
+            if is_edit:
+                existing_rec = await asyncio.to_thread(cv_manager.get_profile, form_state["profile_id"])
+                previous_sections = list((existing_rec.get("profile") or {}).get("sections") or [])
+            payload = _cv_payload_from_form(form_state, previous_sections=previous_sections)
+            if is_edit:
+                await asyncio.to_thread(
+                    cv_manager.edit_profile,
+                    form_state["profile_id"],
+                    payload,
+                    expected_version=expected_version,
+                    name=form_state["name"],
+                    independent_contact=form_state["contact"] if form_state["independent_contact"] else None,
+                    use_shared_contact=not form_state["independent_contact"],
+                )
+                return RedirectResponse("/curriculums?ok=editado", status_code=303)
+            await asyncio.to_thread(
+                cv_manager.create_profile,
+                form_state["name"],
+                payload,
+                expected_version=expected_version,
+                independent_contact=form_state["contact"] if form_state["independent_contact"] else None,
+            )
+            return RedirectResponse("/curriculums?ok=creado", status_code=303)
+        except VersionConflict as exc:
+            return _render_curriculums(
+                request,
+                cv_form=form_state,
+                open_editor=True,
+                from_import=from_import,
+                conflict_err=str(exc),
+                status_code=409,
+            )
+        except (ManagerError, OSError) as exc:
+            return _render_curriculums(
+                request,
+                cv_form=form_state,
+                open_editor=True,
+                from_import=from_import,
+                flash_err=str(exc) or "No se pudo guardar el CV.",
+                status_code=422,
+            )
+
+    @app.post("/curriculums/importar")
+    async def curriculums_import_cv(request: Request):
+        if cv_manager is None:
+            return _render_curriculums(
+                request,
+                flash_err="La gestión privada de CV no está habilitada en esta instancia.",
+                open_import=True,
+                status_code=503,
+            )
+        try:
+            file_bytes, kind = await _parse_cv_import_multipart(request, csrf)
+        except _ImportRequestError as exc:
+            if exc.status_code == 403:
+                return Response(exc.message, status_code=403, media_type="text/plain")
+            return _render_curriculums(
+                request,
+                flash_err=exc.message,
+                open_import=True,
+                status_code=exc.status_code,
+            )
+        try:
+            draft = await asyncio.to_thread(import_cv, file_bytes, kind=kind)
+        except CVImportError as exc:
+            return _render_curriculums(
+                request,
+                flash_err=str(exc),
+                open_import=True,
+                status_code=422,
+            )
+        return _render_curriculums(
+            request,
+            cv_form=_cv_form_from_import(draft),
+            open_editor=True,
+            import_draft={
+                "kind": kind.upper(),
+                "warnings": list(draft.warnings),
+                "text": draft.text,
+            },
+            from_import=True,
+            status_code=200,
+        )
+
+    @app.post("/curriculums/duplicar")
+    @app.post("/curriculums/archivar")
+    @app.post("/curriculums/restaurar")
+    @app.post("/curriculums/predeterminado")
+    async def curriculums_profile_action(request: Request):
+        fields = await parse_form_urlencoded(
+            request, csrf, max_bytes=_MAX_FORM, max_fields=12, token_field="csrf"
+        )
+        if cv_manager is None:
+            return _render_curriculums(
+                request,
+                flash_err="La gestión privada de CV no está habilitada en esta instancia.",
+                status_code=503,
+            )
+        profile_id = fields.get("profile_id", [""])[0].strip()
+        action = request.url.path.rsplit("/", 1)[-1]
+        actions = {
+            "duplicar": (cv_manager.duplicate_profile, "duplicado"),
+            "archivar": (cv_manager.archive_profile, "archivado"),
+            "restaurar": (cv_manager.restore_profile, "restaurado"),
+            "predeterminado": (cv_manager.set_default, "predeterminado"),
+        }
+        fn, ok_key = actions[action]
+        try:
+            expected_version = _parse_expected_version(fields)
+            await asyncio.to_thread(fn, profile_id, expected_version=expected_version)
+        except VersionConflict as exc:
+            return _render_curriculums(request, conflict_err=str(exc), status_code=409)
+        except (ManagerError, OSError) as exc:
+            return _render_curriculums(
+                request,
+                flash_err=str(exc) or "No se pudo actualizar el CV.",
+                status_code=422,
+            )
+        return RedirectResponse(f"/curriculums?ok={ok_key}", status_code=303)
+
+    @app.post("/curriculums/actualizar-catalogo")
+    async def curriculums_refresh_local(request: Request):
+        await parse_form_urlencoded(request, csrf, max_bytes=4096, max_fields=2, token_field="csrf")
+        if local_catalog is None:
+            raise HTTPException(404, "Catálogo local no disponible.")
+        try:
+            await asyncio.to_thread(local_catalog.refresh)
+        except (CatalogError, OSError):
+            return _render_curriculums(
+                request, flash_err="No se pudo actualizar el inventario privado de CV.", status_code=503,
+            )
+        return RedirectResponse("/curriculums?ok=catalogo-actualizado#catalogo-local", status_code=303)
+
+    @app.post("/curriculums/vincular")
+    async def curriculums_link_local(request: Request):
+        fields = await parse_form_urlencoded(
+            request, csrf, max_bytes=_MAX_FORM, max_fields=6, token_field="csrf"
+        )
+        if local_catalog is None:
+            raise HTTPException(404, "Catálogo local no disponible.")
+        try:
+            ref = await asyncio.to_thread(
+                local_catalog.link, fields.get("typ", [""])[0], fields.get("pdf", [""])[0],
+            )
+        except (CatalogError, OSError):
+            return _render_curriculums(
+                request, flash_err="No se pudo vincular el par. Revisá que ambos archivos estén disponibles dentro del proyecto.",
+                status_code=422,
+            )
+        return RedirectResponse(f"/curriculums?ok=vinculado&preview={ref}", status_code=303)
+
+    @app.post("/curriculums/local-predeterminado")
+    async def curriculums_default_local(request: Request):
+        fields = await parse_form_urlencoded(
+            request, csrf, max_bytes=_MAX_FORM, max_fields=6, token_field="csrf"
+        )
+        if cv_manager is None or local_catalog is None:
+            raise HTTPException(404, "Catálogo local no disponible.")
+        ref = fields.get("profile_id", [""])[0]
+        items, _ = _read_local_catalog(local_catalog)
+        if not items.get(ref, {}).get("available"):
+            return _render_curriculums(request, flash_err="El PDF vinculado no está disponible.", status_code=409)
+        try:
+            version = _parse_expected_version(fields)
+            await asyncio.to_thread(cv_manager.set_local_default, ref, expected_version=version)
+        except VersionConflict as exc:
+            return _render_curriculums(request, conflict_err=str(exc), status_code=409)
+        except (ManagerError, OSError):
+            return _render_curriculums(request, flash_err="No se pudo guardar la selección.", status_code=422)
+        return RedirectResponse("/curriculums?ok=predeterminado", status_code=303)
 
     @app.get("/curriculums/{code}/pdf")
     async def curriculum_pdf(
+        request: Request,
         code: str,
         puesto: str = "",
         empresa: str = "",
         descargar: bool = False,
     ):
+        if is_local_cv(code):
+            if local_catalog is None:
+                raise HTTPException(404, "CV local inexistente.")
+            allow_original = _allow_local_original(request, port)
+            try:
+                pdf = await asyncio.to_thread(local_catalog.pdf, code, allow_original=allow_original)
+            except FileNotFoundError:
+                raise HTTPException(404, "El PDF vinculado está ausente.") from None
+            except (CatalogError, OSError):
+                raise HTTPException(422, "El PDF vinculado es inaccesible.") from None
+            disposition = "attachment" if descargar else "inline"
+            return Response(
+                pdf, media_type="application/pdf",
+                headers={"Content-Disposition": f'{disposition}; filename="cv-local.pdf"'},
+            )
+        managed_id = _managed_cv_id(code)
+        if managed_id is not None:
+            if cv_manager is None:
+                raise HTTPException(404, "Perfil de CV inexistente.")
+            try:
+                render_data = await asyncio.to_thread(cv_manager.get_render_data, managed_id)
+            except ManagerError as exc:
+                msg = str(exc)
+                status = 409 if "archivado" in msg.lower() else 404
+                raise HTTPException(status, msg) from exc
+            except OSError as exc:
+                raise HTTPException(503, "No se pudo leer el almacenamiento privado de CV.") from exc
+            try:
+                pdf = await compilar_cv_dinamico(
+                    empresa[:120] or "Vista previa",
+                    [],
+                    puesto_objetivo=puesto[:120],
+                    priorizar_requisitos=True,
+                    render_data=render_data,
+                )
+            except (CVCompilationError, OSError) as exc:
+                raise HTTPException(422, "No se pudo generar el PDF con Typst.") from exc
+            disposition = "attachment" if descargar else "inline"
+            filename = _safe_pdf_filename(code, render_data.get("name", ""))
+            return Response(
+                pdf,
+                media_type="application/pdf",
+                headers={"Content-Disposition": f'{disposition}; filename="{filename}"'},
+            )
         if code not in PROFILES:
             raise HTTPException(404, "Perfil de CV inexistente.")
         try:
@@ -1027,12 +2605,14 @@ def create_app(
         )
 
     @app.get("/avisos/{notice_id}", response_class=HTMLResponse)
-    def detail(request: Request, notice_id: int, perfil: str | None = None, sugerencia: bool = False):
-        return render_notice(request, get_notice(notice_id), requested=perfil, regenerate=sugerencia)
+    def detail(request: Request, notice_id: int, perfil: str | None = None, sugerencia: bool = False, return_to: str = ""):
+        return render_notice(request, get_notice(notice_id), requested=perfil, regenerate=sugerencia, return_to=return_to)
 
     @app.post("/avisos/{notice_id}/mover")
     async def move(request: Request, notice_id: int):
-        destination = (await form(request)).get("section")
+        fields = await form(request)
+        destination = fields.get("section")
+        clean_return = safe_internal_return(fields.get("return_to", ""), "")
         if destination not in (*MOVE_SECTIONS, "automatica"):
             raise HTTPException(400, "Sección de avisos inválida.")
         await asyncio.to_thread(get_notice, notice_id)
@@ -1041,20 +2621,88 @@ def create_app(
         except Conflict as exc:
             raise HTTPException(409, str(exc)) from exc
         updated = await asyncio.to_thread(get_notice, notice_id)
+        if clean_return and urlsplit(clean_return).path in ("/inicio", "/buscar", "/guardadas"):
+            return RedirectResponse(clean_return, status_code=303)
         return RedirectResponse(_SECTIONS[updated["section"]][0], status_code=303)
 
     @app.post("/avisos/{notice_id}/descartar")
     @app.post("/avisos/{notice_id}/restaurar")
     async def change_discarded(request: Request, notice_id: int):
-        await form(request)
+        fields = await form(request)
         notice = await asyncio.to_thread(get_notice, notice_id)
         if notice["section"] == "historial":
             raise HTTPException(409, "La postulación ya figura en el historial.")
         discarded = request.url.path.endswith("/descartar")
-        try:
-            await asyncio.to_thread(store.set_discarded, notice_id, discarded)
-        except Conflict as exc:
-            return render_notice(request, notice, error=str(exc), status_code=409)
+
+        def synchronize():
+            committed_decision = None
+
+            def plan_decision():
+                nonlocal committed_decision
+                records, error = read_discards_safe(db_path=tracking_db)
+                if records is None:
+                    raise OSError(error)
+                decision = _cit_explore_discard(
+                    notice, records, cit_path=store.path, tracking_db=tracking_db,
+                ) if records else None
+                if "retry_version" in fields or "retry_target" in fields:
+                    if (
+                        decision is None or decision["target_id"] != fields.get("retry_target")
+                        or str(decision["version"]) != fields.get("retry_version")
+                        or decision["discarded"] != discarded
+                    ):
+                        raise RuntimeError("La decisión de Explorar cambió.")
+                    committed_decision = decision
+                elif decision and decision["discarded"] != discarded:
+                    operation_id = new_operation_id()
+
+                    def write_decision():
+                        nonlocal committed_decision
+                        committed_decision = tracking_module().set_discarded(
+                            decision["target_id"], discarded, operation_id=operation_id,
+                            version=decision["version"], db_path=tracking_db,
+                        )
+
+                    return DiscardDecision(
+                        tracking_db or paths()[1], decision["target_id"], operation_id, decision["version"],
+                        write_decision,
+                    )
+                return None
+
+            back = f"/avisos/{notice_id}"
+            try:
+                store.set_discarded(
+                    notice_id, discarded, expected_fingerprint=notice["fingerprint"],
+                    expected_discarded=bool(notice["discarded"]), synchronize=plan_decision,
+                )
+            except Conflict as exc:
+                return discard_problem(str(exc), 409, back=back)
+            except RuntimeError:
+                return discard_problem("Explorar cambió mientras tanto. El aviso CIT sigue igual.", 409, back=back)
+            except (sqlite3.Error, OSError, ValueError):
+                retry_fields = {"csrf": csrf}
+                if committed_decision:
+                    retry_fields.update(
+                        retry_target=committed_decision["target_id"],
+                        retry_version=str(committed_decision["version"]),
+                    )
+                elif "retry_version" in fields:
+                    retry_fields.update(retry_target=fields.get("retry_target", ""), retry_version=fields["retry_version"])
+                message = (
+                    "El cambio se guardó en Explorar. No se pudo confirmar en CIT."
+                    if committed_decision else "No se pudo guardar el cambio. El aviso CIT sigue igual."
+                )
+                return discard_problem(
+                    message, 503, action=request.url.path, fields=retry_fields, back=back,
+                )
+            return None
+
+        error = await asyncio.to_thread(synchronize)
+        if error is not None:
+            return error
+        clean_return = safe_internal_return(fields.get("return_to", ""), "")
+        if clean_return and urlsplit(clean_return).path in ("/inicio", "/buscar", "/guardadas"):
+            return RedirectResponse(strip_fragment(clean_return) if discarded else clean_return, status_code=303)
         if not discarded:
             return RedirectResponse("/descartados", status_code=303)
         return RedirectResponse(_SECTIONS[notice["section"]][0], status_code=303)
@@ -1079,18 +2727,39 @@ def create_app(
         notice = await asyncio.to_thread(get_notice, notice_id)
         if not can_prepare_email(notice):
             raise HTTPException(409, "El aviso cambió o ya tiene una postulación")
+        target_id = values.get("target_id", "")
+        if target_id and not await asyncio.to_thread(
+            _verify_preparar_notice, target_id, notice_id, cit_path=store.path, tracking_db=tracking_db,
+        ):
+            raise HTTPException(409, "El vínculo con el aviso CIT cambió o no es único.")
         profile = select_profile(notice, values.get("profile"))
+        requested_cv_ref = values.get("cv_ref", "").strip()
+        allow_original = _allow_local_original(request, port)
         try:
+            pdf_bytes, resolved_cv_ref = await _resolve_cv_attachment(
+                requested_cv_ref, profile=profile, notice=notice, allow_original=allow_original,
+            )
             sender = sender_address(os.getenv("SMTP_USER"))
             draft = await prepare_draft(
                 notice, name=os.getenv("SENDER_NAME") or CONTACT["nombre"], sender=sender,
                 recipient=values.get("recipient", ""), profile=profile,
                 subject=values.get("subject", ""), body=values.get("body", ""), filename=values.get("filename", ""),
+                pdf_bytes=pdf_bytes, cv_ref=resolved_cv_ref,
             )
             token = await asyncio.to_thread(store.save_draft, notice_id, draft)
-        except (Conflict, CVCompilationError, OSError, ValueError) as exc:
-            message = "No se pudo generar el PDF con Typst." if isinstance(exc, (CVCompilationError, OSError)) else str(exc)
-            return render_notice(request, notice, requested=profile, values=values, error=message, status_code=422)
+        except (Conflict, CVCompilationError, ManagerError, CatalogError, OSError, ValueError) as exc:
+            if isinstance(exc, (CVCompilationError, OSError)):
+                message = (
+                    "No se pudo leer el PDF seleccionado."
+                    if is_local_cv(requested_cv_ref)
+                    else "No se pudo generar el PDF con Typst."
+                )
+            else:
+                message = str(exc)
+            return render_notice(
+                request, notice, requested=profile, values=values, error=message, status_code=422,
+                return_to=safe_internal_return(values.get("return_to", ""), ""),
+            )
         return RedirectResponse(f"/avisos/{notice_id}/previa/{token}", status_code=303)
 
     def get_draft(notice_id: int, token: str):
@@ -1107,8 +2776,14 @@ def create_app(
     @app.get("/avisos/{notice_id}/previa/{token}", response_class=HTMLResponse)
     def preview(request: Request, notice_id: int, token: str):
         notice = get_notice(notice_id)
-        return view(request, "preview.html", notice=notice, draft=get_draft(notice_id, token),
-                    section=notice["section"])
+        draft = get_draft(notice_id, token)
+        draft_cv_ref = (draft["cv_ref"] if "cv_ref" in draft.keys() else "") or ""
+        return view(
+            request, "preview.html", notice=notice, draft=draft,
+            draft_cv_ref=draft_cv_ref,
+            draft_cv_label=_safe_cv_label(draft_cv_ref) if draft_cv_ref else "",
+            section=notice["section"],
+        )
 
     @app.get("/avisos/{notice_id}/previa/{token}/cv")
     def pdf(notice_id: int, token: str):

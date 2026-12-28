@@ -2,12 +2,13 @@
 {% block title %}Configuración{% endblock %}
 {% block crumb %}configuracion{% endblock %}
 {% block content %}
-<div class="hero">
-  {% include "coast.html" %}
-  <div class="eyebrow">// CONFIGURACIÓN</div>
-  <h1>Configuración<em>_</em></h1>
-  <p>Ajustá tu perfil de búsqueda, las fuentes locales y el diagnóstico.</p>
-</div>
+<header class="page-head">
+  <div>
+    <span class="eyebrow">Configuración</span>
+    <h1>Configuración</h1>
+    <p class="page-sub">Ajustá tu perfil de búsqueda, las fuentes locales y el diagnóstico.</p>
+  </div>
+</header>
 
 <nav class="tabs" aria-label="Secciones de Configuración">
   <a href="/configuracion" aria-current="page">Perfil</a>
@@ -101,7 +102,7 @@
   <div class="btn-row">
     <button type="submit"{% if not tracking_available %} disabled{% endif %}>Guardar configuración</button>
     <a class="btn btn-ghost" href="/buscar?sort=score">Ir a Explorar →</a>
-    <span role="status" class="mint" hidden>Guardando…</span>
+    <span role="status" class="quiet" hidden>Guardando…</span>
   </div>
 </form>
 {% endblock %}

@@ -31,12 +31,14 @@ def _seed(tmp_path: Path, *, vacancy_count: int = 2, long_names: bool = False):
                 (now, now),
             )
             role = (
-                "Reposición, orientación y atención integral al público en sucursales de cercanía"
+                "Reposición, orientación y atención integral al público en sucursales de cercanía "
+                + "PuestoSintético" * 10
                 if long_names
                 else "Cajera"
             )
             employer = (
-                "Asociación Regional de Comerciantes Independientes de la Costa Atlántica Unidad 000"
+                "Asociación Regional de Comerciantes Independientes de la Costa Atlántica Unidad 000 "
+                + "EmpresaSintética" * 10
                 if long_names
                 else "Faro Demo"
             )
@@ -148,8 +150,10 @@ def test_unified_six_destination_shell_and_cit_consistency(tmp_path: Path, monke
             assert "Bandeja CIT" not in html.split("</aside>")[0]
             assert "BANDEJA CIT" not in html.split("</aside>")[0]
             assert f'href="{active_href}" aria-current="page"' in html, f"{active_href} not active on {path}"
-            assert 'class="hero"' in html
-            assert 'class="coast"' in html
+            assert 'class="hero"' not in html
+            assert 'class="coast"' not in html
+            assert '<em>_</em>' not in html
+            assert 'class="mascot-svg"' in html
             assert "#ff783e" in html and "#84debd" in html
             assert "Saltar al contenido" in html
             assert 'class="mobile"' in html
@@ -205,6 +209,12 @@ def test_inicio_and_buscar_share_opportunity_ficha_and_simplify_controls(tmp_pat
         assert "compat-pill" in buscar
         assert "La falta de datos no implica rechazo ni probabilidad de selección." in buscar
         assert "Ver diagnóstico →" in buscar or "fuentes#diagnostico" in buscar
+
+        for html in (inicio, buscar):
+            assert html.count('href="#opp-detail-pane" data-skip-pane hidden') == 1
+            assert html.count('id="opp-detail-pane"') == 1
+            assert re.search(r'<aside id="opp-detail-pane"[^>]*tabindex="-1" hidden>', html)
+            assert 'class="opp-head-score"' in html
 
         # Active secondary filter auto-opens Más filtros
         filtered = client.get("/buscar?shift=Parcial").text
@@ -276,9 +286,17 @@ def test_matrix_counts_and_long_names_render_cleanly(tmp_path: Path, monkeypatch
             page2 = client.get("/buscar?page=2").text
             assert "2 / 4" in page2
         elif long_names:
-            text = client.get("/buscar").text
-            assert "Asociación Regional de Comerciantes Independientes" in text
-            assert "opp-title" in text
+            for path in ("/inicio", "/buscar"):
+                page = client.get(path)
+                html = page.template.render({**page.context, "default_city": "Ciudad Sintética"})
+                rail = html.split('<aside class="rail">', 1)[1].split("</aside>", 1)[0]
+                assert ("Ciudad Sintética" in rail) == (path == "/buscar")
+                assert "/configuracion" in _sidebar_links(html)
+                detail_headers = re.findall(r'<header class="opp-detail-head">(.*?)</header>', html, re.S)
+                cit_header = next(header for header in detail_headers if "PuestoSintético" in header)
+                assert "PuestoSintético" * 10 in cit_header
+                assert "EmpresaSintética" * 10 in cit_header
+                assert "Vista completa →</a>" in cit_header
 
 
 def test_standalone_explorar_stays_isolated(tmp_path: Path, monkeypatch):
@@ -337,7 +355,7 @@ def test_opp_quick_save_version_and_state_guards(tmp_path: Path, monkeypatch):
 
 
 def test_inicio_simplification_activas_link_and_reminders_layout(tmp_path: Path, monkeypatch):
-    """Inicio omits obvious copy and duplicate 6-dest links; uses 2-col layout only with reminders."""
+    """Inicio shows one source warning and keeps its split pane with reminders."""
     from jobbot.db import tracking as real_tracking
     from jobbot.search import search as real_search
 
@@ -355,24 +373,67 @@ def test_inicio_simplification_activas_link_and_reminders_layout(tmp_path: Path,
         tail = html.split("Canales y vistas secundarias", 1)[1]
         for main_href in ('href="/inicio"', 'href="/buscar"', 'href="/guardadas"', 'href="/seguimiento"', 'href="/curriculums"', 'href="/configuracion"'):
             assert main_href not in tail
-        # Friendly source notice with folded technical details
-        assert "Ver detalles técnicos" in html
+        assert html.count('class="notice-diag"') == 1
         assert 'href="/fuentes#diagnostico"' in html
+        assert "Resultados posiblemente incompletos" in html
 
-        # With reminder -> 2-column grid-2 appears with Próximas acciones
+        # Reminders follow the same list and detail workspace.
         tid = real_search("cajera", cit_path=cit_db)["items"][0]["target_id"]
         real_tracking.save_tracking(
             tid,
             {"operation_id": "op-rem-311", "kind": "vinculada", "employer": "Faro Demo", "role": "Cajera", "state": "guardada", "reminder": "2027-01-05", "next_action": "Seguimiento"},
         )
         html_rem = client.get("/inicio").text
-        assert '<div class="grid-2">' in html_rem
+        assert html_rem.index('data-detail-pane') < html_rem.index('id="proximas-acciones"')
         assert "Próximas acciones" in html_rem
         assert "2027-01-05" in html_rem
 
         # Seguimiento marks state=activas active
         act = client.get("/seguimiento?state=activas").text
         assert 'href="/seguimiento?state=activas" aria-current="page"' in act
+
+
+@pytest.mark.parametrize(
+    ("warnings", "available", "expected_value", "expected_flag"),
+    [
+        ([], True, "0", ""),
+        (["Una fuente quedó sin lectura."], True, "0", "parcial"),
+        (["No se pudo leer el índice de búsqueda local."], False, "—", "sin dato"),
+        ([], False, "—", "sin dato"),
+    ],
+)
+def test_inicio_distinguishes_zero_partial_and_unavailable(
+    tmp_path, monkeypatch, warnings, available, expected_value, expected_flag,
+):
+    store, cit_db, catalog_db = _seed(tmp_path, vacancy_count=0)
+    monkeypatch.setenv("CIT_DB_PATH", str(cit_db))
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(catalog_db))
+
+    def snapshot(**kwargs):
+        return {
+            "items": [], "jobs": 0, "companies": 0, "sources": 0,
+            "warnings": warnings, "search_available": available, "states": {},
+        }
+
+    monkeypatch.setattr(cit_web, "call_search", snapshot)
+    app = cit_web.create_app(store, frozenset(), port=8766, start_workers=False, tracking_db=catalog_db)
+    with TestClient(app, base_url=ORIGIN) as client:
+        html = client.get("/inicio").text
+    summary = html.split('class="stats-strip"', 1)[1].split("</nav>", 1)[0]
+    new_today = summary.split("Nuevas hoy", 1)[1].split("</a>", 1)[0]
+    assert re.findall(r"<strong[^>]*>([^<]+)</strong>", new_today) == [expected_value]
+    assert re.findall(r'class="stat-flag">([^<]+)</span>', new_today) == ([expected_flag] if expected_flag else [])
+    assert html.count('class="notice-diag"') == int(bool(warnings) or not available)
+    if warnings:
+        assert html.count(warnings[0]) == 1
+        before_notice, notice = html.split('class="notice-details"', 1)
+        assert warnings[0] not in before_notice
+        summary, expanded = notice.split("</summary>", 1)
+        assert 'class="notice-impact"' in summary
+        assert warnings[0] not in summary
+        assert warnings[0] in expanded.split("</details>", 1)[0]
+    if not available and not warnings:
+        assert "Motivo no informado" in html
 
 
 def test_opportunity_card_filters_unsafe_urls_and_contextual_channel_actions(tmp_path: Path, monkeypatch):

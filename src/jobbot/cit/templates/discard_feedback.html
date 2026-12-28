@@ -1,6 +1,6 @@
 {% if discard_notice %}<div class="flash {{ 'err' if discard_error or discard_notice_kind in ('read', 'conflict') else 'ok' }}" role="status">{{ discard_notice }}</div>{% endif %}
 {% if undo %}
-<form method="post" action="/oportunidades/descarte" class="panel btn-row" data-guard-submit aria-label="Deshacer descarte" style="padding:10px 14px;justify-content:space-between">
+<form id="undo-banner" method="post" action="/oportunidades/descarte" class="panel btn-row undo-banner" data-guard-submit aria-label="Deshacer descarte">
   <span>Se descartó la oportunidad. Podés deshacerlo en 30 segundos.</span>
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="intent" value="undo">
@@ -10,6 +10,6 @@
   <input type="hidden" name="version" value="{{ undo.version }}">
   <input type="hidden" name="next" value="{{ undo.next }}">
   <button type="submit" class="btn btn-sm">Deshacer</button>
-  <span role="status" class="mint" hidden>Restaurando…</span>
+  <span role="status" class="quiet" hidden>Restaurando…</span>
 </form>
 {% endif %}

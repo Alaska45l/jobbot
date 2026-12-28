@@ -2,12 +2,13 @@
 {% block title %}Fuentes y diagnóstico{% endblock %}
 {% block crumb %}configuracion / fuentes{% endblock %}
 {% block content %}
-<div class="hero">
-  {% include "coast.html" %}
-  <div class="eyebrow">// CONFIGURACIÓN · FUENTES</div>
-  <h1>Fuentes y diagnóstico<em>_</em></h1>
-  <p>Actualizá copias locales a pedido. Si una fuente falla, se conservan los últimos datos válidos.</p>
-</div>
+<header class="page-head">
+  <div>
+    <span class="eyebrow">Configuración · fuentes</span>
+    <h1>Fuentes y diagnóstico</h1>
+    <p class="page-sub">Actualizá copias locales a pedido. Si una fuente falla, se conservan los últimos datos válidos.</p>
+  </div>
+</header>
 
 <nav class="tabs" aria-label="Secciones de Configuración">
   <a href="/configuracion">Perfil</a>
@@ -25,7 +26,7 @@
     {% for src in enabled %}
       <button type="submit" class="btn-ghost" name="only" value="{{ src }}">{{ 'Importar ATICMA' if src=='ATICMA' else 'Actualizar ' ~ src }}</button>
     {% endfor %}
-    <span role="status" class="mint" hidden>Actualizando fuentes…</span>
+    <span role="status" class="quiet" hidden>Actualizando fuentes…</span>
   </form>
   <p class="quiet" style="margin-top:8px">Habilitadas al iniciar: <strong>{{ enabled|join(' · ') }}</strong></p>
 </section>

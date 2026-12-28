@@ -2,21 +2,29 @@
 {% block title %}Preparar postulación{% endblock %}
 {% block crumb %}preparar{% endblock %}
 {% block content %}
-<div class="hero">
-  {% include "coast.html" %}
-  <div class="eyebrow">// PREPARACIÓN LOCAL</div>
-  <h1>{{ role or employer or 'Preparar postulación' }}<em>_</em></h1>
-  <p>{{ employer or 'Sin empresa informada' }}{% if channel %} · Canal: {{ channel }}{% endif %} · Sin envíos automáticos.</p>
-</div>
+<p style="margin-bottom:10px"><a class="back-link" href="{{ back_url }}">← {{ back_label }}</a></p>
+<header class="page-head">
+  <div>
+    <span class="eyebrow">Preparación local</span>
+    <h1>{{ role or employer or 'Preparar postulación' }}</h1>
+    <p class="page-sub">{{ employer or 'Sin empresa informada' }}{% if channel %} · Canal: {{ channel }}{% endif %} · Sin envíos automáticos.</p>
+  </div>
+</header>
 
+{% if cit_email_mode %}
+<div class="flash ok" role="status">
+  <strong>Preparación con vista previa y confirmación manual.</strong> Esta pantalla nunca envía correos automáticamente: primero generás la vista previa con el PDF elegido y después confirmás el envío por SMTP.
+</div>
+{% else %}
 <div class="flash ok" role="status">
   <strong>Solo preparación local.</strong> Esta pantalla nunca envía correos, mensajes ni formularios, y no marca la vacante como postulada automáticamente.
 </div>
+{% endif %}
 
 {% if notice_id %}
 <div class="flash warn" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
   <span>Este resultado tiene un aviso CIT vinculado (#{{ notice_id }}) con vista previa y confirmación manual.</span>
-  <a class="btn btn-sm" href="/avisos/{{ notice_id }}">Abrir gestión CIT →</a>
+  <a class="btn btn-sm" href="/avisos/{{ notice_id }}{% if return_to %}?return_to={{ return_to|urlencode }}{% endif %}">Abrir gestión CIT →</a>
 </div>
 {% endif %}
 
@@ -24,21 +32,25 @@
   <section class="panel">
     <div class="panel-head">
       <h2>1. CV y vista previa PDF</h2>
+      {% if pdf_url %}
       <div class="btn-row">
         <a class="btn btn-ghost btn-sm" href="{{ pdf_url }}" target="_blank" rel="noopener">Abrir PDF ↗</a>
-        <a class="btn btn-mint btn-sm" href="{{ pdf_url }}&amp;descargar=true">Descargar PDF</a>
+        <a class="btn btn-mint btn-sm" href="{{ pdf_url }}{% if selected_original_pdf %}?{% else %}&amp;{% endif %}descargar=true">Descargar PDF</a>
       </div>
+      {% endif %}
     </div>
+    {% if cv_warning %}<div class="flash warn" role="status">{{ cv_warning }}</div>{% endif %}
     <form method="get" action="/preparar" class="field-grid" style="margin-bottom:10px;align-items:end">
       <input type="hidden" name="target_id" value="{{ target_id }}">
       <input type="hidden" name="role" value="{{ role }}">
       <input type="hidden" name="employer" value="{{ employer }}">
       <input type="hidden" name="channel" value="{{ channel }}">
       <input type="hidden" name="notice_id" value="{{ notice_id or '' }}">
+      {% if return_to %}<input type="hidden" name="return_to" value="{{ return_to }}">{% endif %}
       <label>Perfil de CV
         <select id="prep-profile" name="profile">
-          {% for code, prof in profiles.items() %}
-          <option value="{{ code }}"{% if selected_profile == code %} selected{% endif %}>{{ prof.title }} ({{ code }})</option>
+          {% for opt in cv_options %}
+          <option value="{{ opt.ref }}"{% if selected_profile == opt.ref %} selected{% endif %}>{{ opt.label }}</option>
           {% endfor %}
         </select>
       </label>
@@ -47,16 +59,22 @@
       </div>
     </form>
     <p class="quiet" style="margin-bottom:8px">
-      {{ profiles[selected_profile].title }}
-      {% if profile_configured %}<span class="tag mint">Configurado</span>{% else %}<span class="tag amber">Demo</span>{% endif %}
+      {{ selected_profile_title }}
+      {% if selected_profile_archived %}<span class="tag amber">Archivado</span>{% elif selected_local_cv and profile_configured %}<span class="tag mint">PDF existente</span>{% elif selected_local_cv %}<span class="tag amber">PDF no disponible</span>{% elif profile_configured %}<span class="tag mint">Configurado</span>{% else %}<span class="tag amber">Demo</span>{% endif %}
     </p>
+    {% if selected_profile_archived %}
+    <div class="flash warn" role="alert">
+      Este CV está archivado y no genera nuevas vistas previas. Elegí otro perfil arriba o <a class="link-u" href="/curriculums">restauralo en Mis CV →</a>.
+    </div>
+    {% elif pdf_url and not selected_original_pdf %}
     <details class="disclosure" open style="margin-bottom:0">
       <summary>Vista previa incrustada</summary>
       <div class="disclosure-body">
-        <iframe class="pdf-frame" src="{{ pdf_url }}" title="Vista previa PDF de {{ profiles[selected_profile].title }}"></iframe>
-        <p class="quiet" style="margin-top:6px;font-size:11.5px">En móvil, si no se muestra el visor, usá <a class="mint" href="{{ pdf_url }}" target="_blank" rel="noopener">Abrir PDF ↗</a> o <strong>Descargar PDF</strong>.</p>
+        <iframe class="pdf-frame" src="{{ pdf_url }}" title="Vista previa PDF de {{ selected_profile_title }}"></iframe>
+        <p class="quiet" style="margin-top:6px;font-size:11.5px">En móvil, si no se muestra el visor, usá <a class="link-u" href="{{ pdf_url }}" target="_blank" rel="noopener">Abrir PDF ↗</a> o <strong>Descargar PDF</strong>.</p>
       </div>
     </details>
+    {% endif %}
   </section>
 
   <div>
@@ -64,9 +82,68 @@
       <div class="panel-head"><h2>2. Canal y borrador</h2></div>
       <nav class="tabs" aria-label="Canales de borrador">
         {% for ch in channel_options %}
-        <a href="/preparar?target_id={{ target_id|urlencode }}&amp;role={{ role|urlencode }}&amp;employer={{ employer|urlencode }}&amp;profile={{ selected_profile|urlencode }}&amp;channel={{ ch|urlencode }}&amp;notice_id={{ notice_id or '' }}"{% if active_channel == ch %} aria-current="page"{% endif %}>{{ ch }}</a>
+        <a href="/preparar?target_id={{ target_id|urlencode }}&amp;role={{ role|urlencode }}&amp;employer={{ employer|urlencode }}&amp;profile={{ selected_profile|urlencode }}&amp;channel={{ ch|urlencode }}&amp;notice_id={{ notice_id or '' }}{% if return_to %}&amp;return_to={{ return_to|urlencode }}{% endif %}"{% if active_channel == ch %} aria-current="page"{% endif %}>{{ ch }}</a>
         {% endfor %}
       </nav>
+      {% if cit_email_mode %}
+      <p class="quiet" style="margin-bottom:8px;font-size:12px">
+        Perfil CIT: <strong>{{ profiles[cit_profile].title }}</strong>
+        {% if cit_cv_ref %} · Adjunto PDF: <strong>{{ selected_profile_title }}</strong>{% endif %}
+      </p>
+      {% if cit_profile_mismatch %}
+      <div class="flash warn" role="status">
+        El aviso CIT detectó el perfil <strong>{{ profiles[cit_profile].title }}</strong>.
+        <a class="link-u" href="/preparar?target_id={{ target_id|urlencode }}&amp;role={{ role|urlencode }}&amp;employer={{ employer|urlencode }}&amp;profile={{ cit_profile|urlencode }}&amp;channel=Correo&amp;notice_id={{ notice_id }}{% if return_to %}&amp;return_to={{ return_to|urlencode }}{% endif %}">Cambiar a ese perfil →</a>
+      </div>
+      {% endif %}
+      {% if cit_managed_unavailable %}
+      <div class="flash warn" role="alert">El CV seleccionado ya no está disponible. Elegí otro CV válido arriba antes de previsualizar o confirmar el correo.</div>
+      {% endif %}
+      {% if cit_original_not_local %}
+      <div class="flash warn" role="status">Para adjuntar este PDF original abrí JobBot desde <code>127.0.0.1</code>.</div>
+      {% endif %}
+      {% if not cit_profile_configured %}
+      <div class="flash warn" role="status">Para previsualizar y confirmar el envío por SMTP con CIT, configurá los datos privados del perfil <strong>{{ profiles[cit_profile].title }}</strong>.</div>
+      {% endif %}
+      {% if cit_sender_error %}
+      <div class="flash err" role="alert">{{ cit_sender_error }}</div>
+      {% elif not cit_smtp_ready %}
+      <div class="flash warn" role="status">Falta configurar el correo de salida (SMTP). Podés preparar el borrador y revisar la vista previa.</div>
+      {% endif %}
+      {% if cit_saved_stale %}
+      <div class="flash warn" role="status">El borrador anterior usa otro perfil CIT. Generá una nueva vista previa para actualizarlo.</div>
+      {% endif %}
+      <form action="/avisos/{{ notice_id }}/preparar" method="post" style="display:grid;gap:9px">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="profile" value="{{ cit_profile }}">
+        <input type="hidden" name="cv_ref" value="{{ cit_cv_ref }}">
+        <input type="hidden" name="target_id" value="{{ target_id }}">
+        {% if return_to %}<input type="hidden" name="return_to" value="{{ return_to }}">{% endif %}
+        <label>Destinatario
+          <input required type="email" name="recipient" maxlength="254" value="{{ cit_values.recipient or '' }}">
+        </label>
+        <label>Asunto
+          <input id="draft-subject" required name="subject" maxlength="160" value="{{ cit_values.subject or '' }}">
+        </label>
+        <label>Mensaje (editable)
+          <textarea id="draft-body" required name="body" rows="8" maxlength="10000">{{ cit_values.body or '' }}</textarea>
+        </label>
+        <label>Nombre del PDF
+          <input required name="filename" maxlength="128" value="{{ cit_values.filename or '' }}">
+        </label>
+        <div class="btn-row" style="margin-top:4px">
+          <button type="submit"{% if cit_submit_blocked %} disabled{% endif %}>Previsualizar correo</button>
+          <button type="button" class="btn-ghost" data-copy-target="draft-body" data-copy-status="copy-status">Copiar borrador</button>
+          {% if cit_saved %}
+          <a class="btn btn-ghost btn-sm" href="/avisos/{{ notice_id }}/previa/{{ cit_saved.token }}">Vista previa guardada</a>
+          {% endif %}
+          <span id="copy-status" role="status" class="mint" hidden></span>
+        </div>
+      </form>
+      {% else %}
+      {% if notice_id and active_channel == 'Correo' and cit_email_unavailable_reason %}
+      <p class="quiet" style="margin-bottom:8px;font-size:11.5px">{{ cit_email_unavailable_reason }}</p>
+      {% endif %}
       <label>Asunto / referencia
         <input id="draft-subject" readonly value="{{ draft_subject }}">
       </label>
@@ -77,11 +154,14 @@
         <button type="button" class="btn-mint" data-copy-target="draft-body" data-copy-status="copy-status">Copiar borrador</button>
         <span id="copy-status" role="status" class="mint" hidden></span>
       </div>
+      {% endif %}
     </section>
 
     <section class="panel">
       <div class="panel-head"><h2>3. Registrar seguimiento (manual)</h2></div>
-      {% if tracking_available and target_id %}
+      {% if local_pdf_unavailable %}
+      <p class="quiet">Elegí un CV con PDF disponible para registrar este borrador.</p>
+      {% elif tracking_available and target_id %}
       {% set prep_kind = existing_record.kind if existing_record else ('espontanea' if (target_id.startswith('emp-') or role|lower == 'postulación espontánea') else 'vinculada') %}
       {% set default_prep_state = existing_record.state if (existing_record and existing_record.state in ['por_preparar','postulada','entrevista','rechazada','contratada','archivada']) else 'por_preparar' %}
       {% if existing_record and (existing_record.favorite or existing_record.reminder or existing_record.next_action) %}
@@ -103,7 +183,7 @@
         {% endif %}
         <input type="hidden" name="cv" value="{{ selected_profile }}">
         <input type="hidden" name="channel" value="{{ active_channel }}">
-        <input type="hidden" name="next" value="/seguimiento/detalle?target_id={{ target_id|urlencode }}">
+        <input type="hidden" name="next" value="/seguimiento/detalle?target_id={{ target_id|urlencode }}{% if return_to %}&amp;return_to={{ return_to|urlencode }}{% endif %}">
         {% if existing_version is not none %}<input type="hidden" name="version" value="{{ existing_version }}">{% endif %}
         <div class="field-grid">
           <label>Estado
@@ -125,13 +205,13 @@
         </div>
         <div class="btn-row" style="margin-top:10px">
           <button type="submit">Guardar seguimiento</button>
-          <a class="btn btn-ghost" href="/seguimiento/detalle?target_id={{ target_id|urlencode }}">Ver historial</a>
+          <a class="btn btn-ghost" href="/seguimiento/detalle?target_id={{ target_id|urlencode }}{% if return_to %}&amp;return_to={{ return_to|urlencode }}{% endif %}">Ver historial</a>
         </div>
       </form>
       {% elif not tracking_available %}
       <p class="quiet">Seguimiento local no disponible en este backend.</p>
       {% else %}
-      <p class="quiet">Para guardar este caso, <a class="mint" href="/seguimiento?kind=espontanea&amp;employer={{ employer|urlencode }}">abrí el alta manual en Postulaciones →</a>.</p>
+      <p class="quiet">Para guardar este caso, <a class="link-u" href="/seguimiento?kind=espontanea&amp;employer={{ employer|urlencode }}">abrí el alta manual en Postulaciones →</a>.</p>
       {% endif %}
     </section>
   </div>

@@ -1,0 +1,228 @@
+{% extends "shell.html" %}
+{% from "override_form.html" import override_form %}
+{% block title %}{{ (row.role or row.employer) if found and row else 'Oportunidad no disponible' }}{% endblock %}
+{% block crumb %}oportunidad{% endblock %}
+{% block content %}
+<p style="margin-bottom:10px">
+  <a class="back-link" href="{{ back_url }}">← {{ back_label }}</a>
+</p>
+
+{% if not found or not row %}
+<header class="page-head">
+  <div>
+    <span class="eyebrow">Aviso no disponible</span>
+    <h1>Oportunidad no encontrada</h1>
+    <p class="page-sub">Puede haberse descartado, vencido o salido del índice local.</p>
+  </div>
+</header>
+{% if tracking_error %}<div class="flash warn" role="status">{{ tracking_error }}</div>{% endif %}
+<div class="panel">
+  <p class="quiet" style="margin-bottom:12px">No encontramos este aviso en tus listas activas, descartadas ni en tu seguimiento.</p>
+  <div class="btn-row">
+    <a class="btn btn-sm" href="{{ back_url }}">← {{ back_label }}</a>
+    <a class="btn btn-ghost btn-sm" href="/buscar">Explorar vacantes</a>
+    <a class="btn btn-ghost btn-sm" href="/buscar?discarded=1">Ver descartadas</a>
+  </div>
+</div>
+{% else %}
+{% set tr_state = tr.state if (tr and tr.state is defined and tr.state) else '' %}
+{% set tr_locked = tr_state in ['postulada','entrevista','rechazada','contratada','archivada'] %}
+{% set sc = row.score if row.score is defined else None %}
+{% set rs = row.reasons if (row.reasons is defined and row.reasons) else [] %}
+{% set _reasons = reason_labels or {'cumplido':'Cumplido','incompatible':'No coincide','desconocido':'Sin dato','deseable':'Deseable'} %}
+{% set _states = state_labels or {'nueva':'Nueva','revisada':'Revisada','guardada':'Guardada','por_preparar':'Por preparar','postulada':'Postulada','entrevista':'Entrevista','rechazada':'Rechazada','contratada':'Contratada','archivada':'Archivada'} %}
+{% set age_days = row.days if (row.days is defined and row.days is number) else None %}
+
+{% set _ov = row.override if (row.override is defined and row.override is mapping) else {} %}
+{% set _orig = row.original_fields if (row.original_fields is defined and row.original_fields is mapping) else {} %}
+
+{% if flash_ok %}<div class="flash ok" role="status">{{ flash_ok }}</div>{% endif %}
+{% if override_notice %}<div class="flash {{ 'err' if override_error or override_notice_kind in ('read', 'conflict') else 'ok' }}" role="status">{{ override_notice }}</div>{% endif %}
+{% if tracking_error %}<div class="flash warn" role="status">{{ tracking_error }}</div>{% endif %}
+
+<header class="page-head">
+  <div>
+    <span class="eyebrow">{{ 'Empresa sin vacante' if is_company else 'Ficha de oportunidad' }}</span>
+    <h1>{{ row.role or row.employer }}</h1>
+    <p class="page-sub">
+      {{ row.employer if row.role else 'Sin puesto anunciado' }}
+      · {{ row.location or unknown }}
+      {% if not is_company %} · {{ row.shift or unknown }}{% endif %}
+      {% if age_days is not none %} · {{ 'Hoy' if age_days == 0 else ('Hace 1 día' if age_days == 1 else 'Hace ' ~ age_days ~ ' días') }}{% endif %}
+    </p>
+  </div>
+  <div class="btn-row">
+    {% if sc is number %}
+    <span class="compat-pill{% if sc >= 70 %} high{% endif %}" title="Compatibilidad estimada">{{ sc|int }}/100</span>
+    {% endif %}
+    {% if tr_state %}<span class="tag mint">● {{ _states.get(tr_state, tr_state) }}</span>{% endif %}
+    {% if tr and tr.favorite %}<span class="tag orange">★ Favorita</span>{% endif %}
+    {% if row.status == 'Vencida' %}<span class="tag red">▲ Vencida</span>{% endif %}
+    {% if row.discarded %}<span class="tag amber">■ Descartada</span>{% endif %}
+    {% if _ov %}<span class="edited-mark" style="align-self:center;font-size:11.5px">Editado manualmente</span>{% endif %}
+  </div>
+</header>
+
+<div class="detail-grid">
+  <div>
+    <section class="panel opp-section">
+      <div class="panel-head"><h2>Condiciones</h2></div>
+      <dl class="facts">
+        <dt>Localidad</dt><dd>{{ row.location or unknown }}{% if 'location' in _orig %} <small class="quiet">(orig.: {{ _orig.location or unknown }})</small>{% endif %}</dd>
+        {% if not is_company %}<dt>Jornada</dt><dd>{{ row.shift or unknown }}{% if 'shift' in _orig %} <small class="quiet">(orig.: {{ _orig.shift or unknown }})</small>{% endif %}</dd>{% endif %}
+        <dt>Estado</dt><dd>{{ row.status if row.role else 'Empresa sin vacante' }}</dd>
+        <dt>Publicado</dt><dd>{{ row.published or unknown }}</dd>
+        {% if row.detected %}<dt>Detectado</dt><dd>{{ row.detected }}</dd>{% endif %}
+        {% if row.modality %}<dt>Modalidad</dt><dd>{{ row.modality }}{% if 'modality' in _orig %} <small class="quiet">(orig.: {{ _orig.modality or unknown }})</small>{% endif %}</dd>{% endif %}
+        {% if row.until %}<dt>Vence</dt><dd>{{ row.until }}{% if 'until' in _orig %} <small class="quiet">(orig.: {{ _orig.until or unknown }})</small>{% endif %}</dd>{% endif %}
+        <dt>Fuentes</dt><dd>{{ (row.sources or [])|join(' + ') or unknown }}</dd>
+        <dt>Canales</dt><dd>{{ (row.channels or [])|join(' · ') or unknown }}{% if 'channels' in _orig %} <small class="quiet">(orig.: {{ _orig.channels|join(' · ') or unknown }})</small>{% endif %}</dd>
+        {% if row.role and row.profile %}<dt>CV sugerido</dt><dd>{{ cv_labels.get(row.profile, row.profile|replace("CV_", "")|replace("_", " ")) }}</dd>{% endif %}
+      </dl>
+      {% for condition in row.conditions or [] %}<p class="quiet">{{ condition }}</p>{% endfor %}
+    </section>
+
+    <section class="panel opp-section">
+      <div class="panel-head"><h2>Descripción</h2></div>
+      {% set ns = namespace(found=false) %}
+      {% for item in row.origins or [] %}
+        {% if item.evidence %}
+          {% set ns.found = true %}
+          <p class="preserve">{{ item.evidence }}</p>
+        {% endif %}
+      {% endfor %}
+      {% if not ns.found %}<p class="quiet">Sin descripción disponible en esta fuente.</p>{% endif %}
+    </section>
+
+    {% set ov_reqs = row.requirements_override if (row.requirements_override is defined and row.requirements_override) else [] %}
+    {% if ov_reqs %}
+    <section class="panel opp-section">
+      <div class="panel-head"><h2>Requisitos</h2><span class="edited-mark">Editado manualmente</span></div>
+      <ul>{% for req in ov_reqs %}<li>{{ req }}</li>{% endfor %}</ul>
+      {% if _orig.get('requirements') %}<p class="quiet" style="font-size:11.5px;margin-top:6px">Original: {{ _orig.get('requirements')|join(' · ') }}</p>{% endif %}
+    </section>
+    {% else %}
+    {% set rns = namespace(items=[]) %}
+    {% for item in row.origins or [] %}
+      {% for req in item.requirements or [] %}
+        {% if req and req not in rns.items %}{% set rns.items = rns.items + [req] %}{% endif %}
+      {% endfor %}
+    {% endfor %}
+    {% if rns.items %}
+    <section class="panel opp-section">
+      <div class="panel-head"><h2>Requisitos</h2></div>
+      <ul>{% for req in rns.items %}<li>{{ req }}</li>{% endfor %}</ul>
+    </section>
+    {% endif %}
+    {% endif %}
+
+    {% if rs or row.uncertain_title %}
+    <details class="disclosure">
+      <summary>Compatibilidad{% if sc is number %} · {{ sc|int }}/100{% endif %}</summary>
+      <div class="disclosure-body">
+        <p class="quiet" style="margin-bottom:8px;font-size:11.5px">El puntaje compara el aviso con tus preferencias. No predice si te van a contratar. La falta de datos no implica rechazo ni probabilidad de selección.</p>
+        {% if row.uncertain_title %}<p>Revisá el puesto en el aviso original. Omitimos el puntaje porque la lectura es incierta.</p>{% endif %}
+        {% if rs %}
+        <ul class="reasons">
+          {% for reason in rs %}
+          {% set rstatus = reason.status|default('desconocido') %}
+          <li>
+            <span class="pill {{ rstatus }}">{{ _reasons.get(rstatus, rstatus) }}</span>
+            <strong>{{ reason.criterion|default('') }}</strong>
+            <span>{{ reason.detail|default('') }}</span>
+          </li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+      </div>
+    </details>
+    {% endif %}
+  </div>
+
+  <div>
+    <section class="panel opp-section">
+      <div class="panel-head"><h2>Acciones</h2></div>
+      <div class="btn-row">
+        {% if not is_company %}
+          <a class="btn{% if tr_locked %} btn-ghost{% endif %} btn-sm" href="/preparar?target_id={{ target_id|urlencode }}&amp;role={{ (row.role or '')|urlencode }}&amp;employer={{ (row.employer or '')|urlencode }}&amp;channel={{ (row.channels[0] if row.channels else '')|urlencode }}&amp;profile={{ (row.profile if row.profile and row.profile != 'Elegir manualmente' else '')|urlencode }}&amp;notice_id={{ row.notice_id or '' }}&amp;return_to={{ detail_return_url|urlencode }}">Preparar postulación →</a>
+        {% else %}
+          <a class="btn btn-sm" href="/seguimiento?kind=espontanea&amp;employer={{ (row.employer or '')|urlencode }}&amp;return_to={{ detail_return_url|urlencode }}">Registrar espontánea →</a>
+          <a class="btn btn-ghost btn-sm" href="/preparar?target_id={{ target_id|urlencode }}&amp;role=&amp;employer={{ (row.employer or '')|urlencode }}&amp;channel={{ (row.channels[0] if row.channels else '')|urlencode }}&amp;return_to={{ detail_return_url|urlencode }}">Preparar CV</a>
+        {% endif %}
+        <a class="btn{% if not tr_locked %} btn-ghost{% endif %} btn-sm" href="/seguimiento/detalle?target_id={{ target_id|urlencode }}&amp;return_to={{ detail_return_url|urlencode }}">Ver seguimiento e historial →</a>
+      </div>
+
+      {% for item in row.origins or [] %}
+      <div class="origin-card" style="margin-top:8px">
+        <div><strong>{{ item.source }}</strong> · {{ item.reference or 'Sin referencia' }}</div>
+        <div class="origin-links">
+          {% if sections and item.notice_id %}<a href="/avisos/{{ item.notice_id }}?return_to={{ detail_return_url|urlencode }}">Gestionar aviso →</a>{% endif %}
+          {% for href in [item.url, item.form] + (item.other_urls or []) %}
+            {% if href and (href.startswith('https://') or href.startswith('http://')) %}<a href="{{ href }}" target="_blank" rel="noopener noreferrer">{{ 'Formulario externo' if href==item.form else 'Origen externo' }} ↗</a>{% endif %}
+          {% endfor %}
+        </div>
+      </div>
+      {% endfor %}
+
+      {% if row.discard_available %}
+      <form method="post" action="/oportunidades/descarte" class="btn-row" style="margin-top:8px" data-guard-submit>
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="operation_id" value="{{ op_id }}">
+        <input type="hidden" name="target_id" value="{{ target_id }}">
+        <input type="hidden" name="version" value="{{ row.discard_version|default(0, true) }}">
+        <input type="hidden" name="intent" value="{{ 'restore' if row.discarded else 'discard' }}">
+        <input type="hidden" name="next" value="{{ back_url }}">
+        <button type="submit" class="btn btn-ghost btn-sm">{{ 'Restaurar oportunidad' if row.discarded else 'Descartar oportunidad' }}</button>
+        <span role="status" class="quiet" hidden>{{ 'Restaurando…' if row.discarded else 'Descartando…' }}</span>
+      </form>
+      {% endif %}
+    </section>
+
+    {% if row.override_available is defined and row.override_available %}
+    <section class="panel">
+      {{ override_form(row, target_id, csrf, op_id_factory, detail_return_url, is_company=is_company, shift_options=shift_options, modality_options=modality_options, channel_options=channel_options) }}
+    </section>
+    {% endif %}
+
+    {% if tracking_available %}
+    <section class="panel">
+      <div class="panel-head"><h2>Guardar seguimiento rápido</h2></div>
+      <form method="post" action="/seguimiento" class="field-grid" data-guard-submit>
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="operation_id" value="{{ op_id }}">
+        <input type="hidden" name="target_id" value="{{ target_id }}">
+        {% if not tr %}
+        <input type="hidden" name="kind" value="{{ 'espontanea' if (is_company or target_id.startswith('emp-')) else 'vinculada' }}">
+        <input type="hidden" name="employer" value="{{ row.employer or '' }}">
+        <input type="hidden" name="role" value="{{ '' if (is_company or target_id.startswith('emp-')) else (row.role or '') }}">
+        {% endif %}
+        <input type="hidden" name="next" value="{{ detail_return_url }}">
+        <input type="hidden" name="version" value="{{ tr.version if (tr and tr.version is defined and tr.version is not none) else 0 }}">
+        {% if tr_locked %}
+          <div class="span-2"><small>Estado actual</small> <span class="tag mint">● {{ _states.get(tr_state, tr_state) }}</span></div>
+        {% else %}
+        <input type="hidden" name="edit_state" value="1">
+        <label class="span-2">Estado
+          <select name="state">
+            {% for st in tracking_states %}{% if st not in ['postulada','entrevista','rechazada','contratada','archivada'] %}
+            <option value="{{ st }}"{% if tr and tr.state==st %} selected{% elif (not tr) and st=='guardada' %} selected{% endif %}>{{ _states[st] }}</option>
+            {% endif %}{% endfor %}
+          </select>
+        </label>
+        {% endif %}
+        <label class="span-2">Nota rápida
+          <textarea name="notes" rows="3" maxlength="8000" placeholder="Opcional">{{ tr.notes if tr and tr.notes else '' }}</textarea>
+        </label>
+        <input type="hidden" name="favorite" value="0">
+        <label class="check-inline span-2"><input type="checkbox" name="favorite" value="1"{% if tr and tr.favorite %} checked{% endif %}> Marcar como favorita</label>
+        <div class="btn-row span-2">
+          <button type="submit" class="btn-mint btn-sm">Guardar cambios</button>
+          <span role="status" class="quiet" hidden>Guardando…</span>
+        </div>
+      </form>
+    </section>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+{% endblock %}

@@ -59,6 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cit-auto", action="store_true", help="Autorizar envíos CIT para los perfiles CIT_AUTO_PROFILES")
     parser.add_argument("--cit-port", type=int, default=8765, help="Puerto local de la bandeja CIT")
     parser.add_argument("--sin-trabajadores", action="store_true", help="Abrir la bandeja CIT integrada sin sincronización ni envío en segundo plano")
+    parser.add_argument("--despacho-manual", action="store_true", help="Con --sin-trabajadores, despachar únicamente confirmaciones manuales sin colector ni envíos automáticos")
     parser.add_argument("--forzar-rescraping", action="store_true", help="Volver a consultar sitios aunque su evaluación sea reciente")
     parser.add_argument("--aticma-file", metavar="ARCHIVO", help="Directorio ATICMA en Markdown con bloque JSON o JSON directo; también ATICMA_FILE")
     return parser
@@ -76,6 +77,8 @@ def validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> 
         parser.error("--confirmar requiere --enviar")
     if args.sin_trabajadores and not args.cit_serve:
         parser.error("--sin-trabajadores requiere --cit-serve")
+    if args.despacho_manual and not (args.cit_serve and args.sin_trabajadores):
+        parser.error("--despacho-manual requiere --cit-serve y --sin-trabajadores")
     if args.cit_auto and (not cit or args.dry_run or args.sin_trabajadores):
         parser.error("--cit-auto requiere un modo CIT y es incompatible con --dry-run y --sin-trabajadores")
     if args.aticma_file is not None and not args.aticma:

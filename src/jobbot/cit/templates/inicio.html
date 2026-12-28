@@ -2,16 +2,14 @@
 {% from "opportunity_card.html" import opportunity_card %}
 {% block title %}Inicio{% endblock %}
 {% block crumb %}inicio{% endblock %}
+{% block bar_status %}<span class="status-dot">■ Modo local</span>{% endblock %}
 {% block content %}
 {% include "discard_feedback.html" %}
+{% if override_notice %}<div class="flash {{ 'err' if override_error or override_notice_kind in ('read', 'conflict') else 'ok' }}" role="status">{{ override_notice }}</div>{% endif %}
 {% if flash_ok %}<div class="flash ok" role="status">{{ flash_ok }}</div>{% endif %}
-<div class="hero">
-  {% include "coast.html" %}
-  <div class="eyebrow">// {{ default_city|upper }}</div>
-  <h1>Inicio<em>_</em></h1>
-</div>
 
-<form class="panel" method="get" action="/buscar" style="padding:12px 14px">
+<h1 class="opp-toggle-sr">Inicio</h1>
+<form class="panel search-panel" method="get" action="/buscar" aria-label="Buscar oportunidades">
   <div class="search-bar">
     <label>¿Qué trabajo buscás?
       <input type="search" name="q" placeholder="Caja, reposición" maxlength="240">
@@ -24,34 +22,91 @@
   </div>
 </form>
 
-<div class="stats-4">
-  <a class="stat" href="/buscar?sort=date"><span>Nuevas hoy</span><strong>{{ new_today }}</strong></a>
-  <a class="stat" href="/guardadas"><span>Guardadas</span><strong class="orange">{{ saved_count }}</strong></a>
-  <a class="stat" href="/seguimiento?state=activas"><span>Postulaciones activas</span><strong class="mint">{{ applied_count }}</strong></a>
-  <a class="stat" href="/seguimiento?state=entrevista"><span>Entrevistas</span><strong>{{ interviews }}</strong></a>
-</div>
+{% set _tr_ok = tracking_available|default(false) %}
+{% set _search_ok = search_available if search_available is defined else true %}
+{% set _warn_list = warnings|default([]) %}
+{% set _has_warn = _warn_list|length > 0 %}
+{% set _new_today = new_today if (new_today is defined) else None %}
+<nav class="stats-strip" aria-label="Resumen de estado">
+  <a class="stat" href="/buscar?sort=date">
+    <span class="stat-label">Nuevas hoy</span>
+    <span class="stat-val">
+      {% if _new_today is none or (not _search_ok) or (not _tr_ok) %}
+        <strong class="missing" title="Sin lectura completa de búsqueda o seguimiento">—</strong>
+        <span class="stat-flag">sin dato</span>
+      {% elif _has_warn %}
+        <strong class="missing" title="Hay avisos de fuentes; el conteo puede estar incompleto">{{ _new_today }}</strong>
+        <span class="stat-flag">parcial</span>
+      {% else %}
+        <strong>{{ _new_today }}</strong>
+      {% endif %}
+    </span>
+  </a>
+  <a class="stat" href="/guardadas">
+    <span class="stat-label">Guardadas</span>
+    <span class="stat-val">
+      {% if _tr_ok %}<strong>{{ saved_count }}</strong>{% else %}<strong class="missing" title="Sin lectura de seguimiento local">—</strong><span class="stat-flag">sin dato</span>{% endif %}
+    </span>
+  </a>
+  <a class="stat" href="/seguimiento?state=activas">
+    <span class="stat-label">Postulaciones activas</span>
+    <span class="stat-val">
+      {% if _tr_ok %}<strong>{{ applied_count }}</strong>{% else %}<strong class="missing" title="Sin lectura de seguimiento local">—</strong><span class="stat-flag">sin dato</span>{% endif %}
+    </span>
+  </a>
+  <a class="stat" href="/seguimiento?state=entrevista">
+    <span class="stat-label">Entrevistas</span>
+    <span class="stat-val">
+      {% if _tr_ok %}<strong>{{ interviews }}</strong>{% else %}<strong class="missing" title="Sin lectura de seguimiento local">—</strong><span class="stat-flag">sin dato</span>{% endif %}
+    </span>
+  </a>
+</nav>
 
-{% if tracking_error %}
-<div class="flash err" role="alert">{{ tracking_error }}</div>
-{% endif %}
-{% if warnings %}
-<div class="flash warn" role="status">
-  <div style="display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;justify-content:space-between">
-    <span>{{ 'Aviso de fuentes' if warnings|length == 1 else warnings|length ~ ' avisos sobre tus fuentes.' }}</span>
-    <a class="mint" href="/fuentes#diagnostico">Ver diagnóstico →</a>
-  </div>
-
-</div>
-{% endif %}
-
-<div{% if reminders %} class="grid-2"{% endif %}>
-  <section style="min-width:0">
-    <div class="panel-head">
-      <h2>Vacantes prioritarias<em>_</em></h2>
-      <a class="mint" href="/buscar?sort=score">Explorar todas →</a>
+{% if tracking_error or _has_warn or (not _search_ok) %}
+{% set _reason_count = (1 if tracking_error else 0) + (_warn_list|reject('equalto', tracking_error|default(''))|list|length) %}
+<div class="flash {{ 'err' if (tracking_error or not _search_ok) else 'warn' }} notice-box notice-compact" role="{{ 'alert' if (tracking_error or not _search_ok) else 'status' }}">
+  <details class="notice-details">
+    <summary class="notice-summary">
+      <span class="notice-impact">▲ {% if (not _search_ok) and tracking_error %}Sin índice ni seguimiento local.{% elif not _search_ok %}Sin índice local («Nuevas hoy» = «—»).{% elif tracking_error and _has_warn %}Sin seguimiento y avisos en fuentes.{% elif tracking_error %}Sin seguimiento local (contadores = «—»).{% else %}Resultados posiblemente incompletos ({{ _warn_list|length }} aviso{{ 's' if _warn_list|length != 1 else '' }}).{% endif %}</span>
+      <span class="notice-toggle-hint">Causas</span>
+    </summary>
+    <div class="notice-details-body">
+      {% if _reason_count > 0 %}
+      <ul class="notice-reasons">
+        {% if tracking_error %}<li>{{ tracking_error }}</li>{% endif %}
+        {% for w in _warn_list %}
+          {% if w != tracking_error %}<li>{{ w }}</li>{% endif %}
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="quiet">Motivo no informado.</p>
+      {% endif %}
+      <a class="notice-diag" href="/fuentes#diagnostico">Ver diagnóstico →</a>
     </div>
-    {% if top_items %}
+  </details>
+</div>
+{% endif %}
+
+<section class="inicio-top-section" style="min-width:0">
+  <div class="panel-head inicio-list-title">
+    <h2>Vacantes prioritarias</h2>
+    <div class="btn-row" style="gap:10px">
+      {% if reminders %}
+        <a class="link-u rem-link" href="#proximas-acciones">Próximas acciones ({{ reminder_count|default(reminders|length) }}) ↓</a>
+      {% endif %}
+      <a class="link-u" href="/buscar?sort=score">Explorar todas →</a>
+    </div>
+  </div>
+  {% if top_items %}
+  <div id="missing-anchor-note" class="flash warn" role="status" hidden>Este aviso ya no figura en esta vista (pudo haberse descartado, filtrado o cambiado de página).</div>
+  <div class="opp-split" data-split-root>
+    <a class="skip-pane-link" href="#opp-detail-pane" data-skip-pane hidden>Ir al detalle de la oportunidad seleccionada</a>
     <div class="opp-list">
+      <div class="opp-list-head" aria-hidden="true">
+        <span>Puesto · empresa · condiciones</span>
+        <span class="opp-head-score">Puntaje</span>
+        <span class="opp-head-action">Acción</span>
+      </div>
       {% for item in top_items %}
         {{ opportunity_card(
           item,
@@ -67,40 +122,47 @@
           state_labels=state_labels,
           reason_labels=reason_labels,
           tracking_states=tracking_states|default(None),
+          shift_options=shift_options|default(None),
+          modality_options=modality_options|default(None),
+          channel_options=channel_options|default(None),
           index=loop.index
         ) }}
       {% endfor %}
     </div>
-    {% else %}
-    <div class="panel empty">
-      <h3>Sin vacantes locales todavía</h3>
-      <p>Revisá tus fuentes o cambiá la localidad en Configuración.</p>
-      <a class="btn btn-sm" href="/fuentes">Ir a Fuentes →</a>
-    </div>
-    {% endif %}
-  </section>
-
-  {% if reminders %}
-  <aside class="panel flush" aria-label="Próximas acciones" style="min-width:0">
-    <div class="panel-head">
-      <h2>Próximas acciones ({{ reminder_count|default(reminders|length) }})</h2>
-      <a class="mint" href="/seguimiento">Ver todas →</a>
-    </div>
-    {% for rec in reminders %}
-    <div class="list-row" data-nav-item tabindex="0">
-      <div>
-        <strong>{{ rec.role or rec.employer or 'Seguimiento' }}</strong>
-        <small style="display:block">{{ rec.employer or unknown }} · {{ rec.next_action or state_labels.get(rec.state, rec.state) }}</small>
-      </div>
-      <div class="btn-row">
-        <span class="tag {{ 'red' if rec.overdue else 'amber' }}">{{ rec.reminder }}</span>
-        <a class="btn btn-ghost btn-sm" href="/seguimiento/detalle?target_id={{ (rec.target_id or '')|urlencode }}">Abrir</a>
-      </div>
-    </div>
-    {% endfor %}
-  </aside>
+    <aside id="opp-detail-pane" class="opp-detail-pane" aria-label="Detalle de la oportunidad" data-detail-pane tabindex="-1" hidden>
+      <p class="quiet opp-detail-empty">Elegí una oportunidad de la lista para ver puesto, condiciones, descripción y acciones.</p>
+    </aside>
+  </div>
+  {% else %}
+  <div class="panel empty">
+    <h3>Sin vacantes locales todavía</h3>
+    <p>Revisá tus fuentes o cambiá la localidad en Configuración.</p>
+    <a class="btn btn-sm" href="/fuentes">Ir a Fuentes →</a>
+  </div>
   {% endif %}
-</div>
+</section>
+
+{% if reminders %}
+<aside id="proximas-acciones" class="panel flush reminders-section" aria-label="Próximas acciones">
+  <div class="panel-head">
+    <h2>Próximas acciones ({{ reminder_count|default(reminders|length) }})</h2>
+    <a class="link-u" href="/seguimiento">Ver todas →</a>
+  </div>
+  {% for rec in reminders %}
+  {% set rem_id = card_anchor(rec.target_id) if card_anchor is defined else '' %}
+  <div class="list-row" id="rem-{{ rem_id or loop.index }}" data-nav-item tabindex="0">
+    <div>
+      <strong>{{ rec.role or rec.employer or 'Seguimiento' }}</strong>
+      <small style="display:block">{{ rec.employer or unknown }} · {{ rec.next_action or state_labels.get(rec.state, rec.state) }}</small>
+    </div>
+    <div class="btn-row">
+      <span class="tag {{ 'red' if rec.overdue else 'amber' }}">{{ '▲ ' if rec.overdue else '◷ ' }}{{ rec.reminder }}</span>
+      <a class="btn btn-ghost btn-sm" href="/seguimiento/detalle?target_id={{ (rec.target_id or '')|urlencode }}&amp;return_to={{ ('/inicio#rem-' ~ (rem_id or loop.index))|urlencode }}">Abrir</a>
+    </div>
+  </div>
+  {% endfor %}
+</aside>
+{% endif %}
 
 <details class="disclosure quiet-bar">
   <summary>Canales y vistas secundarias</summary>
@@ -113,15 +175,5 @@
     <a class="btn btn-ghost btn-sm" href="/historial">Historial</a>
     <a class="btn btn-ghost btn-sm" href="/descartados">Descartados</a>
   </div>
-{% if warnings %}
-  <details class="disclosure" style="margin:8px 0 0;background:transparent">
-    <summary>Ver detalles técnicos</summary>
-    <div class="disclosure-body">
-      <ul style="display:grid;gap:4px">
-        {% for w in warnings %}<li>{{ w }}</li>{% endfor %}
-      </ul>
-    </div>
-  </details>
-  {% endif %}
 </details>
 {% endblock %}

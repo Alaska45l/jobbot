@@ -1,4 +1,5 @@
 <form class="profile-picker" action="/avisos/{{ notice.id }}" method="get">
+  {% if return_to %}<input type="hidden" name="return_to" value="{{ return_to }}">{% endif %}
   <label>Perfil de CV
     <select name="perfil">
       {% for code, profile in profiles.items() %}

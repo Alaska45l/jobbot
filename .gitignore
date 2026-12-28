@@ -23,6 +23,7 @@ CV_Prueba_Visual.pdf
 
 # Datos privados y artefactos generados
 .jobbot/
+.jobbot-cv/
 .venv/
 *.egg-info/
 backups/*.db*

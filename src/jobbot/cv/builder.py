@@ -135,10 +135,13 @@ def _format_sections(
     target: str,
     render_text: Callable[[str], str] = _typst_text,
     priority: tuple[str, ...] = (),
+    *,
+    include_security_note: bool = True,
 ) -> str:
     skills = profile.skills
     if (
-        profile.code == DEFAULT_PROFILE
+        include_security_note
+        and profile.code == DEFAULT_PROFILE
         and profiles.REPORTE_RESPONSABLE_REFERENCIA
         and re.search(r"\b(seguridad|security|control de accesos|permisos)\b",
                       " ".join([*keywords, target]), re.IGNORECASE)
@@ -165,12 +168,13 @@ def _format_sections(
     return "\n\n".join(blocks)
 
 
-def _contact_links(profile: CVProfile) -> str:
+def _contact_links(profile: CVProfile, contact: dict[str, str] | None = None) -> str:
+    data = CONTACT if contact is None else contact
     links = []
-    if profile.show_portfolio:
-        links.append((f"https://{CONTACT['portfolio']}", CONTACT["portfolio"]))
-    if profile.show_github:
-        links.append((f"https://{CONTACT['github']}", CONTACT["github"]))
+    if profile.show_portfolio and data.get("portfolio"):
+        links.append((f"https://{data['portfolio']}", data["portfolio"]))
+    if profile.show_github and data.get("github"):
+        links.append((f"https://{data['github']}", data["github"]))
     items = " ".join(
         f"({_typst_string(url)}, {_typst_string(label)})," for url, label in links
     )
@@ -196,16 +200,29 @@ async def compilar_cv_dinamico(
     parrafo_empresa: str = "",
     *,
     priorizar_requisitos: bool = False,
+    render_data: dict | None = None,
 ) -> bytes:
+    if render_data is not None:
+        if (
+            not isinstance(render_data, dict)
+            or not isinstance(render_data.get("contact"), dict)
+            or not isinstance(render_data.get("profile"), CVProfile)
+        ):
+            raise CVCompilationError("Los datos de renderizado del CV son inválidos.")
+        contact = render_data["contact"]
+        profile = render_data["profile"]
+        is_demo = False
+        await _verificar_typst()
+    else:
+        if perfil_cv not in PROFILES and perfil_cv not in profiles.PROFILE_ALIASES:
+            raise CVCompilationError("El código de perfil no existe. Revisá el catálogo de CV.")
+        await _verificar_typst()
+        contact = CONTACT
+        profile = get_profile(perfil_cv)
+        is_demo = not profiles.perfil_configurado(profile.code)
 
-    if perfil_cv not in PROFILES and perfil_cv not in profiles.PROFILE_ALIASES:
-        raise CVCompilationError("El código de perfil no existe. Revisá el catálogo de CV.")
-    await _verificar_typst()
-
-    profile = get_profile(perfil_cv)
-    is_demo = not profiles.perfil_configurado(profile.code)
     photo_path = None
-    if profile.show_photo and not is_demo:
+    if profile.show_photo and not is_demo and render_data is None:
         custom_photo = os.getenv("JOBBOT_CANDIDATE_PHOTO")
         if custom_photo:
             photo_path = Path(custom_photo).expanduser()
@@ -216,15 +233,16 @@ async def compilar_cv_dinamico(
             ), None)
 
     carnet = ""
-    expires = profiles.CARNET_MANIPULACION_VENCE
-    if profile.food_handling and expires and expires >= date.today():
-        carnet = profiles.CARNET_MANIPULACION
+    if render_data is None:
+        expires = profiles.CARNET_MANIPULACION_VENCE
+        if profile.food_handling and expires and expires >= date.today():
+            carnet = profiles.CARNET_MANIPULACION
 
     priority = tuple(keywords) if priorizar_requisitos else ()
     target_label = ""
     if priorizar_requisitos and normalizar_senal(puesto_objetivo) != normalizar_senal(profile.title):
         target_label = puesto_objetivo
-    email = CONTACT["email"]
+    email = contact["email"]
     render_text = _emphasize_keywords(profile.emphasis)
     try:
         template_raw = await asyncio.to_thread(TEMPLATE_PATH.read_text, "utf-8")
@@ -233,19 +251,22 @@ async def compilar_cv_dinamico(
     template_renderizado = _render_markers(
         template_raw,
         {
-            "DOCUMENT_TITLE": _typst_string(f"{CONTACT['nombre']} - {profile.title}"),
-            "NOMBRE": _typst_string(CONTACT["nombre"]),
+            "DOCUMENT_TITLE": _typst_string(f"{contact['nombre']} - {profile.title}"),
+            "NOMBRE": _typst_string(contact["nombre"]),
             "TITULO": _typst_string(profile.title),
-            "UBICACION": _typst_string(CONTACT["ubicacion"]),
+            "UBICACION": _typst_string(contact["ubicacion"]),
             "EMAIL_TEXT": _typst_string(email),
             "EMAIL_URI": _typst_string(f"mailto:{quote(email, safe='@+')}"),
-            "TELEFONO": _typst_string(CONTACT["telefono"]),
-            "WEB_LINKS": _contact_links(profile),
+            "TELEFONO": _typst_string(contact["telefono"]),
+            "WEB_LINKS": _contact_links(profile, contact),
             "FOTO": _typst_string(photo_path.name) if photo_path else "none",
             "ACCENT": _typst_string(profile.accent),
             "CARNET": _typst_string(carnet),
             "SUMMARY": render_text(profile.summary),
-            "SECTIONS": _format_sections(profile, keywords, puesto_objetivo, render_text, priority),
+            "SECTIONS": _format_sections(
+                profile, keywords, puesto_objetivo, render_text, priority,
+                include_security_note=render_data is None,
+            ),
             "PUESTO_OBJETIVO": _typst_string(target_label),
             "DEMO": "true" if is_demo else "false",
         },

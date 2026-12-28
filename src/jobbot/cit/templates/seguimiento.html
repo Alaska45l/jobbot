@@ -3,11 +3,13 @@
 {% block crumb %}postulaciones{% endblock %}
 {% block content %}
 {% set open_manual = flash_err or conflict_record or draft.employer %}
-<div class="hero">
-  {% include "coast.html" %}
-  <div class="eyebrow">// POSTULACIONES</div>
-  <h1>Postulaciones<em>_</em></h1>
-</div>
+{% if back_url %}<p style="margin-bottom:10px"><a class="back-link" href="{{ back_url }}">← {{ back_label }}</a></p>{% endif %}
+<header class="page-head">
+  <div>
+    <span class="eyebrow">Postulaciones</span>
+    <h1>Postulaciones</h1>
+  </div>
+</header>
 
 {% if flash_ok %}<div class="flash ok" role="status">{{ flash_ok }}</div>{% endif %}
 {% if flash_err %}<div class="flash err" role="alert">{{ flash_err }}</div>{% endif %}
@@ -15,7 +17,7 @@
 <div class="flash warn" role="alert">
   <strong>Conflicto de edición.</strong> El registro cambió mientras editabas. Último estado guardado:
   {{ state_labels.get(conflict_record.state, conflict_record.state) }} (v{{ conflict_record.version }}).
-  <a class="mint" href="/seguimiento/detalle?target_id={{ (conflict_record.target_id or '')|urlencode }}">Recargar detalle →</a>
+  <a class="link-u" href="/seguimiento/detalle?target_id={{ (conflict_record.target_id or '')|urlencode }}">Recargar detalle →</a>
 </div>
 {% endif %}
 {% if tracking_error %}<div class="flash warn" role="status">{{ tracking_error }}</div>{% endif %}
@@ -55,7 +57,7 @@
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="hidden" name="operation_id" value="{{ draft.operation_id }}">
       <input type="hidden" name="target_id" value="">
-      <input type="hidden" name="next" value="/seguimiento">
+      <input type="hidden" name="next" value="{{ return_to or '/seguimiento' }}">
       <div class="field-grid">
         <label>Tipo
           <select name="kind">
@@ -90,8 +92,8 @@
         <label>CV utilizado
           <select name="cv">
             <option value="">Sin elegir</option>
-            {% for code, prof in profiles.items() %}
-            <option value="{{ code }}"{% if draft.cv == code %} selected{% endif %}>{{ prof.title }}</option>
+            {% for opt in cv_options %}
+            <option value="{{ opt.ref }}"{% if draft.cv == opt.ref %} selected{% endif %}>{{ opt.label }}</option>
             {% endfor %}
           </select>
         </label>
@@ -110,7 +112,7 @@
       <p class="quiet" style="margin:9px 0">Registrar <strong>Postulada</strong>, <strong>Entrevista</strong>, <strong>Rechazada</strong> o <strong>Contratada</strong> requiere fecha y canal.</p>
       <div class="btn-row">
         <button type="submit"{% if not tracking_available %} disabled{% endif %}>Guardar seguimiento</button>
-        <span role="status" class="mint" hidden>Guardando…</span>
+        <span role="status" class="quiet" hidden>Guardando…</span>
       </div>
     </form>
   </div>
@@ -119,31 +121,34 @@
 <section class="panel flush">
   <div class="panel-head">
     <h2>Registros ({{ items|length }})</h2>
-    <a class="mint" href="/buscar">Explorar vacantes →</a>
+    <a class="link-u" href="/buscar">Explorar vacantes →</a>
   </div>
   {% if items %}
+    <div id="missing-anchor-note" class="flash warn" role="status" hidden>Este registro ya no figura en este filtro.</div>
     {% for rec in items %}
-    <div class="list-row" data-nav-item tabindex="0">
+    {% set row_id = ('opp-' ~ ((rec.target_id or '')|replace(':', '-')|replace('/', '-')|replace(' ', '-'))) if rec.target_id else ('opp-track-' ~ loop.index) %}
+    {% set seg_return = '/seguimiento' ~ (('?state=' ~ state_filter ~ ('&kind=' ~ kind_filter if kind_filter else '')) if state_filter else (('?kind=' ~ kind_filter) if kind_filter else '')) ~ '#' ~ row_id %}
+    <div class="list-row" id="{{ row_id }}" data-target-id="{{ rec.target_id or '' }}" data-nav-item tabindex="0">
       <div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
           <strong>{% if rec.favorite %}★ {% endif %}{{ rec.role or rec.employer or 'Sin título' }}</strong>
           <span class="tag {{ 'mint' if rec.state in ['postulada','entrevista','contratada'] else '' }}">{{ state_labels.get(rec.state, rec.state) }}</span>
-          <span class="tag {{ 'orange' if rec.kind == 'espontanea' else '' }}">{{ kind_labels.get(rec.kind, rec.kind) }}</span>
+          {% if rec.kind == 'espontanea' %}<span class="tag {{ 'orange' }}">{{ kind_labels.get(rec.kind, rec.kind) }}</span>{% endif %}
           {% if rec.reminder %}<span class="tag amber">◷ {{ rec.reminder }}</span>{% endif %}
         </div>
         <small style="display:block">
           {{ rec.employer or 'Empresa sin informar' }}
           {% if rec.applied_on %} · Postulada {{ rec.applied_on }}{% endif %}
           {% if rec.channel %} · {{ rec.channel }}{% endif %}
-          {% if rec.cv %} · CV {{ rec.cv|replace("CV_", "")|replace("_", " ") }}{% endif %}
+          {% if rec.cv %} · CV {{ cv_labels.get(rec.cv, rec.cv|replace("CV_", "")|replace("_", " ")) }}{% endif %}
         </small>
         {% if rec.next_action %}<p class="quiet" style="font-size:12px;margin-top:3px">Próxima acción: {{ rec.next_action }}</p>{% endif %}
         {% if rec.notes %}<p class="quiet preserve" style="font-size:12px;margin-top:3px">{{ rec.notes }}</p>{% endif %}
       </div>
       <div class="btn-row">
         {% set preparing = rec.state in ('nueva','revisada','guardada','por_preparar') %}
-        <a class="btn{% if preparing %} btn-ghost{% endif %} btn-sm" href="/seguimiento/detalle?target_id={{ (rec.target_id or '')|urlencode }}">Editar / historial →</a>
-        <a class="btn{% if not preparing %} btn-ghost{% endif %} btn-sm" href="/preparar?target_id={{ (rec.target_id or '')|urlencode }}&amp;role={{ (rec.role or '')|urlencode }}&amp;employer={{ (rec.employer or '')|urlencode }}&amp;channel={{ (rec.channel or '')|urlencode }}&amp;profile={{ (rec.cv or '')|urlencode }}">Preparar CV</a>
+        <a class="btn{% if preparing %} btn-ghost{% endif %} btn-sm" href="/seguimiento/detalle?target_id={{ (rec.target_id or '')|urlencode }}&amp;return_to={{ seg_return|urlencode }}">Editar / historial →</a>
+        <a class="btn{% if not preparing %} btn-ghost{% endif %} btn-sm" href="/preparar?target_id={{ (rec.target_id or '')|urlencode }}&amp;role={{ (rec.role or '')|urlencode }}&amp;employer={{ (rec.employer or '')|urlencode }}&amp;channel={{ (rec.channel or '')|urlencode }}&amp;profile={{ (rec.cv or '')|urlencode }}&amp;return_to={{ seg_return|urlencode }}">Preparar CV</a>
       </div>
     </div>
     {% endfor %}

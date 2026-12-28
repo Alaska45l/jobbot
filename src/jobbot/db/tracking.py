@@ -65,6 +65,18 @@ _DDL = (
         request TEXT NOT NULL,
         snapshot TEXT NOT NULL
     ) STRICT""",
+    """CREATE TABLE IF NOT EXISTS jobbot_overrides (
+        target_id TEXT PRIMARY KEY,
+        data TEXT NOT NULL,
+        version INTEGER NOT NULL CHECK (version > 0),
+        updated_at TEXT NOT NULL
+    ) STRICT""",
+    """CREATE TABLE IF NOT EXISTS jobbot_override_ops (
+        operation_id TEXT PRIMARY KEY,
+        target_id TEXT NOT NULL REFERENCES jobbot_overrides(target_id),
+        request TEXT NOT NULL,
+        snapshot TEXT NOT NULL
+    ) STRICT""",
 )
 
 
@@ -410,3 +422,188 @@ def undo_discard(
         target_id, False, operation_id=operation_id, version=version,
         undo_of=_discard_key(discard_operation_id, 160), db_path=db_path,
     )
+
+
+OVERRIDE_SHIFTS = ("Completa", "Parcial", "Rotativa")
+OVERRIDE_CHANNELS = ("Formulario", "Correo", "WhatsApp", "Presencial", "Teléfono")
+_OVERRIDE_TEXT_LIMITS = {
+    "role": 250,
+    "employer": 250,
+    "location": 200,
+    "modality": 120,
+}
+
+
+def _clean_override_fields(data: dict) -> dict:
+    if not isinstance(data, dict) or data.keys() - {
+        *_OVERRIDE_TEXT_LIMITS, "shift", "until", "channels", "requirements",
+    }:
+        raise ValueError("Campos de corrección inválidos.")
+    cleaned: dict = {}
+    for key, limit in _OVERRIDE_TEXT_LIMITS.items():
+        if key in data:
+            val = _text(data[key], limit)
+            if val:
+                cleaned[key] = val
+    if "shift" in data:
+        shift = _text(data["shift"], 40)
+        if shift:
+            if shift not in OVERRIDE_SHIFTS:
+                raise ValueError("Jornada inválida.")
+            cleaned["shift"] = shift
+    if "until" in data:
+        until = _date(data["until"])
+        if until:
+            cleaned["until"] = until
+    if "channels" in data:
+        raw_channels = data["channels"]
+        if not isinstance(raw_channels, (list, tuple)):
+            raise ValueError("Canales inválidos.")
+        channels: list[str] = []
+        for item in raw_channels:
+            ch = _text(item, 60)
+            if not ch:
+                continue
+            if ch not in OVERRIDE_CHANNELS:
+                raise ValueError("Canal inválido.")
+            if ch not in channels:
+                channels.append(ch)
+        if channels:
+            cleaned["channels"] = channels
+    if "requirements" in data:
+        raw_reqs = data["requirements"]
+        if not isinstance(raw_reqs, (list, tuple)) or len(raw_reqs) > 40:
+            raise ValueError("Requisitos inválidos (máximo 40 líneas).")
+        reqs: list[str] = []
+        for item in raw_reqs:
+            line = _text(item, 400)
+            if line and line not in reqs:
+                reqs.append(line)
+        if reqs:
+            cleaned["requirements"] = reqs
+    return cleaned
+
+
+def _override_record(row: sqlite3.Row) -> dict:
+    return {
+        "target_id": row["target_id"],
+        "fields": json.loads(row["data"]),
+        "version": row["version"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def list_overrides(*, db_path: Path | None = None) -> dict[str, dict]:
+    """Read manual extracted-field overrides without creating or migrating storage."""
+    with _reader(db_path, table="jobbot_overrides") as conn:
+        if conn is None:
+            return {}
+        return {
+            row["target_id"]: _override_record(row)
+            for row in conn.execute("SELECT * FROM jobbot_overrides")
+        }
+
+
+def save_override(
+    target_id: str,
+    fields: dict,
+    *,
+    operation_id: str,
+    version: int,
+    migrate_from: str = "",
+    migrate_version: int | None = None,
+    conflict_ids: tuple[str, ...] = (),
+    db_path: Path | None = None,
+) -> dict:
+    """Persist manual corrections for extracted fields without touching origin, tracking, or discards.
+
+    When ``migrate_from`` is provided, atomically moves the override and its operation
+    history from the historical alias to ``target_id`` while checking optimistic concurrency
+    on both rows inside a single SQLite write transaction.
+    """
+    target_id = _discard_key(target_id, 200)
+    operation_id = _discard_key(operation_id, 160)
+    if type(version) is not int or version < 0:
+        raise ValueError("Versión de corrección inválida.")
+    if migrate_from:
+        migrate_from = _discard_key(migrate_from, 200)
+        if migrate_from == target_id or type(migrate_version) is not int or migrate_version < 1:
+            raise ValueError("Alias de corrección inválido.")
+    elif migrate_version is not None:
+        raise ValueError("Alias de corrección inválido.")
+    cleaned = _clean_override_fields(fields)
+    request = (
+        _json([target_id, cleaned, version, migrate_from, migrate_version])
+        if migrate_from
+        else _json([target_id, cleaned, version])
+    )
+    with _writer(db_path) as conn:
+        replay = conn.execute(
+            "SELECT request, snapshot FROM jobbot_override_ops WHERE operation_id=?",
+            (operation_id,),
+        ).fetchone()
+        if replay is not None:
+            if replay["request"] != request:
+                raise RuntimeError("La operación de corrección ya se usó con otros datos.")
+            return json.loads(replay["snapshot"])
+        row = conn.execute(
+            "SELECT * FROM jobbot_overrides WHERE target_id=?", (target_id,)
+        ).fetchone()
+        if version != (row["version"] if row is not None else 0):
+            raise RuntimeError("La corrección cambió. Volvé a cargar la oportunidad.")
+        now = datetime.now(timezone.utc).isoformat()
+        if migrate_from:
+            src_row = conn.execute(
+                "SELECT * FROM jobbot_overrides WHERE target_id=?", (migrate_from,)
+            ).fetchone()
+            if src_row is None or src_row["version"] != migrate_version:
+                raise RuntimeError("La corrección cambió. Volvé a cargar la oportunidad.")
+            if row is not None:
+                raise RuntimeError("Ya existe una corrección en el destino.")
+            result = {
+                "target_id": target_id,
+                "fields": cleaned,
+                "version": max(version, migrate_version) + 1,
+                "updated_at": now,
+            }
+            conn.execute(
+                """INSERT INTO jobbot_overrides (target_id, data, version, updated_at)
+                   VALUES (?, ?, ?, ?)""",
+                (target_id, _json(cleaned), result["version"], now),
+            )
+            conn.execute(
+                "UPDATE jobbot_override_ops SET target_id=? WHERE target_id=?",
+                (target_id, migrate_from),
+            )
+            conn.execute("DELETE FROM jobbot_overrides WHERE target_id=?", (migrate_from,))
+        else:
+            other_aliases = tuple(
+                alias for alias in conflict_ids if isinstance(alias, str) and alias and alias != target_id
+            )
+            if other_aliases:
+                placeholders = ",".join("?" for _ in other_aliases)
+                existing_alias = conn.execute(
+                    f"SELECT 1 FROM jobbot_overrides WHERE target_id IN ({placeholders}) LIMIT 1",
+                    other_aliases,
+                ).fetchone()
+                if existing_alias is not None:
+                    raise RuntimeError("La corrección cambió en un alias anterior. Recargá la oportunidad.")
+            result = {
+                "target_id": target_id,
+                "fields": cleaned,
+                "version": version + 1,
+                "updated_at": now,
+            }
+            conn.execute(
+                """INSERT INTO jobbot_overrides (target_id, data, version, updated_at)
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT(target_id) DO UPDATE SET
+                       data=excluded.data, version=excluded.version, updated_at=excluded.updated_at""",
+                (target_id, _json(cleaned), result["version"], now),
+            )
+        conn.execute(
+            """INSERT INTO jobbot_override_ops (operation_id, target_id, request, snapshot)
+               VALUES (?, ?, ?, ?)""",
+            (operation_id, target_id, request, _json(result)),
+        )
+    return result

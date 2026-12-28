@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import os
 import sqlite3
@@ -260,11 +261,30 @@ async def _once(store: Store, profiles: frozenset[str]) -> None:
         await dispatch_once(store, profiles)
 
 
+def resolve_cv_store_path(store_path: Path) -> Path | None:
+    """Resolve the private CV store path per instance without modifying disk.
+
+    Explicit ``JOBBOT_CV_STORE_PATH=""`` selects catalog mode (no manager).
+    Explicit non-empty ``JOBBOT_CV_STORE_PATH`` uses that exact path.
+    Otherwise uses a dedicated ``.jobbot-cv/profiles.json`` directory next to
+    the instance databases without touching parent directory permissions or
+    importing ``.jobbot/candidato.json``.
+    """
+    if "JOBBOT_CV_STORE_PATH" in os.environ:
+        raw = os.environ["JOBBOT_CV_STORE_PATH"].strip()
+        return Path(raw).expanduser() if raw else None
+    instance_dir = ruta_base().parent if os.getenv("JOBBOT_DB_PATH") else store_path.parent
+    return instance_dir / ".jobbot-cv" / "profiles.json"
+
+
 def run_cit(args) -> None:
     load_dotenv()
     no_workers = bool(getattr(args, "sin_trabajadores", False))
+    manual_dispatch = bool(getattr(args, "despacho_manual", False))
     if no_workers and args.cit_auto:
         raise ValueError("--cit-auto es incompatible con --sin-trabajadores")
+    if manual_dispatch and (not no_workers or args.cit_auto):
+        raise ValueError("--despacho-manual requiere --sin-trabajadores y es incompatible con --cit-auto")
     profiles = profiles_from_env(args.cit_auto and not no_workers)
     if args.dry_run:
         with TemporaryDirectory(prefix="jobbot-cit-") as directory:
@@ -289,7 +309,13 @@ def run_cit(args) -> None:
 
     from jobbot.cit.web import create_app
 
+    app_kwargs = {"port": args.cit_port, "start_workers": not no_workers}
+    sig_params = inspect.signature(create_app).parameters
+    if "cv_store_path" in sig_params:
+        app_kwargs["cv_store_path"] = resolve_cv_store_path(store.path)
+    if manual_dispatch and "manual_dispatch" in sig_params:
+        app_kwargs["manual_dispatch"] = True
     uvicorn.run(
-        create_app(store, profiles, port=args.cit_port, start_workers=not no_workers), host="127.0.0.1",
+        create_app(store, profiles, **app_kwargs), host="127.0.0.1",
         port=args.cit_port, proxy_headers=False, access_log=False,
     )

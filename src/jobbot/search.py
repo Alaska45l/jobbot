@@ -532,6 +532,16 @@ def consolidate(rows, today, tracking=None, *, discards=None, discard_available=
                 (origin["_discard_decision"] for origin in origins
                  if origin.get("_discard_decision")), None
             )
+        override = next(
+            (origin["_override_record"] for origin in origins
+             if origin.get("_override_record")), None,
+        ) if not ambiguous else None
+        alias_ids = tuple(dict.fromkeys(
+            alias
+            for origin in origins
+            for alias in origin.get("_override_aliases", ())
+            if alias and alias != target_id
+        ))
         group.update(
             review=group["review"] or ambiguous,
             tracking=tracking.get(target_id, {}),
@@ -543,6 +553,9 @@ def consolidate(rows, today, tracking=None, *, discards=None, discard_available=
             ),
             discard_operation_id=decision.get("discard_operation_id") if decision else None,
             discard_undo_until=decision.get("undo_until") if decision else None,
+            _override_record=override,
+            _override_ambiguous=ambiguous,
+            _override_aliases=alias_ids,
         )
         group["origins"] = [
             {k: v for k, v in origin.items() if not k.startswith("_")
@@ -552,8 +565,86 @@ def consolidate(rows, today, tracking=None, *, discards=None, discard_available=
     return groups
 
 
-def _resolve_cit_targets(rows, tracking, discards, *, collections):
-    plan = reconcile_cit_targets(rows, tracking, collections=collections, extra_known_ids=discards.keys())
+def _apply_override(group, override, today, *, override_available=False):
+    """Apply manual corrections on top of extracted fields without mutating origins or target_id."""
+    target_id = group.get("target_id", "")
+    ambiguous = bool(group.get("_override_ambiguous"))
+    fields = override["fields"] if (override and not ambiguous and isinstance(override.get("fields"), dict)) else {}
+    originals = {}
+    applied = {}
+    is_job = bool(group.get("role"))
+    if is_job and fields.get("role"):
+        if fields["role"] != group.get("role"):
+            originals["role"] = group.get("role", "")
+        group["role"] = fields["role"]
+        applied["role"] = fields["role"]
+        group["uncertain_title"] = False
+    for key in ("employer", "location", "shift", "modality"):
+        if fields.get(key):
+            if fields[key] != group.get(key, ""):
+                originals[key] = group.get(key, "")
+            group[key] = fields[key]
+            applied[key] = fields[key]
+    if fields.get("until"):
+        if fields["until"] != group.get("until", ""):
+            originals["until"] = group.get("until", "")
+        group["until"] = fields["until"]
+        applied["until"] = fields["until"]
+        group["status"] = "Vencida" if fields["until"] < today.isoformat() else "Vigente"
+    if fields.get("channels"):
+        current_channels = list(group.get("channels") or [])
+        if list(fields["channels"]) != current_channels:
+            originals["channels"] = current_channels
+        group["channels"] = list(fields["channels"])
+        applied["channels"] = list(fields["channels"])
+    if fields.get("requirements"):
+        orig_reqs = strings([req for o in group.get("origins", []) for req in (o.get("requirements") or [])])
+        originals["requirements"] = orig_reqs
+        group["requirements_override"] = list(fields["requirements"])
+        applied["requirements"] = list(fields["requirements"])
+    override_source_target_id = ""
+    override_source_version = 0
+    override_version = 0
+    if override and not ambiguous:
+        rec_target_id = override.get("target_id") or target_id
+        if rec_target_id == target_id:
+            override_version = override["version"]
+        else:
+            override_source_target_id = rec_target_id
+            override_source_version = override["version"]
+    group["override"] = applied
+    group["original_fields"] = originals
+    group["override_version"] = override_version
+    group["override_source_target_id"] = override_source_target_id
+    group["override_source_version"] = override_source_version
+    group["override_updated_at"] = override["updated_at"] if (override and not ambiguous) else ""
+    group["override_available"] = bool(override_available and target_id and not ambiguous)
+
+
+def _rank_view(group):
+    """Build a non-mutating view of a group so rank() reflects manual corrections."""
+    applied = group.get("override") or {}
+    if not applied:
+        return group
+    overlaid_origins = []
+    for origin in group.get("origins", []):
+        copy = dict(origin)
+        for key in ("location", "shift", "modality", "channels", "requirements"):
+            if key in applied:
+                copy[key] = list(applied[key]) if isinstance(applied[key], list) else applied[key]
+        overlaid_origins.append(copy)
+    return {**group, "origins": overlaid_origins}
+
+
+def _resolve_cit_targets(rows, tracking, discards, *, collections, overrides=None):
+    overrides = overrides or {}
+    plan = reconcile_cit_targets(
+        rows,
+        tracking,
+        collections=collections,
+        extra_known_ids=discards.keys(),
+        extra_known_id_sets=(overrides.keys(),),
+    )
     for index, row in enumerate(rows):
         if row["source"] != "CIT":
             continue
@@ -566,12 +657,25 @@ def _resolve_cit_targets(rows, tracking, discards, *, collections):
                 row["_cit_discarded"] = True
             continue
         historic = plan.historical_matches[index]
-        aliases = (effective, historic, canonical)
-        tracked = next((key for key in aliases if key in tracking), "")
-        decision = next((discards[key] for key in aliases if key in discards), None)
+        aliases = tuple(dict.fromkeys(
+            key
+            for key in (
+                effective,
+                historic,
+                canonical,
+                *plan.aliases_by_canonical.get(canonical, ()),
+            )
+            if key
+        ))
+        tracked = next((key for key in (effective, historic, canonical) if key in tracking), "")
+        decision = next((discards[key] for key in (effective, historic, canonical) if key in discards), None)
+        override = next((overrides[key] for key in aliases if key in overrides), None)
         row.update(
-            _canonical_id=canonical, _target_id=tracked or effective,
+            _canonical_id=canonical,
+            _target_id=tracked or effective,
             _discard_decision=decision,
+            _override_record=override,
+            _override_aliases=aliases,
         )
 
 
@@ -624,7 +728,47 @@ def search(
     discarded=False,
     tracking_db=None,
 ):
-    from .db.tracking import STATES, get_profile, list_discards, list_tracking
+    return _search_impl(
+        q, city, source, channel, shift, age, section,
+        hide_expired=hide_expired, cit_path=cit_path, today=today, sort=sort,
+        modality=modality, state=state, favorite=favorite, compatible=compatible,
+        discarded=discarded, tracking_db=tracking_db,
+    )
+
+
+def override_alias_ids(target_id, *, cit_path=None, tracking_db=None):
+    """Return known canonical/historical alias IDs bound to ``target_id`` (excluding itself)."""
+    if not target_id or not (target_id.startswith("vac-") or target_id.startswith("emp-")):
+        return ()
+    aliases_by_target = _search_impl(
+        "", "", "", "", "", "", "jobs",
+        cit_path=cit_path, tracking_db=tracking_db, collect_aliases=True,
+    )
+    return aliases_by_target.get(target_id, ())
+
+
+def _search_impl(
+    q="",
+    city=CITY,
+    source="",
+    channel="",
+    shift="",
+    age="",
+    section="jobs",
+    *,
+    hide_expired=False,
+    cit_path=None,
+    today=None,
+    sort="date",
+    modality="",
+    state="",
+    favorite=False,
+    compatible=False,
+    discarded=False,
+    tracking_db=None,
+    collect_aliases=False,
+):
+    from .db.tracking import STATES, get_profile, list_discards, list_overrides, list_tracking
     from .ranking import normalize_profile, profile_version, rank
 
     today = today or datetime.now(ZONE).date()
@@ -638,6 +782,7 @@ def search(
     cit, catalog, cache = paths()
     rows, warnings = [], []
     discard_available = True
+    override_available = True
     db_path = tracking_db if tracking_db is not None else catalog
     try:
         profile = get_profile(db_path=db_path)
@@ -654,7 +799,13 @@ def search(
     except (sqlite3.Error, OSError, ValueError):
         discards, discard_available = {}, False
         warnings.append("No se pudieron leer los descartes locales.")
+    try:
+        overrides = list_overrides(db_path=db_path)
+    except (sqlite3.Error, OSError, ValueError):
+        overrides, override_available = {}, False
+        warnings.append("No se pudieron leer las correcciones locales.")
     cit_by_fp = {}
+    local_source_readable = False
     for path, reader, label in (
         (cit_path if cit_path is not None else cit, _read_cit, "CIT"),
         (catalog, local_catalogue, "Web y ATICMA"),
@@ -666,6 +817,7 @@ def search(
                     rows.extend(cit_items)
                 else:
                     rows.extend(list(reader(path)))
+                local_source_readable = True
             else:
                 warnings.append(label + " sin base local.")
         except (sqlite3.Error, OSError, ValueError):
@@ -843,7 +995,7 @@ def search(
     merged.extend(cit_extra_by_fp.values())
     merged.extend(other_extra)
     rows = merged
-    _resolve_cit_targets(rows, tracking, discards, collections=collections)
+    _resolve_cit_targets(rows, tracking, discards, collections=collections, overrides=overrides)
     if not os.getenv("ATICMA_FILE") and not states.get("ATICMA", {}).get("error"):
         warnings.append("ATICMA sin archivo configurado para importar.")
     terms = [
@@ -853,9 +1005,19 @@ def search(
     ]
     groups = consolidate(rows, today, tracking, discards=discards, discard_available=discard_available)
 
+    alias_map = {}
     for group in groups:
         if "CIT" in group["sources"]:
             _review_cit(group)
+        raw_override = group.pop("_override_record", None)
+        override_rec = overrides.get(group["target_id"]) or raw_override
+        _apply_override(group, override_rec, today, override_available=override_available)
+        group_aliases = group.pop("_override_aliases", ())
+        group_ambiguous = group.pop("_override_ambiguous", False)
+        if collect_aliases and group["target_id"] and not group_ambiguous and group_aliases:
+            alias_map[group["target_id"]] = group_aliases
+    if collect_aliases:
+        return alias_map
 
     def keep(g):
         if bool(g["role"]) != (section == "jobs"):
@@ -870,8 +1032,12 @@ def search(
             return False
         if favorite and not g["tracking"].get("favorite"):
             return False
-        if modality and not any(fold(o["modality"]) == fold(modality) for o in g["origins"]):
-            return False
+        if modality:
+            if "modality" in g.get("override", {}):
+                if fold(g["modality"]) != fold(modality):
+                    return False
+            elif not any(fold(o["modality"]) == fold(modality) for o in g["origins"]):
+                return False
         if terms and not any(
             t in query_key(g["role"] + " " + g["employer"]) for t in terms
         ):
@@ -902,7 +1068,7 @@ def search(
         reverse=True,
     )
     for item in items:
-        item.update(rank(item, profile) if item["role"] and not item.get("uncertain_title") else {
+        item.update(rank(_rank_view(item), profile) if item["role"] and not item.get("uncertain_title") else {
             "score": None, "reasons": [], "score_coverage": None,
             "score_blocked": False, "score_version": 1,
         })
@@ -920,6 +1086,9 @@ def search(
     return {
         "items": items,
         "warnings": warnings,
+        "search_available": local_source_readable or bool(extra) or any(
+            state["stamp"] and not state["error"] for state in states.values()
+        ),
         "states": states,
         "ranking_profile_version": profile_version(profile),
         "total": len(items),

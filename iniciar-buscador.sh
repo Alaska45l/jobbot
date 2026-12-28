@@ -28,4 +28,4 @@ print(val, end="")
 fi
 PORT="${JOBBOT_PORT-8766}"
 echo "Abrí http://127.0.0.1:${PORT}/inicio cuando arranque el servidor. Ctrl+C para salir."
-exec .venv/bin/python -m jobbot --cit-serve --sin-trabajadores --cit-port "$PORT"
+exec .venv/bin/python -m jobbot --cit-serve --sin-trabajadores --despacho-manual --cit-port "$PORT"

@@ -2,13 +2,14 @@
 {% block title %}Detalle de postulación{% endblock %}
 {% block crumb %}postulaciones / detalle{% endblock %}
 {% block content %}
-<p style="margin-bottom:10px"><a class="mint" href="/seguimiento">← Volver a Postulaciones</a></p>
-<div class="hero">
-  {% include "coast.html" %}
-  <div class="eyebrow">// {{ kind_labels.get(record.kind, record.kind or 'vinculada')|upper }}</div>
-  <h1>{{ record.role or record.employer or 'Seguimiento' }}<em>_</em></h1>
-  <p>{{ record.employer or 'Empresa sin informar' }} · v{{ record.version if record.version is defined else 1 }}</p>
-</div>
+<p style="margin-bottom:10px"><a class="back-link" href="{{ back_url }}">← {{ back_label }}</a></p>
+<header class="page-head">
+  <div>
+    <span class="eyebrow">{{ kind_labels.get(record.kind, record.kind or 'vinculada') }}</span>
+    <h1>{{ record.role or record.employer or 'Seguimiento' }}</h1>
+    <p class="page-sub">{{ record.employer or 'Empresa sin informar' }} · v{{ record.version if record.version is defined else 1 }}</p>
+  </div>
+</header>
 
 {% if flash_ok %}<div class="flash ok" role="status">{{ flash_ok }}</div>{% endif %}
 {% if flash_err %}<div class="flash err" role="alert">{{ flash_err }}</div>{% endif %}
@@ -24,13 +25,13 @@
   <section class="panel">
     <div class="panel-head">
       <h2>Editar seguimiento</h2>
-      <a class="btn btn-ghost btn-sm" href="/preparar?target_id={{ target_id|urlencode }}&amp;role={{ (record.role or '')|urlencode }}&amp;employer={{ (record.employer or '')|urlencode }}&amp;channel={{ (record.channel or '')|urlencode }}&amp;profile={{ (record.cv or '')|urlencode }}">Preparar CV →</a>
+      <a class="btn btn-ghost btn-sm" href="/preparar?target_id={{ target_id|urlencode }}&amp;role={{ (record.role or '')|urlencode }}&amp;employer={{ (record.employer or '')|urlencode }}&amp;channel={{ (record.channel or '')|urlencode }}&amp;profile={{ (record.cv or '')|urlencode }}{% if return_to %}&amp;return_to={{ return_to|urlencode }}{% endif %}">Preparar CV →</a>
     </div>
     <form method="post" action="/seguimiento" data-guard-submit>
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="hidden" name="operation_id" value="{{ op_id }}">
       <input type="hidden" name="target_id" value="{{ target_id }}">
-      <input type="hidden" name="next" value="/seguimiento/detalle?target_id={{ target_id|urlencode }}">
+      <input type="hidden" name="next" value="/seguimiento/detalle?target_id={{ target_id|urlencode }}{% if return_to %}&amp;return_to={{ return_to|urlencode }}{% endif %}">
       {% if record.version is defined and record.version is not none %}
       <input type="hidden" name="version" value="{{ record.version }}">
       {% endif %}
@@ -71,8 +72,8 @@
         <label>CV utilizado
           <select name="cv">
             <option value="">Sin elegir</option>
-            {% for code, prof in profiles.items() %}
-            <option value="{{ code }}"{% if form_data.cv == code %} selected{% endif %}>{{ prof.title }}</option>
+            {% for opt in cv_options %}
+            <option value="{{ opt.ref }}"{% if form_data.cv == opt.ref %} selected{% endif %}>{{ opt.label }}</option>
             {% endfor %}
           </select>
         </label>
@@ -91,7 +92,7 @@
       <p class="quiet" style="margin:9px 0">Registrar <strong>Postulada</strong>, <strong>Entrevista</strong>, <strong>Rechazada</strong> o <strong>Contratada</strong> requiere fecha y canal.</p>
       <div class="btn-row">
         <button type="submit"{% if not tracking_available %} disabled{% endif %}>Guardar cambios</button>
-        <span role="status" class="mint" hidden>Guardando…</span>
+        <span role="status" class="quiet" hidden>Guardando…</span>
       </div>
     </form>
   </section>
@@ -103,7 +104,7 @@
       {% for h in entries %}
       <li>
         <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
-          <strong class="mint">{{ state_labels.get(h.state, h.state) }}</strong>
+          <strong>{{ state_labels.get(h.state, h.state) }}</strong>
           <small>{{ h.created_at or '' }}</small>
         </div>
         {% if h.channel or h.applied_on %}<small>{{ h.channel or '' }}{% if h.applied_on %} · Fecha {{ h.applied_on }}{% endif %}</small>{% endif %}

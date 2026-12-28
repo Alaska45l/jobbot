@@ -160,21 +160,14 @@ def _profile(value: dict, contact: dict[str, str]) -> CVProfile:
     )
 
 
-def load_candidate(path: Path) -> tuple[dict[str, str], dict[str, CVProfile], date | None, str | None]:
-    """Load valid data or reject the entire configuration before using it."""
+def validate_candidate_payload(payload: object) -> tuple[dict[str, str], dict[str, CVProfile], date | None, str | None]:
+    """Validate an already-decoded candidate payload without touching the filesystem."""
     try:
-        if not path.is_file():
-            raise _CandidateDataError("Se esperaba un archivo regular")
-        if os.name == "posix" and path.stat().st_mode & 0o077:
-            raise _CandidateDataError("El archivo debe tener permisos privados (chmod 600)")
-        with path.open("rb") as handle:
-            raw = handle.read(_MAX_FILE_BYTES + 1)
-        if len(raw) > _MAX_FILE_BYTES:
-            raise _CandidateDataError("La configuración supera 1 MB")
-        payload = json.loads(raw)
-        if payload["version"] != 1:
+        if not isinstance(payload, dict) or payload["version"] != 1:
             raise _CandidateDataError("Versión de configuración no compatible")
         values = payload["contacto"]
+        if not isinstance(values, dict):
+            raise _CandidateDataError("El contacto del candidato debe ser un objeto")
         contact = {
             key: _text(values.get(key, ""), required=key in {"nombre", "email"}, limit=254)
             for key in _DEMO_CONTACT
@@ -194,6 +187,27 @@ def load_candidate(path: Path) -> tuple[dict[str, str], dict[str, CVProfile], da
         expiry = payload.get("carnet_vence")
         reference = payload.get("reporte_referencia")
         return contact, catalog, date.fromisoformat(expiry) if expiry else None, _text(reference) if reference else None
+    except _CandidateDataError as exc:
+        raise ValueError(f"Configuración del candidato inválida. {exc}") from None
+    except (KeyError, AttributeError, TypeError, ValueError, RecursionError):
+        raise ValueError(
+            "Configuración del candidato inválida. Verificá ruta, permisos y estructura JSON."
+        ) from None
+
+
+def load_candidate(path: Path) -> tuple[dict[str, str], dict[str, CVProfile], date | None, str | None]:
+    """Load valid data or reject the entire configuration before using it."""
+    try:
+        if not path.is_file():
+            raise _CandidateDataError("Se esperaba un archivo regular")
+        if os.name == "posix" and path.stat().st_mode & 0o077:
+            raise _CandidateDataError("El archivo debe tener permisos privados (chmod 600)")
+        with path.open("rb") as handle:
+            raw = handle.read(_MAX_FILE_BYTES + 1)
+        if len(raw) > _MAX_FILE_BYTES:
+            raise _CandidateDataError("La configuración supera 1 MB")
+        payload = json.loads(raw)
+        return validate_candidate_payload(payload)
     except _CandidateDataError as exc:
         raise ValueError(f"Configuración del candidato inválida. {exc}") from None
     except (OSError, KeyError, AttributeError, TypeError, ValueError, RecursionError):

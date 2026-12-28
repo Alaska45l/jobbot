@@ -5,18 +5,21 @@ from __future__ import annotations
 import asyncio
 import importlib
 import inspect
+import re
 import secrets
 import sqlite3
 import uuid
+from html import escape
 from pathlib import Path
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 
-from ..search import CITY, FILTERS, UNKNOWN, search
+from ..search import CITY, FILTERS, UNKNOWN, paths, search
 from ..search_refresh import enabled, refresh
 from .site import local_app
+from .store import Conflict, DiscardDecision
 
 SORTS = ("date", "score")
 TRACKING_STATES = (
@@ -192,6 +195,85 @@ def annotate_discards(rows: list[dict], records: dict[str, dict] | None) -> list
     return result
 
 
+def read_overrides_safe(*, db_path: Path | None = None) -> tuple[dict[str, dict] | None, str]:
+    """Read manual extracted-field corrections without creating or migrating storage."""
+    mod = tracking_module()
+    if mod is None or not hasattr(mod, "list_overrides"):
+        return None, "Correcciones locales no disponibles en este backend."
+    try:
+        records = mod.list_overrides(**_db_kwargs(db_path)) or {}
+        if not isinstance(records, dict) or any(
+            not isinstance(target_id, str)
+            or not target_id
+            or not isinstance(record, dict)
+            or record.get("target_id") != target_id
+            or not isinstance(record.get("fields"), dict)
+            or type(record.get("version")) is not int
+            for target_id, record in records.items()
+        ):
+            raise ValueError("Correcciones locales inválidas.")
+        return records, ""
+    except (sqlite3.Error, OSError, ValueError, RuntimeError):
+        return None, "No se pudieron leer las correcciones locales."
+
+
+def annotate_overrides(rows: list[dict], records: dict[str, dict] | None) -> list[dict]:
+    """Gate manual correction forms safely when override storage cannot be read."""
+    overrides = records or {}
+    result = []
+    for original in rows:
+        row = dict(original)
+        target_id = row.get("target_id")
+        rec = overrides.get(target_id) if isinstance(target_id, str) else None
+        row.setdefault("override", {})
+        row.setdefault("original_fields", {})
+        row.setdefault("override_updated_at", "")
+        if rec is not None:
+            row["override_version"] = rec["version"]
+        else:
+            row.setdefault("override_version", 0)
+        row["override_available"] = bool(
+            records is not None
+            and isinstance(target_id, str)
+            and target_id
+            and row.get("override_available", True)
+        )
+        result.append(row)
+    return result
+
+
+OVERRIDE_NOTICE_MESSAGES = {
+    "saved": "Corrección manual guardada. El aviso original y el historial se conservan intactos.",
+    "reset": "Se restablecieron los datos originales extraídos.",
+    "conflict": "La corrección cambió en otra vista. Recargá e intentá de nuevo.",
+    "read": "No se pudo leer o guardar la corrección local. El aviso original sigue intacto.",
+}
+
+
+def override_problem(message: str, status: int, *, back: str = "/buscar") -> HTMLResponse:
+    safe_back = safe_internal_return(back, "/buscar")
+    return HTMLResponse(
+        '<!doctype html><html lang="es-AR"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<title>Corrección de datos · JobBot</title>'
+        '<body style="margin:0;background:#111214;color:#efece7;'
+        'font:14px/1.55 ui-monospace,Consolas,monospace;padding:20px">'
+        '<main style="max-width:620px;margin:24px auto;background:#1b1c20;'
+        'border:1px solid #303238;border-radius:10px;padding:18px 20px">'
+        '<div style="color:#ff783e;font-size:11px;font-weight:700;letter-spacing:1.2px">// CORRECCIÓN MANUAL</div>'
+        '<h1 style="margin:4px 0 10px;font-size:20px">No se pudo guardar la corrección</h1>'
+        f'<p role="alert" style="color:#f08078;background:#351d1b;border:1px solid #6b3430;'
+        f'border-radius:7px;padding:10px 12px">{escape(message)}</p>'
+        f'<p style="margin-top:14px"><a href="{escape(safe_back)}" style="color:#84debd">← {escape(return_label(safe_back))}</a></p>'
+        '<p style="font-size:12px;color:#a8a7ae">El aviso original, tu historial y tus decisiones no fueron modificados.</p>'
+        '</main></body></html>',
+        status_code=status,
+    )
+
+
+DISCARD_SCOPE_NOTICE = "El cambio en Explorar conserva los borradores y envíos de la bandeja CIT."
+
+
 def call_search(
     *,
     params: dict,
@@ -260,17 +342,160 @@ async def parse_form_urlencoded(
     return fields
 
 
-def _safe_next_path(raw: str, fallback: str) -> str:
-    if any(ord(char) < 32 or char == "\\" for char in raw):
+def discard_items(*, cit_path, tracking_db, source=""):
+    """Find opportunities and their CIT origins across all discard states."""
+    for discarded, state in ((False, ""), (True, ""), (False, "archivada")):
+        snapshot = call_search(
+            params={"city": "", "source": source, "state": state},
+            hide_expired=False, cit_path=cit_path, discarded=discarded, tracking_db=tracking_db,
+        )
+        for item in snapshot["items"]:
+            origin_ids = {
+                origin["notice_id"] for origin in item["origins"]
+                if origin["source"] == "CIT" and origin.get("notice_id") is not None
+            }
+            yield item, origin_ids
+
+
+_SAFE_FRAGMENT_RE = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
+_SAFE_NOTICE_PATH_RE = re.compile(r"^/avisos/[0-9]+$")
+_SAFE_RETURN_PATHS = frozenset({
+    "/",
+    "/telefono",
+    "/presenciales",
+    "/historial",
+    "/descartados",
+    "/inicio",
+    "/buscar",
+    "/guardadas",
+    "/oportunidades/detalle",
+    "/seguimiento",
+    "/seguimiento/detalle",
+    "/preparar",
+    "/curriculums",
+    "/fuentes",
+    "/configuracion",
+})
+
+
+def card_anchor(target_id: str | None) -> str:
+    """Deterministic, CSS/HTML-safe anchor ID for an opportunity or tracking row."""
+    raw = str(target_id or "").strip()
+    if not raw:
+        return ""
+    slug = re.sub(r"[^A-Za-z0-9_-]", "-", raw).strip("-")[:80]
+    return f"opp-{slug}" if slug else ""
+
+
+def with_fragment(url: str, fragment: str) -> str:
+    """Attach a validated anchor fragment to an internal URL."""
+    clean = str(fragment or "").lstrip("#").strip()
+    if not url or not clean or not _SAFE_FRAGMENT_RE.match(clean):
+        return url
+    parsed = urlsplit(url)
+    return urlunsplit(("", "", parsed.path, parsed.query, clean))
+
+
+def strip_fragment(url: str) -> str:
+    parsed = urlsplit(url)
+    return urlunsplit(("", "", parsed.path, parsed.query, ""))
+
+
+def safe_internal_return(raw: str | None, fallback: str) -> str:
+    """Accept only internal JobBot paths with optional query and safe #fragment."""
+    value = str(raw or "").strip()
+    if not value or not value.startswith("/") or value.startswith("//"):
         return fallback
-    if raw == "/inicio":
-        return raw
-    if raw.startswith("/inicio?"):
-        return raw
-    if raw in ("/fuentes", "/fuentes#diagnostico"):
-        return raw
-    if raw == "/buscar" or raw.startswith("/buscar?"):
-        return raw
+    if any(ord(char) < 32 or char == "\\" for char in value):
+        return fallback
+    parsed = urlsplit(value)
+    if parsed.scheme or parsed.netloc:
+        return fallback
+    if parsed.path not in _SAFE_RETURN_PATHS and not _SAFE_NOTICE_PATH_RE.match(parsed.path):
+        return fallback
+    if parsed.fragment and not _SAFE_FRAGMENT_RE.match(parsed.fragment):
+        return fallback
+    return urlunsplit(("", "", parsed.path, parsed.query, parsed.fragment))
+
+
+def return_label(url: str) -> str:
+    """Human-readable label for a validated internal back link."""
+    parsed = urlsplit(url or "")
+    path = parsed.path
+    query = parse_qs(parsed.query)
+    if path == "/inicio":
+        return "Volver a Inicio"
+    if path == "/buscar":
+        if query.get("discarded") == ["1"]:
+            return "Volver a Descartadas"
+        if query.get("section") == ["companies"]:
+            return "Volver a Empresas"
+        return "Volver a Explorar"
+    if path == "/guardadas":
+        return "Volver a Guardadas"
+    if path == "/oportunidades/detalle":
+        return "Volver a la ficha"
+    if path == "/seguimiento/detalle":
+        return "Volver al seguimiento"
+    if path == "/seguimiento":
+        return "Volver a Postulaciones"
+    if path == "/preparar":
+        return "Volver a preparación"
+    if _SAFE_NOTICE_PATH_RE.match(path):
+        return "Volver al aviso CIT"
+    labels = {
+        "/": "Volver a Por revisar",
+        "/telefono": "Volver a Teléfono",
+        "/presenciales": "Volver a Presencial",
+        "/historial": "Volver a Historial",
+        "/descartados": "Volver a Descartados",
+        "/curriculums": "Volver a Mis CV",
+        "/fuentes": "Volver a Fuentes",
+        "/configuracion": "Volver a Configuración",
+    }
+    return labels.get(path, "Volver")
+
+
+def discard_problem(message, status, *, action=None, fields=None, back="/buscar"):
+    safe_back = safe_internal_return(back, "/buscar")
+    retry_form = ""
+    if action and fields:
+        inputs = "".join(
+            f'<input type="hidden" name="{escape(key)}" value="{escape(value)}">'
+            for key, value in fields.items()
+        )
+        retry_form = (
+            f'<form method="post" action="{escape(action)}" style="margin:14px 0">{inputs}'
+            '<button type="submit" style="background:#ff783e;color:#111214;border:1px solid #ff783e;'
+            'padding:8px 14px;border-radius:6px;font:inherit;font-weight:700;cursor:pointer">'
+            'Reintentar la sincronización</button></form>'
+        )
+    return HTMLResponse(
+        '<!doctype html><html lang="es-AR"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<title>Descartes CIT · JobBot</title>'
+        '<body style="margin:0;background:#111214;color:#efece7;'
+        'font:14px/1.55 ui-monospace,Consolas,monospace;padding:20px">'
+        '<main style="max-width:620px;margin:24px auto;background:#1b1c20;'
+        'border:1px solid #303238;border-radius:10px;padding:18px 20px">'
+        '<div style="color:#ff783e;font-size:11px;font-weight:700;letter-spacing:1.2px">// DESCARTES CIT</div>'
+        '<h1 style="margin:4px 0 10px;font-size:20px">Descartes CIT</h1>'
+        f'<p role="alert" style="color:#f08078;background:#351d1b;border:1px solid #6b3430;'
+        f'border-radius:7px;padding:10px 12px">{escape(message)}</p>{retry_form}'
+        f'<p style="margin-top:14px"><a href="{escape(safe_back)}" style="color:#84debd">← {escape(return_label(safe_back))}</a></p>'
+        '<p style="font-size:12px;color:#a8a7ae"><a href="/buscar" style="color:#84debd">Ver Explorar</a> · '
+        '<a href="/buscar?discarded=1" style="color:#84debd">Ver descartadas en Explorar</a></p></main></body></html>',
+        status_code=status,
+    )
+
+
+def _safe_next_path(raw: str, fallback: str) -> str:
+    candidate = safe_internal_return(raw, "")
+    if not candidate:
+        return fallback
+    path = urlsplit(candidate).path
+    if path in ("/inicio", "/buscar", "/guardadas", "/oportunidades/detalle", "/fuentes"):
+        return candidate
     return fallback
 
 
@@ -294,6 +519,7 @@ def install_search(
     integrated: bool = False,
     tracking_db: Path | None = None,
     csrf: str | None = None,
+    cit_store=None,
 ):
     token = csrf or secrets.token_urlsafe(32)
 
@@ -313,6 +539,7 @@ def install_search(
         ok: str = "",
         discarded: str = "",
         discard_notice: str = "",
+        override_notice: str = "",
         undo_target: str = "",
         undo_operation: str = "",
         undo_next: str = "",
@@ -382,12 +609,17 @@ def install_search(
         tracking_error = ""
         discard_records = None
         discard_read_error = ""
+        override_records = None
+        override_read_error = ""
         if integrated:
             tracked, tracking_error = read_tracking_safe(db_path=tracking_db)
             tracking_available = tracked is not None
             tracking_map = tracking_by_target(tracked)
             discard_records, discard_read_error = read_discards_safe(db_path=tracking_db)
+            override_records, override_read_error = read_overrides_safe(db_path=tracking_db)
         rows = annotate_discards(raw_rows, discard_records) if integrated else raw_rows
+        if integrated:
+            rows = annotate_overrides(rows, override_records)
 
         undo = None
         if integrated and undo_target and undo_operation and discard_records is not None:
@@ -437,12 +669,22 @@ def install_search(
                     if discard_read_error or discard_notice == "read"
                     else "El descarte cambió. Recargá la búsqueda e intentá de nuevo."
                     if discard_notice == "conflict"
-                    else "Oportunidad descartada."
+                    else "Oportunidad descartada. " + DISCARD_SCOPE_NOTICE
                     if discard_notice == "discarded"
-                    else "Oportunidad restaurada."
+                    else "Oportunidad restaurada. " + DISCARD_SCOPE_NOTICE
                     if discard_notice == "restored"
                     else ""
                 ),
+                override_error=override_read_error,
+                override_notice_kind=override_notice,
+                override_notice=(
+                    OVERRIDE_NOTICE_MESSAGES["read"]
+                    if override_read_error or override_notice == "read"
+                    else OVERRIDE_NOTICE_MESSAGES.get(override_notice, "")
+                ),
+                shift_options=SHIFT_OPTIONS,
+                modality_options=MODALITY_OPTIONS,
+                channel_options=CHANNEL_OPTIONS,
                 undo=undo,
                 tracking_map=tracking_map,
                 flash_ok="Oportunidad guardada." if ok else "",
@@ -495,40 +737,89 @@ def install_search(
             mod = tracking_module()
             if mod is None:
                 raise HTTPException(503, "Descarte local no disponible.")
-            records, _ = read_discards_safe(db_path=tracking_db)
-            if records is None:
-                return RedirectResponse(_discard_result_url(dest, "read"), 303)
+            desired = intent == "discard"
             kwargs = _db_kwargs(tracking_db)
-            try:
+            result = None
+            catalog_written = False
+
+            def write_decision():
+                nonlocal result, catalog_written
+                records, _ = read_discards_safe(db_path=tracking_db)
+                if records is None:
+                    raise OSError("No se pudieron leer los descartes.")
                 if intent == "undo":
-                    result = await asyncio.to_thread(
-                        mod.undo_discard,
-                        target_id,
-                        discard_operation_id,
-                        operation_id=operation_id,
-                        version=version,
-                        **kwargs,
+                    result = mod.undo_discard(
+                        target_id, discard_operation_id, operation_id=operation_id,
+                        version=version, **kwargs,
                     )
-                    return RedirectResponse(_discard_result_url(dest, "restored"), 303)
-                desired = intent == "discard"
-                result = await asyncio.to_thread(
-                    mod.set_discarded,
-                    target_id,
-                    desired,
-                    operation_id=operation_id,
-                    version=version,
-                    **kwargs,
-                )
+                else:
+                    result = mod.set_discarded(
+                        target_id, desired, operation_id=operation_id, version=version, **kwargs,
+                    )
+                # The journal can return a successful replay after a newer decision.
+                # Such a replay must never apply its old state to CIT.
+                if (records.get(target_id) or {}).get("version", 0) > result["version"]:
+                    raise RuntimeError("El descarte ya cambió.")
+                catalog_written = True
+
+            def synchronize():
+                records, _ = read_discards_safe(db_path=tracking_db)
+                if records is None:
+                    raise OSError("No se pudieron leer los descartes.")
+                if cit_store is not None:
+                    matches = [
+                        (item, origins)
+                        for item, origins in discard_items(cit_path=cit_path, tracking_db=tracking_db)
+                        if item["target_id"] == target_id
+                    ]
+                    if not matches:
+                        raise Conflict("La oportunidad cambió. Volvé a abrir la búsqueda.")
+                    item, origins = matches[0]
+                    if len(matches) != 1 or len(origins) > 1 or not item["discard_available"]:
+                        raise Conflict("No se pudo verificar una única coincidencia con CIT.")
+                    if origins:
+                        notice_id = next(iter(origins))
+                        notice = cit_store.get_reconciled_notice(notice_id)
+                        if notice is None:
+                            raise Conflict("El aviso CIT dejó de estar disponible.")
+
+                        def plan_decision():
+                            current, _ = read_discards_safe(db_path=tracking_db)
+                            if current is None:
+                                raise OSError("No se pudieron leer los descartes.")
+                            return DiscardDecision(
+                                tracking_db or paths()[1], target_id, operation_id,
+                                (current.get(target_id) or {}).get("version", 0), write_decision,
+                            )
+
+                        cit_store.set_discarded(
+                            notice_id, desired, expected_fingerprint=notice["fingerprint"],
+                            expected_discarded=bool(notice["discarded"]),
+                            synchronize=plan_decision,
+                        )
+                        return
+                write_decision()
+
+            try:
+                await asyncio.to_thread(synchronize)
+            except Conflict as exc:
+                return discard_problem(str(exc), 409, back=dest)
             except RuntimeError:
                 return RedirectResponse(_discard_result_url(dest, "conflict"), 303)
             except ValueError as exc:
                 raise HTTPException(400, "Formulario de descarte inválido.") from exc
             except (sqlite3.Error, OSError):
+                if catalog_written:
+                    return discard_problem(
+                        "El cambio se guardó en Explorar. No se pudo confirmar en CIT.",
+                        503, action="/oportunidades/descarte", fields=fields, back=dest,
+                    )
                 return RedirectResponse(_discard_result_url(dest, "read"), 303)
             if desired and result.get("discarded"):
+                undo_next_clean = strip_fragment(dest)
                 return RedirectResponse(
                     _discard_result_url(
-                        dest,
+                        undo_next_clean,
                         "discarded",
                         undo_target=target_id,
                         undo_operation=result.get("discard_operation_id") or operation_id,
@@ -536,7 +827,101 @@ def install_search(
                     ),
                     303,
                 )
-            return RedirectResponse(_discard_result_url(dest, "restored"), 303)
+            return RedirectResponse(_discard_result_url(strip_fragment(dest) if intent == "restore" else dest, "restored"), 303)
+
+        @app.post("/oportunidades/corregir")
+        async def correct_opportunity_fields(request: Request):
+            fields = await parse_form_urlencoded(
+                request, token, max_bytes=32 * 1024, max_fields=32, token_field="csrf"
+            )
+            intent = fields.get("intent", ["save"])[0].strip()
+            target_id = fields.get("target_id", [""])[0].strip()
+            operation_id = fields.get("operation_id", [""])[0].strip()
+            raw_version = fields.get("version", [""])[0].strip()
+            source_target_id = fields.get("source_target_id", [""])[0].strip()
+            raw_source_version = fields.get("source_version", [""])[0].strip()
+            fallback = "/buscar"
+            dest = _safe_next_path(fields.get("next", [""])[0], fallback)
+            if intent not in ("save", "reset") or not target_id or not (
+                target_id.startswith("vac-") or target_id.startswith("emp-")
+            ) or not operation_id:
+                return override_problem("Formulario de corrección inválido.", 400, back=dest)
+            try:
+                version = int(raw_version)
+                if version < 0:
+                    raise ValueError
+            except ValueError:
+                return override_problem("Versión de corrección inválida.", 400, back=dest)
+            source_version: int | None = None
+            if source_target_id:
+                if (
+                    source_target_id == target_id
+                    or not (source_target_id.startswith("vac-") or source_target_id.startswith("emp-"))
+                ):
+                    return override_problem("Alias de corrección inválido.", 400, back=dest)
+                try:
+                    source_version = int(raw_source_version)
+                    if source_version < 1:
+                        raise ValueError
+                except ValueError:
+                    return override_problem("Versión del alias de corrección inválida.", 400, back=dest)
+            mod = tracking_module()
+            if mod is None or not hasattr(mod, "save_override"):
+                return override_problem("Correcciones locales no disponibles en este backend.", 503, back=dest)
+
+            def val(name: str) -> str:
+                return fields.get(name, [""])[0].strip()
+
+            if intent == "reset":
+                payload: dict = {}
+            else:
+                payload = {}
+                if target_id.startswith("vac-"):
+                    payload["role"] = val("override_role")
+                payload["employer"] = val("override_employer")
+                payload["location"] = val("override_location")
+                payload["shift"] = val("override_shift")
+                payload["modality"] = val("override_modality")
+                payload["until"] = val("override_until")
+                payload["channels"] = [c.strip() for c in fields.get("override_channels", []) if c.strip()]
+                raw_reqs = fields.get("override_requirements", [""])[0]
+                normalized_reqs = raw_reqs.replace("\r\n", "\n").replace("\r", "\n")
+                payload["requirements"] = [line.strip() for line in normalized_reqs.splitlines() if line.strip()]
+
+            try:
+                from ..search import override_alias_ids
+
+                records, read_err = await asyncio.to_thread(read_overrides_safe, db_path=tracking_db)
+                if read_err or records is None:
+                    return RedirectResponse(_override_result_url(dest, "read"), 303)
+                aliases = await asyncio.to_thread(
+                    override_alias_ids, target_id, cit_path=cit_path, tracking_db=tracking_db
+                )
+                if source_target_id and source_target_id not in aliases:
+                    return override_problem(
+                        "El alias de la corrección no coincide con esta oportunidad.", 409, back=dest
+                    )
+                save_kwargs = dict(_db_kwargs(tracking_db))
+                if source_target_id:
+                    save_kwargs["migrate_from"] = source_target_id
+                    save_kwargs["migrate_version"] = source_version
+                elif aliases:
+                    save_kwargs["conflict_ids"] = aliases
+                await asyncio.to_thread(
+                    mod.save_override,
+                    target_id,
+                    payload,
+                    operation_id=operation_id,
+                    version=version,
+                    **save_kwargs,
+                )
+            except RuntimeError:
+                return RedirectResponse(_override_result_url(dest, "conflict"), 303)
+            except ValueError as exc:
+                return override_problem(str(exc) or "Revisá los datos ingresados.", 422, back=dest)
+            except (sqlite3.Error, OSError):
+                return RedirectResponse(_override_result_url(dest, "read"), 303)
+            return RedirectResponse(_override_result_url(dest, "reset" if intent == "reset" else "saved"), 303)
 
 
 def _discard_result_url(
@@ -550,7 +935,7 @@ def _discard_result_url(
     parsed = urlsplit(url)
     preserved = [
         (key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=True)
-        if key not in {"discard_notice", "undo_target", "undo_operation", "undo_next"}
+        if key not in {"discard_notice", "override_notice", "undo_target", "undo_operation", "undo_next"}
     ]
     preserved.append(("discard_notice", notice))
     if undo_target and undo_operation:
@@ -559,4 +944,14 @@ def _discard_result_url(
             ("undo_operation", undo_operation),
             ("undo_next", undo_next),
         ))
+    return urlunsplit(parsed._replace(query=urlencode(preserved)))
+
+
+def _override_result_url(url: str, notice: str) -> str:
+    parsed = urlsplit(url)
+    preserved = [
+        (key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+        if key not in {"override_notice", "discard_notice", "undo_target", "undo_operation", "undo_next", "ok"}
+    ]
+    preserved.append(("override_notice", notice))
     return urlunsplit(parsed._replace(query=urlencode(preserved)))

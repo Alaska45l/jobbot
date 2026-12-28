@@ -1,0 +1,19 @@
+{# Silueta pixelada fiel a JobMascot (src/jobbot/tui/dashboard.py, líneas 67-170).
+   Grilla exacta de 18×11 celdas recortada horizontalmente a x=[2..16] (15×11). #}
+{% macro job_mascot(state='alert', status_text='', compact=false) %}
+{% set _body = 'M5 0h2v1h-2zM12 0h2v1h-2zM5 1h1v1h-1zM7 1h1v1h-1zM11 1h1v1h-1zM13 1h1v1h-1zM5 2h1v1h-1zM8 2h3v1h-3zM13 2h1v1h-1zM1 3h2v1h-2zM4 3h1v1h-1zM14 3h1v1h-1zM0 4h1v1h-1zM2 4h1v1h-1zM4 4h1v1h-1zM14 4h1v1h-1zM0 5h1v1h-1zM2 5h1v1h-1zM4 5h1v1h-1zM14 5h1v1h-1zM0 6h1v1h-1zM3 6h1v1h-1zM5 6h1v1h-1zM13 6h1v1h-1zM1 7h1v1h-1zM4 7h3v1h-3zM12 7h1v1h-1zM2 8h1v1h-1zM12 8h1v1h-1zM3 9h1v1h-1zM12 9h1v1h-1zM3 10h1v1h-1zM5 10h1v1h-1zM7 10h2v1h-2zM10 10h1v1h-1zM12 10h1v1h-1z' %}
+{% set _body_sleep = 'M5 0h2v1h-2zM12 0h2v1h-2zM5 1h1v1h-1zM7 1h1v1h-1zM11 1h1v1h-1zM13 1h1v1h-1zM5 2h1v1h-1zM8 2h3v1h-3zM13 2h1v1h-1zM1 3h2v1h-2zM4 3h1v1h-1zM14 3h1v1h-1zM0 4h1v1h-1zM2 4h1v1h-1zM4 4h1v1h-1zM14 4h1v1h-1zM0 5h1v1h-1zM2 5h1v1h-1zM4 5h1v1h-1zM14 5h1v1h-1zM0 6h1v1h-1zM3 6h1v1h-1zM5 6h1v1h-1zM13 6h1v1h-1zM1 7h1v1h-1zM4 7h3v1h-3zM12 7h1v1h-1zM2 8h1v1h-1zM12 8h1v1h-1zM2 9h11v1h-11z' %}
+<span class="mascot{% if compact %} mascot-compact{% endif %}" data-mascot-state="{{ state }}">
+  <svg viewBox="0 0 15 11" class="mascot-svg" aria-hidden="true" shape-rendering="crispEdges">
+    <path class="mascot-body" d="{{ _body_sleep if state == 'sleep' else _body }}"/>
+    {% if state == 'warn' %}
+      <path class="mascot-eyes mascot-eyes-warn" d="M7 4h1v0.5h-1zM11 4h1v0.5h-1z"/>
+    {% elif state == 'sleep' %}
+      <path class="mascot-eyes mascot-eyes-sleep" d="M7 4.35h1v0.3h-1zM11 4.35h1v0.3h-1z"/>
+    {% else %}
+      <path class="mascot-eyes mascot-eyes-alert" d="M7 4h1v1h-1zM11 4h1v1h-1z"/>
+    {% endif %}
+  </svg>
+  {% if status_text %}<span class="mascot-status"><span class="opp-toggle-sr">Estado: </span>{{ status_text }}</span>{% endif %}
+</span>
+{% endmacro %}

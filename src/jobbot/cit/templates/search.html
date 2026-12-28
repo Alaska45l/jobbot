@@ -4,22 +4,27 @@
 {% block crumb %}{{ 'explorar / empresas' if params.section=='companies' else 'explorar' }}{% endblock %}
 {% block content %}
 {% include "discard_feedback.html" %}
+{% if override_notice %}<div class="flash {{ 'err' if override_error or override_notice_kind in ('read', 'conflict') else 'ok' }}" role="status">{{ override_notice }}</div>{% endif %}
 {% if flash_ok %}<div class="flash ok" role="status">{{ flash_ok }}</div>{% endif %}
 {% set is_company = params.section == 'companies' %}
 {% set has_extra_filters = params.source or params.shift or params.age or params.channel or params.hide_expired %}
-<div class="hero">
-  {% include "coast.html" %}
-  <div class="eyebrow">// EXPLORAR</div>
-  <h1>{{ 'Empresas sin vacante' if is_company else 'Oportunidades descartadas' if discarded else 'Explorar oportunidades' }}<em>_</em></h1>
-</div>
+
+<header class="page-head">
+  <div>
+    <span class="eyebrow">Explorar</span>
+    <h1>{{ 'Empresas sin vacante' if is_company else 'Oportunidades descartadas' if discarded else 'Explorar oportunidades' }}</h1>
+  </div>
+  {% if integrated %}
+    <a class="link-u" href="{{ '/buscar' if discarded else '/buscar?discarded=1' }}">{{ 'Volver a activas →' if discarded else 'Ver descartadas →' }}</a>
+  {% endif %}
+</header>
 
 {% if not discarded %}<nav class="tabs" aria-label="Tipo de resultado">
   <a href="{{ link(section='jobs', page=1) }}"{% if not is_company %} aria-current="page"{% endif %}>Vacantes ({{ jobs }})</a>
   <a href="{{ link(section='companies', page=1) }}"{% if is_company %} aria-current="page"{% endif %}>Empresas ({{ companies }})</a>
- </nav>{% endif %}
-{% if integrated %}<p style="margin:-4px 0 10px"><a class="mint" href="{{ '/buscar' if discarded else '/buscar?discarded=1' }}">{{ 'Volver a explorar oportunidades →' if discarded else 'Ver oportunidades descartadas →' }}</a></p>{% endif %}
+</nav>{% endif %}
 
-<form class="panel" method="get" action="/buscar" style="padding:12px 14px">
+<form class="panel" method="get" action="/buscar" style="padding:10px 12px">
   <input type="hidden" name="section" value="{{ params.section }}">
   {% if discarded %}<input type="hidden" name="discarded" value="1">{% endif %}
   <div class="search-bar with-sort">
@@ -59,53 +64,80 @@
         {% elif params.hide_expired %}
         <input type="hidden" name="hide_expired" value="1"><span></span>
         {% else %}<span></span>{% endif %}
-        <a class="mint" href="/buscar?section={{ params.section }}{% if discarded %}&amp;discarded=1{% endif %}&amp;city=">Limpiar filtros</a>
+        <a class="link-u" href="/buscar?section={{ params.section }}{% if discarded %}&amp;discarded=1{% endif %}&amp;city=">Limpiar filtros</a>
       </div>
     </div>
   </details>
 </form>
 
-{% if integrated and tracking_error %}
-<div class="flash err" role="alert">{{ tracking_error }}</div>
+{% if (integrated and tracking_error) or warnings %}
+<div class="flash {{ 'err' if (integrated and tracking_error) else 'warn' }} notice-box" role="{{ 'alert' if (integrated and tracking_error) else 'status' }}">
+  <div class="notice-head">
+    <span class="notice-impact">
+      ▲ {% if integrated and tracking_error and warnings %}Resultados posiblemente incompletos: falló la lectura de seguimiento y hay avisos en fuentes locales.{% elif integrated and tracking_error %}No se pudo leer el seguimiento local; los estados y notas no están disponibles.{% else %}Resultados posiblemente incompletos ({{ warnings|length }} aviso{{ 's' if warnings|length != 1 else '' }} en fuentes locales).{% endif %}
+    </span>
+    <a class="notice-diag" href="{{ '/fuentes#diagnostico' if integrated else '#fuentes' }}">Ver diagnóstico →</a>
+  </div>
+  {% if (integrated and tracking_error) or warnings %}
+  <ul class="notice-reasons">
+    {% if integrated and tracking_error %}<li>{{ tracking_error }}</li>{% endif %}
+    {% for w in warnings %}
+      {% if not (integrated and w == tracking_error) %}<li>{{ w }}</li>{% endif %}
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="quiet">Motivo no informado.</p>
+  {% endif %}
+</div>
 {% endif %}
-{% if warnings %}
-<p class="warn" role="status" style="margin-bottom:10px">
-  Avisos de fuentes ({{ warnings|length }}) ·
-  <a class="mint" href="{{ '/fuentes#diagnostico' if integrated else '#fuentes' }}">Ver diagnóstico →</a>
-</p>
-{% endif %}
+
 <section>
   <div class="panel-head">
     <h2>{{ total }} {{ 'resultado' if total == 1 else 'resultados' }}</h2>
-    {% if enabled %}<a class="mint" href="#actualizar">Actualizar fuentes ↓</a>{% endif %}
+    {% if enabled %}<a class="link-u" href="#actualizar">Actualizar fuentes ↓</a>{% endif %}
   </div>
 
   {% if rows %}
-  <div class="opp-list">
-    {% for row in rows %}
-      {{ opportunity_card(
-        row,
-        is_company=is_company,
-        integrated=integrated,
-        sections=sections,
-        tracking_available=tracking_available,
-        tracking_map=tracking_map,
-        csrf=csrf,
-        op_id_factory=op_id_factory,
-        return_url=link(page=page),
-        unknown=unknown,
-        state_labels=state_labels,
-        reason_labels=reason_labels,
-        tracking_states=tracking_states,
-        index=loop.index
-      ) }}
-    {% endfor %}
+  <div id="missing-anchor-note" class="flash warn" role="status" hidden>Este aviso ya no figura en esta vista (pudo haberse descartado, filtrado o cambiado de página).</div>
+  <div class="opp-split" data-split-root>
+    <a class="skip-pane-link" href="#opp-detail-pane" data-skip-pane hidden>Ir al detalle de la oportunidad seleccionada</a>
+    <div class="opp-list{% if not integrated %} opp-list-no-action{% endif %}">
+      <div class="opp-list-head" aria-hidden="true">
+        <span>{{ 'Empresa · ubicación · condiciones' if is_company else 'Puesto · empresa · condiciones' }}</span>
+        <span class="opp-head-score">Puntaje</span>
+        {% if integrated %}<span class="opp-head-action">Acción</span>{% endif %}
+      </div>
+      {% for row in rows %}
+        {{ opportunity_card(
+          row,
+          is_company=is_company,
+          integrated=integrated,
+          sections=sections,
+          tracking_available=tracking_available,
+          tracking_map=tracking_map,
+          csrf=csrf,
+          op_id_factory=op_id_factory,
+          return_url=link(page=page),
+          unknown=unknown,
+          state_labels=state_labels,
+          reason_labels=reason_labels,
+          tracking_states=tracking_states,
+          shift_options=shift_options|default(None),
+          modality_options=modality_options|default(None),
+          channel_options=channel_options|default(None),
+          index=loop.index
+        ) }}
+      {% endfor %}
+    </div>
+    <aside id="opp-detail-pane" class="opp-detail-pane" aria-label="Detalle de la oportunidad" data-detail-pane tabindex="-1" hidden>
+      <p class="quiet opp-detail-empty">Elegí una oportunidad de la lista para ver puesto, condiciones, descripción y acciones.</p>
+    </aside>
   </div>
   {% else %}
   <div class="panel empty">
     <h3>{{ 'Sin coincidencias' if jobs or companies else 'Todavía no hay avisos locales' }}</h3>
     <p>Probá con otro puesto, quitá filtros o revisá tus fuentes.</p>
-    <a href="/buscar?section={{ params.section }}&amp;city=" class="mint">{{ 'Ver todas las empresas →' if is_company else 'Ver todas las vacantes →' }}</a>
+    <a href="/buscar?section={{ params.section }}&amp;city=" class="link-u">{{ 'Ver todas las empresas →' if is_company else 'Ver todas las vacantes →' }}</a>
   </div>
   {% endif %}
 
@@ -119,7 +151,7 @@
 </section>
 
 {% if enabled %}
-<details class="disclosure" id="actualizar">
+<details class="disclosure" id="actualizar" style="margin-top:12px">
   <summary>Actualizar fuentes locales</summary>
   <div class="disclosure-body">
     <form id="refresh" method="post" action="{{ link(page=page)|replace('/buscar?', '/buscar/actualizar?') }}" data-guard-submit class="btn-row">
@@ -130,7 +162,7 @@
       {% elif 'ATICMA' in enabled %}
         <button class="btn-ghost btn-sm" name="only" value="ATICMA">Importar ATICMA</button>
       {% endif %}
-      <span role="status" class="mint" hidden>Actualizando fuentes…</span>
+      <span role="status" class="quiet" hidden>Actualizando fuentes…</span>
     </form>
   </div>
 </details>
@@ -154,7 +186,7 @@
   <p class="quiet">La búsqueda usa las copias locales. Las fechas desconocidas no acreditan vigencia.</p>
   {% if enabled %}<p>Actualización manual · {{ enabled|join(' · ') }}</p>{% else %}<p>Actualización desactivada. Definí JOBBOT_SEARCH_SOURCES al iniciar.</p>{% endif %}
   {% for name, state in states.items() %}<p>{{ name }} · Última actualización correcta {{ state.stamp or unknown }}</p>{% endfor %}
-  {% for warning in warnings %}<p class="warn">{{ warning }}</p>{% endfor %}
+  {% for warning in warnings %}<p class="warn">▲ {{ warning }}</p>{% endfor %}
 </section>
 {% endif %}
 {% endblock %}

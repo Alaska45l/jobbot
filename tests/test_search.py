@@ -960,7 +960,7 @@ def test_unified_launcher_and_no_workers_cli(tmp_path, monkeypatch):
 
     out_default = run_launcher({})
     assert "SOURCES=cit\n" in out_default
-    assert "ARGS=-m jobbot --cit-serve --sin-trabajadores --cit-port 8766\n" in out_default
+    assert "ARGS=-m jobbot --cit-serve --sin-trabajadores --despacho-manual --cit-port 8766\n" in out_default
 
     out_aticma = run_launcher({"ATICMA_FILE": "/tmp/sintetico.json"})
     assert "SOURCES=cit,aticma\n" in out_aticma
@@ -973,7 +973,7 @@ def test_unified_launcher_and_no_workers_cli(tmp_path, monkeypatch):
     assert "SOURCES=\n" in out_disabled
 
     out_port = run_launcher({"JOBBOT_PORT": "9999"})
-    assert "ARGS=-m jobbot --cit-serve --sin-trabajadores --cit-port 9999\n" in out_port
+    assert "ARGS=-m jobbot --cit-serve --sin-trabajadores --despacho-manual --cit-port 9999\n" in out_port
 
     # Precedence with synthetic .env: exported env > .env > defaults, respecting explicit empty values.
     out_dotenv_aticma = run_launcher({}, 'ATICMA_FILE="/tmp/desde-env.json"\n')

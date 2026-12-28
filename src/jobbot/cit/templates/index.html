@@ -33,7 +33,7 @@
 {% endif %}
 
 {% if archived %}
-<p style="margin:0 0 10px"><a class="mint" href="/buscar?discarded=1">Ver oportunidades descartadas de Explorar →</a></p>
+<p style="margin:0 0 10px"><a class="link-u" href="/buscar?discarded=1">Ver oportunidades descartadas de Explorar →</a></p>
 {% endif %}
 
 {% include "dispatch_pause.html" %}
@@ -108,7 +108,7 @@
     {% endif %}
   {% else %}
     <div class="empty">
-      <p>{{ 'Todavía no hay correos enviados en esta página.' if history else 'Todavía no hay avisos en esta página.' }}{% if page > 1 %} <a class="mint" href="?page=1">Volver a la primera página</a>{% endif %}</p>
+      <p>{{ 'Todavía no hay correos enviados en esta página.' if history else 'Todavía no hay avisos en esta página.' }}{% if page > 1 %} <a class="link-u" href="?page=1">Volver a la primera página</a>{% endif %}</p>
     </div>
   {% endif %}
 </section>

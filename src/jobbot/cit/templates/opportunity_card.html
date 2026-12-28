@@ -1,8 +1,11 @@
-{% macro opportunity_card(row, is_company=false, integrated=false, sections=None, tracking_available=false, tracking_map=None, csrf='', op_id_factory=None, return_url='/buscar', unknown='Sin informar', state_labels=None, reason_labels=None, tracking_states=None, index=1) %}
+{% from "override_form.html" import override_form %}
+{% macro opportunity_card(row, is_company=false, integrated=false, sections=None, tracking_available=false, tracking_map=None, csrf='', op_id_factory=None, return_url='/buscar', unknown='Sin informar', state_labels=None, reason_labels=None, tracking_states=None, index=1, shift_options=None, modality_options=None, channel_options=None) %}
 {% set _states = state_labels or {'nueva':'Nueva','revisada':'Revisada','guardada':'Guardada','por_preparar':'Por preparar','postulada':'Postulada','entrevista':'Entrevista','rechazada':'Rechazada','contratada':'Contratada','archivada':'Archivada'} %}
 {% set _reasons = reason_labels or {'cumplido':'Cumplido','incompatible':'No coincide','desconocido':'Sin dato','deseable':'Deseable'} %}
 {% set _tstates = tracking_states or ('nueva','revisada','guardada','por_preparar','postulada','entrevista','rechazada','contratada','archivada') %}
 {% set tid = row.target_id if row.target_id is defined else '' %}
+{% set card_id = ('opp-' ~ (tid|replace(':', '-')|replace('/', '-')|replace(' ', '-'))) if tid else ('opp-row-' ~ index) %}
+{% set item_return_url = (return_url ~ '#' ~ card_id) if (card_id and '#' not in return_url) else return_url %}
 {% set tmap = tracking_map or {} %}
 {% set tr = (tmap.get(tid) if (integrated and tid) else None) or (row.tracking if (row.tracking is defined and row.tracking is mapping) else None) %}
 {% set sc = row.score if row.score is defined else None %}
@@ -11,58 +14,85 @@
 {% set tr_locked = tr_state in ['postulada','entrevista','rechazada','contratada','archivada'] %}
 {% set app_labels = {'borrador':'Borrador','pendiente':'En cola','enviando':'Enviando','aceptado':'Postulada','rechazado':'Rechazada','incierto':'Envío incierto','obsoleto':'Obsoleto'} %}
 {% set age_days = row.days if (row.days is defined and row.days is number) else None %}
-{% set show_save_btn = integrated and tracking_available and tid and tr_state in ['', 'nueva', 'revisada'] %}
-<div class="opp-item{% if show_save_btn %} has-save{% endif %}">
+{% set age_text = ('Hoy' if age_days == 0 else ('Hace 1 día' if age_days == 1 else 'Hace ' ~ age_days ~ ' días')) if age_days is not none else (row.published or 'Sin fecha') %}
+{% set _ov = row.override if (row.override is defined and row.override is mapping) else {} %}
+{% set _orig = row.original_fields if (row.original_fields is defined and row.original_fields is mapping) else {} %}
+{% set show_save_btn = integrated and tracking_available and tid and not row.discarded and tr_state in ['', 'nueva', 'revisada'] %}
+{% set show_discard_btn = integrated and tid and row.discard_available is defined and row.discard_available %}
+{% set detail_href = ('/oportunidades/detalle?target_id=' ~ (tid|urlencode) ~ '&return_to=' ~ (item_return_url|urlencode)) if (integrated and tid) else '' %}
+{% set opp_label = row.role or row.employer or 'oportunidad' %}
+<div class="opp-item{% if show_save_btn %} has-save{% endif %}" id="{{ card_id }}" data-target-id="{{ tid }}"{% if detail_href %} data-detail-url="{{ detail_href }}"{% endif %} tabindex="-1">
 <details class="opp-card row">
-  <summary>
+  <summary aria-label="Ver oportunidad: {{ opp_label }}">
     <div class="opp-top">
       <div class="opp-main">
         <span class="opp-title">{{ row.role or row.employer }}</span>
         <span class="opp-sub">
           {{ row.employer if row.role else 'Sin puesto anunciado' }}{% if row.review %} · <em>Revisar coincidencia</em>{% endif %}
+          · {{ row.location or unknown }}{% if not is_company %} · {{ row.shift or unknown }}{% endif %} · {{ age_text }}{% if _ov %} · <span class="edited-mark">Editado manualmente</span>{% endif %}
         </span>
+        {% if (integrated and tr_state) or (integrated and tr and tr.favorite) or row.status == 'Vencida' or (sections and row.application_status) %}
         <div class="opp-meta">
-          <span class="tag">{{ row.location or unknown }}</span>
-          {% if not is_company %}<span class="tag">{{ row.shift or unknown }}</span>{% endif %}
-          {% if age_days is not none %}
-            <span class="tag">{{ 'Hoy' if age_days == 0 else ('Hace 1 día' if age_days == 1 else 'Hace ' ~ age_days ~ ' días') }}</span>
-          {% elif row.published %}
-            <span class="tag">{{ row.published }}</span>
-          {% else %}
-            <span class="tag">Sin fecha</span>
-          {% endif %}
-          {% if sc is number %}
-            <span class="compat-pill{% if sc >= 70 %} high{% endif %}" title="Compatibilidad estimada según tus preferencias">{{ sc|int }}/100</span>
-          {% endif %}
-          <span class="tag {{ row.status if row.status in ['Vigente','Vencida'] else '' }}">{{ row.status if row.role else 'Directorio' }}</span>
+          {% if row.status == 'Vencida' %}<span class="tag red">▲ Vencida</span>{% endif %}
           {% if integrated and tr_state %}
-            <span class="tag mint">{{ _states.get(tr_state, tr_state) }}</span>
+            <span class="tag mint">● {{ _states.get(tr_state, tr_state) }}</span>
           {% endif %}
           {% if integrated and tr and tr.favorite %}
-            <span class="tag orange" title="Favorita">★</span>
+            <span class="tag orange" title="Favorita">★ Favorita</span>
           {% endif %}
           {% if sections and row.application_status %}
             <span class="tag {{ 'amber' if row.application_status in ['rechazado','incierto'] else 'mint' }}">Postulación · {{ app_labels.get(row.application_status, row.application_status) }}</span>
           {% endif %}
         </div>
+        {% endif %}
       </div>
-      <div class="opp-actions">
-        <span class="opp-toggle">Ver oportunidad</span>
+      <div class="opp-score-col">
+        {% if sc is number %}
+          <span class="compat-pill{% if sc >= 70 %} high{% endif %}" title="Compatibilidad estimada según tus preferencias">{{ sc|int }}/100</span>
+        {% else %}
+          <small class="quiet">—</small>
+        {% endif %}
       </div>
     </div>
   </summary>
 
   <div class="opp-body">
+    <header class="opp-detail-head">
+      <div class="opp-detail-head-top">
+        <div class="opp-detail-head-main">
+          <h3 class="opp-detail-role">{{ row.role or row.employer }}</h3>
+          <p class="opp-detail-employer">
+            {{ row.employer if row.role else 'Empresa sin puesto anunciado' }}{% if row.location %} · {{ row.location }}{% endif %}{% if not is_company and row.shift %} · {{ row.shift }}{% endif %}
+          </p>
+        </div>
+        {% if detail_href %}
+          <a class="btn btn-ghost btn-sm" href="{{ detail_href }}" aria-label="Vista completa de {{ opp_label }}">Vista completa →</a>
+        {% endif %}
+      </div>
+    </header>
+    {% if sc is number or row.status == 'Vencida' or row.discarded or (integrated and tr_state) or (integrated and tr and tr.favorite) or _ov %}
+    <div class="opp-detail-tags opp-meta">
+      {% if sc is number %}
+        <span class="compat-pill{% if sc >= 70 %} high{% endif %}" title="Compatibilidad estimada según tus preferencias">{{ sc|int }}/100</span>
+      {% endif %}
+      {% if row.status == 'Vencida' %}<span class="tag red">▲ Vencida</span>{% endif %}
+      {% if row.discarded %}<span class="tag amber">■ Descartada</span>{% endif %}
+      {% if integrated and tr_state %}<span class="tag mint">● {{ _states.get(tr_state, tr_state) }}</span>{% endif %}
+      {% if integrated and tr and tr.favorite %}<span class="tag orange">★ Favorita</span>{% endif %}
+      {% if _ov %}<span class="edited-mark">Editado manualmente</span>{% endif %}
+    </div>
+    {% endif %}
+
     <section class="opp-section">
       <h4>Condiciones</h4>
       <dl class="facts">
-        <dt>Localidad</dt><dd>{{ row.location or unknown }}</dd>
-        {% if not is_company %}<dt>Jornada</dt><dd>{{ row.shift or unknown }}</dd>{% endif %}
+        <dt>Localidad</dt><dd>{{ row.location or unknown }}{% if 'location' in _orig %} <small class="quiet">(orig.: {{ _orig.location or unknown }})</small>{% endif %}</dd>
+        {% if not is_company %}<dt>Jornada</dt><dd>{{ row.shift or unknown }}{% if 'shift' in _orig %} <small class="quiet">(orig.: {{ _orig.shift or unknown }})</small>{% endif %}</dd>{% endif %}
         <dt>Estado</dt><dd>{{ row.status if row.role else 'Empresa sin vacante' }}</dd>
         <dt>Publicado</dt><dd>{{ row.published or unknown }}</dd>
         <dt>Detectado</dt><dd>{{ row.detected or unknown }}</dd>
-        {% if row.modality %}<dt>Modalidad</dt><dd>{{ row.modality }}</dd>{% endif %}
-        {% if row.until %}<dt>Vence</dt><dd>{{ row.until }}</dd>{% endif %}
+        {% if row.modality %}<dt>Modalidad</dt><dd>{{ row.modality }}{% if 'modality' in _orig %} <small class="quiet">(orig.: {{ _orig.modality or unknown }})</small>{% endif %}</dd>{% endif %}
+        {% if row.until %}<dt>Vence</dt><dd>{{ row.until }}{% if 'until' in _orig %} <small class="quiet">(orig.: {{ _orig.until or unknown }})</small>{% endif %}</dd>{% endif %}
       </dl>
       {% for condition in row.conditions or [] %}<p>{{ condition }}</p>{% endfor %}
     </section>
@@ -81,20 +111,26 @@
 
     <section class="opp-section">
       <h4>Requisitos</h4>
-      {% set rns = namespace(items=[]) %}
-      {% for item in row.origins %}
-        {% for req in item.requirements or [] %}
-          {% if req and req not in rns.items %}{% set rns.items = rns.items + [req] %}{% endif %}
-        {% endfor %}
-      {% endfor %}
-      {% if rns.items %}
-        <ul>{% for req in rns.items %}<li>{{ req }}</li>{% endfor %}</ul>
+      {% set ov_reqs = row.requirements_override if (row.requirements_override is defined and row.requirements_override) else [] %}
+      {% if ov_reqs %}
+        <ul>{% for req in ov_reqs %}<li>{{ req }}</li>{% endfor %}</ul>
+        <p class="quiet" style="font-size:11.5px">Editado manualmente{% if _orig.get('requirements') %} · Original: {{ _orig.get('requirements')|join(' · ') }}{% endif %}</p>
       {% else %}
-        <p class="quiet">Sin requisitos informados.</p>
+        {% set rns = namespace(items=[]) %}
+        {% for item in row.origins %}
+          {% for req in item.requirements or [] %}
+            {% if req and req not in rns.items %}{% set rns.items = rns.items + [req] %}{% endif %}
+          {% endfor %}
+        {% endfor %}
+        {% if rns.items %}
+          <ul>{% for req in rns.items %}<li>{{ req }}</li>{% endfor %}</ul>
+        {% else %}
+          <p class="quiet">Sin requisitos informados.</p>
+        {% endif %}
       {% endif %}
     </section>
 
-    <details class="disclosure">
+    <details class="disclosure" style="margin-bottom:0">
       <summary>Compatibilidad{% if sc is number %} · {{ sc|int }}/100{% endif %}</summary>
       <div class="disclosure-body">
         <p class="quiet" style="margin-bottom:8px;font-size:11.5px">El puntaje compara el aviso con tus preferencias. No predice si te van a contratar. La falta de datos no implica rechazo ni probabilidad de selección.</p>
@@ -119,7 +155,7 @@
     <section class="opp-section">
       <h4>Canal, CV y origen</h4>
       <dl class="facts">
-        <dt>Fuentes</dt><dd class="mint">{{ row.sources|join(' + ') }}</dd>
+        <dt>Fuentes</dt><dd>{{ row.sources|join(' + ') }}</dd>
         <dt>Canales</dt><dd>{{ row.channels|join(' · ') }}</dd>
         {% if row.role %}<dt>CV sugerido</dt><dd>{{ row.profile|replace("CV_", "")|replace("_", " ") }}</dd>{% endif %}
       </dl>
@@ -127,9 +163,9 @@
       <div class="origin-card">
         <div><strong>{{ item.source }}</strong> · {{ item.reference or 'Sin referencia' }}</div>
         <div class="origin-links">
-          {% if sections and item.notice_id %}<a href="/avisos/{{ item.notice_id }}">Gestionar aviso →</a>{% endif %}
+          {% if sections and item.notice_id %}<a href="/avisos/{{ item.notice_id }}" data-return-to="{{ item_return_url }}">Gestionar aviso →</a>{% endif %}
           {% for href in [item.url, item.form] + (item.other_urls or []) %}
-            {% if href and (href.startswith('https://') or href.startswith('http://')) %}<a href="{{ href }}" target="_blank" rel="noopener noreferrer">{{ 'Abrir formulario' if href==item.form else 'Ver origen' }} ↗</a>{% endif %}
+            {% if href and (href.startswith('https://') or href.startswith('http://')) %}<a href="{{ href }}" target="_blank" rel="noopener noreferrer">{{ 'Formulario externo' if href==item.form else 'Origen externo' }} ↗</a>{% endif %}
           {% endfor %}
         </div>
       </div>
@@ -140,27 +176,30 @@
     <div class="opp-section">
       <div class="btn-row">
         {% if not is_company %}
-          <a class="btn{% if tr_locked %} btn-ghost{% endif %} btn-sm" href="/preparar?target_id={{ tid|urlencode }}&amp;role={{ (row.role or '')|urlencode }}&amp;employer={{ (row.employer or '')|urlencode }}&amp;channel={{ (row.channels[0] if row.channels else '')|urlencode }}&amp;profile={{ (row.profile if row.profile and row.profile != 'Elegir manualmente' else '')|urlencode }}&amp;notice_id={{ row.notice_id or '' }}">Preparar postulación →</a>
+          <a class="btn{% if tr_locked %} btn-ghost{% endif %} btn-sm" href="/preparar?target_id={{ tid|urlencode }}&amp;role={{ (row.role or '')|urlencode }}&amp;employer={{ (row.employer or '')|urlencode }}&amp;channel={{ (row.channels[0] if row.channels else '')|urlencode }}&amp;profile={{ (row.profile if row.profile and row.profile != 'Elegir manualmente' else '')|urlencode }}&amp;notice_id={{ row.notice_id or '' }}&amp;return_to={{ item_return_url|urlencode }}">Preparar postulación →</a>
         {% else %}
-          <a class="btn btn-sm" href="/seguimiento?kind=espontanea&amp;employer={{ (row.employer or '')|urlencode }}">Registrar espontánea →</a>
-          <a class="btn btn-ghost btn-sm" href="/preparar?target_id={{ tid|urlencode }}&amp;role=&amp;employer={{ (row.employer or '')|urlencode }}&amp;channel={{ (row.channels[0] if row.channels else '')|urlencode }}">Preparar CV</a>
+          <a class="btn btn-sm" href="/seguimiento?kind=espontanea&amp;employer={{ (row.employer or '')|urlencode }}&amp;return_to={{ item_return_url|urlencode }}">Registrar espontánea →</a>
+          <a class="btn btn-ghost btn-sm" href="/preparar?target_id={{ tid|urlencode }}&amp;role=&amp;employer={{ (row.employer or '')|urlencode }}&amp;channel={{ (row.channels[0] if row.channels else '')|urlencode }}&amp;return_to={{ item_return_url|urlencode }}">Preparar CV</a>
         {% endif %}
         {% if tid %}
-          <a class="btn{% if not tr_locked %} btn-ghost{% endif %} btn-sm" href="/seguimiento/detalle?target_id={{ tid|urlencode }}">Ver seguimiento e historial →</a>
+          <a class="btn{% if not tr_locked %} btn-ghost{% endif %} btn-sm" href="/seguimiento/detalle?target_id={{ tid|urlencode }}" data-return-to="{{ item_return_url }}">Ver seguimiento e historial →</a>
+        {% endif %}
+        {% if show_discard_btn %}
+        <form method="post" action="/oportunidades/descarte" class="discard-form" style="margin:0;display:inline-flex;align-items:center;gap:6px" data-guard-submit>
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="operation_id" value="{{ op_id_factory() }}">
+          <input type="hidden" name="target_id" value="{{ tid }}">
+          <input type="hidden" name="version" value="{{ row.discard_version|default(0, true) }}">
+          <input type="hidden" name="intent" value="{{ 'restore' if row.discarded else 'discard' }}">
+          <input type="hidden" name="next" value="{{ item_return_url }}">
+          <button type="submit" class="btn btn-ghost btn-sm" aria-label="{{ ('Restaurar ' if row.discarded else 'Descartar ') ~ opp_label }}">{{ 'Restaurar' if row.discarded else 'Descartar' }}</button>
+          <span role="status" class="quiet" hidden>{{ 'Restaurando…' if row.discarded else 'Descartando…' }}</span>
+        </form>
         {% endif %}
       </div>
 
-      {% if tid and row.discard_available is defined and row.discard_available %}
-      <form method="post" action="/oportunidades/descarte" class="btn-row discard-form" data-guard-submit>
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-        <input type="hidden" name="operation_id" value="{{ op_id_factory() }}">
-        <input type="hidden" name="target_id" value="{{ tid }}">
-        <input type="hidden" name="version" value="{{ row.discard_version|default(0, true) }}">
-        <input type="hidden" name="intent" value="{{ 'restore' if row.discarded else 'discard' }}">
-        <input type="hidden" name="next" value="{{ return_url }}">
-        <button type="submit" class="btn btn-ghost btn-sm">{{ 'Restaurar oportunidad' if row.discarded else 'Descartar oportunidad' }}</button>
-        <span role="status" class="mint" hidden>{{ 'Restaurando…' if row.discarded else 'Descartando…' }}</span>
-      </form>
+      {% if tid and row.override_available is defined and row.override_available %}
+      {{ override_form(row, tid, csrf, op_id_factory, item_return_url, is_company=is_company, shift_options=shift_options, modality_options=modality_options, channel_options=channel_options) }}
       {% endif %}
 
       {% if tracking_available and tid %}
@@ -173,10 +212,10 @@
         <input type="hidden" name="employer" value="{{ row.employer or '' }}">
         <input type="hidden" name="role" value="{{ '' if (is_company or tid.startswith('emp-')) else (row.role or '') }}">
         {% endif %}
-        <input type="hidden" name="next" value="{{ return_url }}">
+        <input type="hidden" name="next" value="{{ item_return_url }}">
         <input type="hidden" name="version" value="{{ tr.version if (tr and tr.version is defined and tr.version is not none) else 0 }}">
         {% if tr_locked %}
-          <div style="padding-bottom:5px"><small>Estado actual</small> <span class="tag mint">{{ _states.get(tr_state, tr_state) }}</span></div>
+          <div style="padding-bottom:5px"><small>Estado actual</small> <span class="tag mint">● {{ _states.get(tr_state, tr_state) }}</span></div>
         {% else %}
         <input type="hidden" name="edit_state" value="1">
         <label>Estado
@@ -193,7 +232,7 @@
         <input type="hidden" name="favorite" value="0">
         <label class="check-inline" style="flex:0;padding-bottom:6px"><input type="checkbox" name="favorite" value="1"{% if tr and tr.favorite %} checked{% endif %}> Favorita</label>
         <button type="submit" class="btn-mint btn-sm">Guardar cambios</button>
-        <span role="status" class="mint" hidden>Guardando…</span>
+        <span role="status" class="quiet" hidden>Guardando…</span>
       </form>
       {% endif %}
     </div>
@@ -208,20 +247,22 @@
   </div>
 </details>
 {% if show_save_btn %}
-<form method="post" action="/seguimiento" class="opp-quick-save" data-guard-submit>
-  <input type="hidden" name="csrf" value="{{ csrf }}">
-  <input type="hidden" name="operation_id" value="{{ op_id_factory() }}">
-  <input type="hidden" name="target_id" value="{{ tid }}">
-  <input type="hidden" name="version" value="{{ tr.version if (tr and tr.version is defined and tr.version is not none) else 0 }}">
-  {% if not tr %}
-  <input type="hidden" name="kind" value="{{ 'espontanea' if (is_company or tid.startswith('emp-')) else 'vinculada' }}">
-  <input type="hidden" name="employer" value="{{ row.employer or '' }}">
-  <input type="hidden" name="role" value="{{ '' if (is_company or tid.startswith('emp-')) else (row.role or '') }}">
-  {% endif %}
-  <input type="hidden" name="state" value="guardada">
-  <input type="hidden" name="next" value="{{ return_url }}">
-  <button type="submit" class="btn-mint btn-sm">Guardar</button>
-</form>
+<div class="opp-quick-bar" role="group" aria-label="Guardado rápido para {{ opp_label }}">
+  <form method="post" action="/seguimiento" class="opp-quick-save" data-guard-submit>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="operation_id" value="{{ op_id_factory() }}">
+    <input type="hidden" name="target_id" value="{{ tid }}">
+    <input type="hidden" name="version" value="{{ tr.version if (tr and tr.version is defined and tr.version is not none) else 0 }}">
+    {% if not tr %}
+    <input type="hidden" name="kind" value="{{ 'espontanea' if (is_company or tid.startswith('emp-')) else 'vinculada' }}">
+    <input type="hidden" name="employer" value="{{ row.employer or '' }}">
+    <input type="hidden" name="role" value="{{ '' if (is_company or tid.startswith('emp-')) else (row.role or '') }}">
+    {% endif %}
+    <input type="hidden" name="state" value="guardada">
+    <input type="hidden" name="next" value="{{ item_return_url }}">
+    <button type="submit" class="btn btn-mint btn-sm" aria-label="Guardar {{ opp_label }}">Guardar</button>
+  </form>
+</div>
 {% endif %}
 </div>
 {% endmacro %}

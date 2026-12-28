@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import secrets
 import sqlite3
+from collections.abc import Callable
+from contextlib import closing
 from dataclasses import astuple, dataclass
 from pathlib import Path
 from time import time, time_ns
@@ -64,6 +66,16 @@ CREATE TABLE IF NOT EXISTS cit_notices (
     discovered INTEGER NOT NULL
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS cit_discard_intents (
+    notice_id INTEGER PRIMARY KEY REFERENCES cit_notices(id) ON DELETE CASCADE,
+    fingerprint TEXT NOT NULL,
+    catalog TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    operation_id TEXT NOT NULL,
+    catalog_version INTEGER NOT NULL,
+    token TEXT NOT NULL
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS cit_post_notices (
     post_id TEXT NOT NULL REFERENCES cit_posts(id),
     notice_id INTEGER NOT NULL REFERENCES cit_notices(id),
@@ -91,7 +103,8 @@ CREATE TABLE IF NOT EXISTS cit_outbox (
     pdf BLOB,
     message_id TEXT NOT NULL UNIQUE,
     detail TEXT NOT NULL DEFAULT '',
-    attempts INTEGER NOT NULL DEFAULT 0
+    attempts INTEGER NOT NULL DEFAULT 0,
+    cv_ref TEXT NOT NULL DEFAULT ''
 ) STRICT;
 CREATE INDEX IF NOT EXISTS cit_outbox_dispatch ON cit_outbox(status, next_attempt);
 CREATE INDEX IF NOT EXISTS cit_outbox_dedupe ON cit_outbox(dedupe_key, status, created);
@@ -177,6 +190,51 @@ class Draft:
     pdf: bytes
     message_id: str
     dedupe_key: str
+    cv_ref: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class DiscardDecision:
+    catalog: Path
+    target_id: str
+    operation_id: str
+    catalog_version: int
+    write: Callable[[], None]
+
+
+def _apply_discard(conn: sqlite3.Connection, notice_id: int, discarded: bool) -> None:
+    conn.execute("""
+        UPDATE cit_notices SET discarded = ?, actionable = 0 WHERE id = ? AND discarded != ?
+    """, (discarded, notice_id, discarded))
+    # Restoring a notice must never make an old pending entry eligible again.
+    conn.execute("""
+        UPDATE cit_outbox SET status = 'obsoleto', detail = 'El aviso fue descartado'
+        WHERE notice_id = ? AND status = 'pendiente'
+    """, (notice_id,))
+
+
+def _recover_discard(conn: sqlite3.Connection, intent: sqlite3.Row) -> None:
+    from jobbot.search import connect
+
+    with closing(connect(Path(intent["catalog"]))) as catalog:
+        has_journal = catalog.execute("""
+            SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'jobbot_discard_ops'
+        """).fetchone()
+        # Ignore replays older than the version observed when the intent was registered.
+        decision = catalog.execute("""
+            SELECT d.discarded FROM jobbot_discard_ops op JOIN jobbot_discards d USING (target_id)
+            WHERE op.target_id = ? AND op.operation_id = ?
+              AND json_extract(op.snapshot, '$.version') >= ?
+        """, (intent["target_id"], intent["operation_id"], intent["catalog_version"])).fetchone() if has_journal else None
+    if decision is not None:
+        notice = conn.execute("""
+            SELECT n.fingerprint, o.status FROM cit_notices n LEFT JOIN cit_outbox o ON o.notice_id = n.id
+            WHERE n.id = ?
+        """, (intent["notice_id"],)).fetchone()
+        if notice is None or notice["fingerprint"] != intent["fingerprint"] or notice["status"] in ("enviando", "aceptado"):
+            raise Conflict("El aviso cambió. No se pudo recuperar su descarte.")
+        _apply_discard(conn, intent["notice_id"], bool(decision["discarded"]))
+    conn.execute("DELETE FROM cit_discard_intents WHERE notice_id = ?", (intent["notice_id"],))
 
 
 class Store:
@@ -218,6 +276,15 @@ class Store:
                     ALTER TABLE cit_notices ADD COLUMN section_override TEXT
                         CHECK (section_override IN ('telefono', 'presenciales'))
                 """)
+            outbox_columns = {row["name"] for row in conn.execute("PRAGMA table_info(cit_outbox)")}
+            if "cv_ref" not in outbox_columns:
+                conn.execute("ALTER TABLE cit_outbox ADD COLUMN cv_ref TEXT NOT NULL DEFAULT ''")
+            for intent in conn.execute("SELECT * FROM cit_discard_intents").fetchall():
+                try:
+                    _recover_discard(conn, intent)
+                except (sqlite3.Error, Conflict):
+                    # An unresolved intent continues to block dispatch.
+                    continue
 
     def cursor(self) -> int | None:
         with self.connect() as conn:
@@ -287,6 +354,18 @@ class Store:
         with self.connect() as conn:
             return conn.execute(f"{_NOTICE} WHERE n.id = ?", (notice_id,)).fetchone()
 
+    def get_reconciled_notice(self, notice_id: int) -> sqlite3.Row | None:
+        """Read the CIT state for a new Explore action after resolving any prior intent."""
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            pending = conn.execute("SELECT * FROM cit_discard_intents WHERE notice_id = ?", (notice_id,)).fetchone()
+            if pending is not None:
+                _recover_discard(conn, pending)
+            notice = conn.execute(f"{_NOTICE} WHERE n.id = ?", (notice_id,)).fetchone()
+            # Persist recovery even if validation of the new action subsequently fails.
+            conn.commit()
+            return notice
+
     def list_notices(self, page: int, *, section: str | None = None) -> list[sqlite3.Row]:
         with self.connect() as conn:
             return conn.execute(f"""
@@ -336,26 +415,64 @@ class Store:
             if current != section:
                 conn.execute("UPDATE cit_notices SET section_override = ?, actionable = 0 WHERE id = ?", (section, notice_id))
 
-    def set_discarded(self, notice_id: int, discarded: bool) -> None:
+    def set_discarded(
+        self, notice_id: int, discarded: bool, *,
+        expected_fingerprint: str | None = None, expected_discarded: bool | None = None,
+        synchronize: Callable[[], DiscardDecision | None] | None = None,
+    ) -> None:
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            pending = conn.execute("SELECT * FROM cit_discard_intents WHERE notice_id = ?", (notice_id,)).fetchone()
+            if pending is not None:
+                _recover_discard(conn, pending)
             row = conn.execute("""
-                SELECT n.discarded, o.status FROM cit_notices n
+                SELECT n.discarded, n.fingerprint, o.status FROM cit_notices n
                 LEFT JOIN cit_outbox o ON o.notice_id = n.id
                 WHERE n.id = ? AND n.reason != 'Publicidad'
             """, (notice_id,)).fetchone()
             if row is None:
                 raise Conflict("El aviso dejó de estar disponible.")
-            if row["discarded"] == discarded:
-                return
-            if discarded and row["status"] == "enviando":
+            if expected_fingerprint is not None:
+                expected_states = {expected_discarded, discarded} if pending is not None else {expected_discarded}
+                if row["fingerprint"] != expected_fingerprint or row["discarded"] not in expected_states:
+                    raise Conflict("El aviso cambió. Volvé a abrirlo.")
+                if row["status"] == "aceptado":
+                    raise Conflict("La postulación ya figura en el historial.")
+            if row["status"] == "enviando":
                 raise Conflict("El envío está en curso. Volvé a intentar cuando termine.")
-            conn.execute("UPDATE cit_notices SET discarded = ?, actionable = 0 WHERE id = ?", (discarded, notice_id))
-            if discarded:
+            decision = synchronize() if synchronize is not None else None
+            if decision is not None:
+                catalog = decision.catalog.resolve()
+                if catalog == self.path.resolve():
+                    raise Conflict("CIT y Explorar necesitan bases separadas para sincronizar el descarte.")
+                # Make the journal readable even if the first catalog write never starts.
+                descriptor = os.open(catalog, os.O_CREAT | os.O_RDWR, 0o600)
+                os.close(descriptor)
+                token = secrets.token_hex(16)
                 conn.execute("""
-                    UPDATE cit_outbox SET status = 'obsoleto', pdf = NULL, detail = 'El aviso fue descartado'
-                    WHERE notice_id = ? AND status IN ('borrador', 'pendiente')
-                """, (notice_id,))
+                    INSERT INTO cit_discard_intents VALUES (?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    notice_id, row["fingerprint"], str(catalog), decision.target_id,
+                    decision.operation_id.strip(), decision.catalog_version, token,
+                ))
+                # Keep the queue guard durable before the other database can commit.
+                conn.commit()
+                conn.execute("BEGIN IMMEDIATE")
+                intent = conn.execute("""
+                    SELECT * FROM cit_discard_intents WHERE notice_id = ? AND token = ?
+                """, (notice_id, token)).fetchone()
+                if intent is None:
+                    raise Conflict("El aviso cambió. Volvé a abrirlo.")
+                try:
+                    decision.write()
+                except (RuntimeError, ValueError):
+                    # A rejected or stale form can release its guard if the journal is readable.
+                    _recover_discard(conn, intent)
+                    conn.commit()
+                    raise
+            _apply_discard(conn, notice_id, discarded)
+            if decision is not None:
+                conn.execute("DELETE FROM cit_discard_intents WHERE notice_id = ?", (notice_id,))
 
     def defer_profile(self, notice_id: int) -> None:
         with self.connect() as conn:
@@ -376,6 +493,7 @@ class Store:
             return conn.execute(f"""
                 {_NOTICE}
                 WHERE n.actionable = 1 AND n.discarded = 0 AND {_CONTACT_SECTION} = 'avisos' AND n.historical = 0 AND o.notice_id IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM cit_discard_intents i WHERE i.notice_id = n.id)
                   AND n.profile IN ({placeholders}) AND ({_LATEST_POST}) >= ?
                 ORDER BY n.discovered, n.id LIMIT ?
             """, (*sorted(profiles), cutoff, max(0, limit - pending))).fetchall()
@@ -402,12 +520,15 @@ class Store:
                        ({_LATEST_POST}) AS published, o.status
                 FROM cit_notices n LEFT JOIN cit_outbox o ON o.notice_id = n.id
                 WHERE n.id = ? AND n.reason != 'Publicidad' AND n.discarded = 0
+                  AND NOT EXISTS (SELECT 1 FROM cit_discard_intents i WHERE i.notice_id = n.id)
             """, (notice_id,)).fetchone()
             if not available or not available["published"]:
                 raise Conflict("El aviso dejó de estar disponible.")
             if available["section"] != "avisos":
                 raise Conflict("El aviso está en una sección de entrega directa.")
             if automatic:
+                if draft.cv_ref:
+                    raise Conflict("El envío automático no admite un adjunto personalizado.")
                 eligible = (
                     available["status"] is None and available["actionable"] and not available["historical"]
                     and available["profile"] == draft.profile
@@ -428,8 +549,8 @@ class Store:
             conn.execute("""
                 INSERT INTO cit_outbox (
                     notice_id, token, status, mode, created, next_attempt, recipient, sender,
-                    profile, subject, body, filename, pdf, message_id, dedupe_key
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    profile, subject, body, filename, pdf, message_id, dedupe_key, cv_ref
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 notice_id, token, "pendiente" if automatic else "borrador",
                 "auto" if automatic else "manual", now, now, *astuple(draft)
@@ -451,6 +572,7 @@ class Store:
                 SELECT o.* FROM cit_outbox o JOIN cit_notices n ON n.id = o.notice_id
                 WHERE n.id = ? AND o.token = ? AND o.status = 'borrador'
                   AND o.created >= ? AND n.discarded = 0 AND {_CONTACT_SECTION} = 'avisos' AND EXISTS ({_ACTIVE_POST})
+                  AND NOT EXISTS (SELECT 1 FROM cit_discard_intents i WHERE i.notice_id = n.id)
             """, (notice_id, token, now - PREVIEW_AGE)).fetchone()
             if not draft:
                 raise Conflict("El borrador cambió, venció o ya fue confirmado.")
@@ -475,12 +597,14 @@ class Store:
             conn.execute("""
                 UPDATE cit_outbox SET status = 'obsoleto', pdf = NULL, detail = 'La vista previa venció'
                 WHERE status = 'borrador' AND created < ?
+                  AND notice_id NOT IN (SELECT notice_id FROM cit_discard_intents)
             """, (now - PREVIEW_AGE,))
             conn.execute(f"""
                 UPDATE cit_outbox SET status = 'obsoleto', pdf = NULL, detail = 'Venció el plazo de envío automático'
                 WHERE status = 'pendiente' AND mode = 'auto' AND EXISTS (
                     SELECT 1 FROM cit_notices n WHERE n.id = cit_outbox.notice_id AND ({_LATEST_POST}) < ?
                 )
+                  AND notice_id NOT IN (SELECT notice_id FROM cit_discard_intents)
             """, ((now - AUTO_MAX_AGE) * 1_000_000,))
             if daily_limit <= 0 or _dispatch_pause(conn, now, daily_limit, interval):
                 return None
@@ -490,6 +614,7 @@ class Store:
             row = conn.execute(f"""
                 SELECT o.* FROM cit_outbox o JOIN cit_notices n ON n.id = o.notice_id
                 WHERE o.status = 'pendiente' AND o.next_attempt <= ? AND n.discarded = 0 AND EXISTS ({_ACTIVE_POST})
+                  AND NOT EXISTS (SELECT 1 FROM cit_discard_intents i WHERE i.notice_id = n.id)
                   AND (o.mode = 'manual' OR (n.physical_only = 0 AND o.profile IN ({placeholders})))
                 ORDER BY (o.mode = 'auto'), o.created, o.notice_id LIMIT 1
             """, (now, *sorted(profiles))).fetchone()

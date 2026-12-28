@@ -3,12 +3,12 @@
 {% block cit_title %}{{ notice.display_role or "Aviso" }}{% endblock %}
 {% block main %}
 <div class="btn-row" style="justify-content:space-between;margin-bottom:12px">
-  <a class="mint" href="{{ sections[section][0] }}">← {{ sections[section][1] }}</a>
+  <a class="back-link" href="{{ back_url }}">← {{ back_label }}</a>
   <div class="btn-row">
     <span class="status-badge" data-status="{{ 'descartado' if section == 'descartados' else notice.status or 'revision' }}">
       {{ 'Enviado' if section == 'historial' else 'Descartado' if section == 'descartados' else notice.status|capitalize if notice.status else 'Por revisar' }}
     </span>
-    {{ notice_action(notice, csrf) }}
+    {{ notice_action(notice, csrf, return_to=return_to|default('')) }}
   </div>
 </div>
 
@@ -28,7 +28,7 @@
         {% if notice.email %}<dt>Correo</dt><dd>{{ notice.email }}</dd>{% endif %}
         {% if notice.email_hint %}<dt>Correo a revisar</dt><dd><code>{{ notice.email_hint }}</code></dd>{% endif %}
         {% if notice.phone %}
-          <dt>Teléfono</dt><dd>{% if whatsapp_link or section != 'avisos' %}{{ notice.phone }}{% else %}<a class="mint" href="tel:{{ notice.phone }}">{{ notice.phone }}</a>{% endif %}</dd>
+          <dt>Teléfono</dt><dd>{% if whatsapp_link or section != 'avisos' %}{{ notice.phone }}{% else %}<a class="link-u" href="tel:{{ notice.phone }}">{{ notice.phone }}</a>{% endif %}</dd>
         {% endif %}
         {% if notice.subject %}<dt>Asunto indicado</dt><dd>{{ notice.subject }}</dd>{% endif %}
       </dl>
@@ -65,7 +65,7 @@
 
     <div class="panel" style="padding:10px 13px">
       <p class="quiet" style="font-size:11.5px;margin-bottom:6px">Preparar un CV o borrador local nunca registra envío automático.</p>
-      <a class="btn btn-ghost btn-sm" href="/preparar?role={{ (notice.role or '')|urlencode }}&amp;employer={{ (notice.employer or '')|urlencode }}&amp;profile={{ (selected_profile or '')|urlencode }}&amp;notice_id={{ notice.id }}">Preparar postulación →</a>
+      <a class="btn btn-ghost btn-sm" href="/preparar?role={{ (notice.role or '')|urlencode }}&amp;employer={{ (notice.employer or '')|urlencode }}&amp;profile={{ (cv_ref or selected_profile or '')|urlencode }}{% if can_edit and not whatsapp_link %}&amp;channel=Correo{% elif whatsapp_link %}&amp;channel=WhatsApp{% endif %}&amp;notice_id={{ notice.id }}{% if return_to %}&amp;return_to={{ return_to|urlencode }}{% endif %}">Preparar postulación →</a>
     </div>
   </div>
 
@@ -131,6 +131,10 @@
         <form action="/avisos/{{ notice.id }}/preparar" method="post" style="display:grid;gap:9px">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <input type="hidden" name="profile" value="{{ selected_profile }}">
+          {% if cv_ref %}
+          <input type="hidden" name="cv_ref" value="{{ cv_ref }}">
+          <p class="quiet" style="font-size:11.5px;margin:0">Adjunto PDF seleccionado: <strong>{{ cv_ref_label }}</strong> · <a class="link-u" href="/preparar?notice_id={{ notice.id }}&amp;profile={{ cv_ref|urlencode }}&amp;channel=Correo{% if return_to %}&amp;return_to={{ return_to|urlencode }}{% endif %}">Cambiar CV →</a></p>
+          {% endif %}
           <label>Destinatario <input required type="email" name="recipient" maxlength="254" value="{{ values.recipient or '' }}"></label>
           <label>Asunto <input required name="subject" maxlength="160" value="{{ values.subject or '' }}"></label>
           <label>Mensaje <textarea required name="body" rows="8" maxlength="10000">{{ values.body or '' }}</textarea></label>
@@ -139,7 +143,7 @@
             <button type="submit">Previsualizar correo</button>
             {% if saved %}
               <a class="btn btn-ghost btn-sm" href="/avisos/{{ notice.id }}/previa/{{ saved.token }}">Vista previa guardada</a>
-              {% if not regenerated %}<a class="mint" href="/avisos/{{ notice.id }}?perfil={{ selected_profile }}&amp;sugerencia=true">Regenerar asunto y mensaje</a>{% endif %}
+              {% if not regenerated %}<a class="link-u" href="/avisos/{{ notice.id }}?perfil={{ selected_profile }}&amp;sugerencia=true">Regenerar asunto y mensaje</a>{% endif %}
             {% endif %}
           </div>
         </form>

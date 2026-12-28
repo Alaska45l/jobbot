@@ -159,11 +159,14 @@ def _single_line(value: str, label: str, limit: int) -> str:
 async def prepare_draft(
     notice: Mapping | sqlite3.Row, *, name: str, sender: str, recipient: str,
     profile: str, subject: str, body: str, filename: str,
+    pdf_bytes: bytes | None = None, cv_ref: str = "",
 ) -> Draft:
     if profile not in PROFILES:
         raise ValueError("Elegí un perfil de CV del catálogo.")
     if not perfil_configurado(profile):
         raise ValueError("Configurá los datos privados de ese perfil para preparar una postulación.")
+    if cv_ref and (len(cv_ref) > 160 or any(ord(char) < 32 or ord(char) == 127 for char in cv_ref)):
+        raise ValueError("La referencia de CV no es válida.")
     address = normalize_email(recipient.strip())
     sender = normalize_email(sender)
     header = str(Address(display_name=_single_line(name, "Remitente", 120), addr_spec=sender))
@@ -175,14 +178,14 @@ async def prepare_draft(
         raise ValueError("El mensaje debe tener entre 1 y 10.000 caracteres.")
     body = body.replace("\r\n", "\n").replace("\r", "\n")
     target = notice["role"]
-    pdf = await compile_application_cv(notice, profile)
+    pdf = await compile_application_cv(notice, profile) if pdf_bytes is None else pdf_bytes
     if not pdf.startswith(b"%PDF-") or len(pdf) > 5 * 1024 * 1024:
-        raise ValueError("El CV generado debe ser un PDF de hasta 5 MB.")
+        raise ValueError("El CV adjunto debe ser un PDF de hasta 5 MB.")
 
     # El puesto y el correo son compartibles por empresas. La referencia
     # publicada ayuda a distinguir búsquedas y una ventana limita el bloqueo.
     key = "\x1f".join((normalize(target), address.casefold(), normalize(notice["subject"]))) if target else ""
-    return Draft(address, header, profile, subject, body, filename, pdf, make_msgid(domain=sender.split("@")[-1]), key)
+    return Draft(address, header, profile, subject, body, filename, pdf, make_msgid(domain=sender.split("@")[-1]), key, cv_ref)
 
 
 def send(config: ConfigSMTP, row: sqlite3.Row) -> tuple[str, str]:

@@ -1,0 +1,91 @@
+{% macro override_form(row, tid, csrf, op_id_factory, return_url, is_company=false, shift_options=None, modality_options=None, channel_options=None) %}
+{% set _ov = row.override if (row.override is defined and row.override is mapping) else {} %}
+{% set _orig = row.original_fields if (row.original_fields is defined and row.original_fields is mapping) else {} %}
+{% set _shifts = shift_options or ('Completa', 'Parcial', 'Rotativa') %}
+{% set _mods = modality_options or ('Presencial', 'Híbrida', 'Remota') %}
+{% set _channels = channel_options or ('Formulario', 'Correo', 'WhatsApp', 'Presencial', 'Teléfono') %}
+{% set _ov_channels = _ov.get('channels', []) %}
+{% set _ov_reqs = _ov.get('requirements', []) %}
+<details class="disclosure override-disclosure"{% if _ov %} data-has-override="1"{% endif %}>
+  <summary>Corregir datos extraídos{% if _ov %} · {{ _ov|length }} campo{{ 's' if _ov|length != 1 else '' }}{% endif %}</summary>
+  <div class="disclosure-body">
+    <p class="quiet" style="font-size:11.5px;margin-bottom:8px">Se guarda localmente sin alterar el aviso original, el historial ni tus decisiones. Dejá un campo vacío para conservar el dato extraído.</p>
+    <form method="post" action="/oportunidades/corregir" class="field-grid override-form" data-guard-submit>
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="operation_id" value="{{ op_id_factory() }}">
+      <input type="hidden" name="target_id" value="{{ tid }}">
+      <input type="hidden" name="version" value="{{ row.override_version|default(0, true) }}">
+      {% if row.override_source_target_id %}<input type="hidden" name="source_target_id" value="{{ row.override_source_target_id }}">
+      <input type="hidden" name="source_version" value="{{ row.override_source_version|default(0, true) }}">{% endif %}
+      <input type="hidden" name="intent" value="save">
+      <input type="hidden" name="next" value="{{ return_url }}">
+      {% if not is_company %}
+      <label class="span-2">Puesto
+        <input name="override_role" maxlength="250" value="{{ _ov.get('role', '') }}" placeholder="{{ _orig.get('role', row.role or 'Sin puesto informado') }}">
+        {% if 'role' in _orig %}<small class="quiet">Original: {{ _orig.get('role') or 'Sin dato' }}</small>{% endif %}
+      </label>
+      {% endif %}
+      <label>Empresa
+        <input name="override_employer" maxlength="250" value="{{ _ov.get('employer', '') }}" placeholder="{{ _orig.get('employer', row.employer or 'Sin informar') }}">
+        {% if 'employer' in _orig %}<small class="quiet">Original: {{ _orig.get('employer') or 'Sin dato' }}</small>{% endif %}
+      </label>
+      <label>Localidad
+        <input name="override_location" maxlength="200" value="{{ _ov.get('location', '') }}" placeholder="{{ _orig.get('location', row.location or 'Sin informar') }}">
+        {% if 'location' in _orig %}<small class="quiet">Original: {{ _orig.get('location') or 'Sin dato' }}</small>{% endif %}
+      </label>
+      {% if not is_company %}
+      <label>Jornada
+        <select name="override_shift">
+          <option value="">Usar original ({{ _orig.get('shift', row.shift or 'Sin informar') }})</option>
+          {% for opt in _shifts %}
+          <option value="{{ opt }}"{% if _ov.get('shift') == opt %} selected{% endif %}>{{ opt }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Modalidad
+        <input name="override_modality" maxlength="120" list="mod-opts-{{ tid|replace(':', '-')|replace('/', '-')|replace(' ', '-') }}" value="{{ _ov.get('modality', '') }}" placeholder="{{ _orig.get('modality', row.modality or 'Sin informar') }}">
+        <datalist id="mod-opts-{{ tid|replace(':', '-')|replace('/', '-')|replace(' ', '-') }}">{% for opt in _mods %}<option value="{{ opt }}">{% endfor %}</datalist>
+        {% if 'modality' in _orig %}<small class="quiet">Original: {{ _orig.get('modality') or 'Sin dato' }}</small>{% endif %}
+      </label>
+      <label>Vence (AAAA-MM-DD)
+        <input name="override_until" type="date" value="{{ _ov.get('until', '') }}">
+        {% if 'until' in _orig %}<small class="quiet">Original: {{ _orig.get('until') or 'Sin dato' }}</small>{% endif %}
+      </label>
+      {% endif %}
+      <div class="span-2">
+        <span style="display:block;font-size:11.5px;color:var(--quiet);margin-bottom:4px">Canales (opcional, si no marcás ninguno se conserva el original)</span>
+        <div class="chip-group">
+          {% for ch in _channels %}
+          <label class="chip-check"><input type="checkbox" name="override_channels" value="{{ ch }}"{% if ch in _ov_channels %} checked{% endif %}> {{ ch }}</label>
+          {% endfor %}
+        </div>
+        {% if 'channels' in _orig %}<small class="quiet">Original: {{ _orig.get('channels')|join(' · ') or 'Sin dato' }}</small>{% endif %}
+      </div>
+      {% if not is_company %}
+      <label class="span-2">Requisitos (uno por línea)
+        <textarea name="override_requirements" rows="3" maxlength="8000" placeholder="Dejá vacío para conservar los extraídos">{{ _ov_reqs|join('\n') }}</textarea>
+        {% if 'requirements' in _orig %}<small class="quiet">Original: {{ _orig.get('requirements')|join(' · ') or 'Sin requisitos informados' }}</small>{% endif %}
+      </label>
+      {% endif %}
+      <div class="btn-row span-2">
+        <button type="submit" class="btn-mint btn-sm">Guardar corrección</button>
+        <span role="status" class="quiet" hidden>Guardando…</span>
+      </div>
+    </form>
+    {% if _ov %}
+    <form method="post" action="/oportunidades/corregir" class="btn-row" style="margin-top:8px" data-guard-submit>
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="operation_id" value="{{ op_id_factory() }}">
+      <input type="hidden" name="target_id" value="{{ tid }}">
+      <input type="hidden" name="version" value="{{ row.override_version|default(0, true) }}">
+      {% if row.override_source_target_id %}<input type="hidden" name="source_target_id" value="{{ row.override_source_target_id }}">
+      <input type="hidden" name="source_version" value="{{ row.override_source_version|default(0, true) }}">{% endif %}
+      <input type="hidden" name="intent" value="reset">
+      <input type="hidden" name="next" value="{{ return_url }}">
+      <button type="submit" class="btn btn-ghost btn-sm">Restablecer originales</button>
+      <span role="status" class="quiet" hidden>Restableciendo…</span>
+    </form>
+    {% endif %}
+  </div>
+</details>
+{% endmacro %}

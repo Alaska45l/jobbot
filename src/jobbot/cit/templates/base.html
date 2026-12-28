@@ -4,12 +4,13 @@
 {% block title %}{% block cit_title %}Postulaciones{% endblock %}{% endblock %}
 {% block crumb %}postulaciones / {{ section|default('avisos') }}{% endblock %}
 {% block content %}
-<div class="hero">
-  {% include "coast.html" %}
-  <div class="eyebrow">// POSTULACIONES · CANALES CIT</div>
-  <h1>{% if draft is defined %}Vista previa{% elif notice is defined %}{{ notice.display_role or notice.employer or 'Aviso CIT' }}{% elif section == 'telefono' %}Teléfono{% elif section == 'presenciales' %}Entrega presencial{% elif section == 'historial' %}Historial enviado{% elif section == 'descartados' %}Descartados{% else %}Por revisar{% endif %}<em>_</em></h1>
-  {% if notice is defined and notice.display_role and notice.employer %}<p>{{ notice.employer }}</p>{% endif %}
-</div>
+<header class="page-head">
+  <div>
+    <span class="eyebrow">Postulaciones · canales CIT</span>
+    <h1>{% if draft is defined %}Vista previa{% elif notice is defined %}{{ notice.display_role or notice.employer or 'Aviso CIT' }}{% elif section == 'telefono' %}Teléfono{% elif section == 'presenciales' %}Entrega presencial{% elif section == 'historial' %}Historial enviado{% elif section == 'descartados' %}Descartados{% else %}Por revisar{% endif %}</h1>
+    {% if notice is defined and notice.display_role and notice.employer %}<p class="page-sub">{{ notice.employer }}</p>{% endif %}
+  </div>
+</header>
 <nav class="tabs" aria-label="Canales de Postulaciones">
   <a href="/seguimiento">← Seguimiento</a>
   {% for key, (path, label) in sections.items() %}

@@ -413,9 +413,9 @@
           <div class="flash warn" role="alert" data-preview-warning hidden style="margin:0;font-size:var(--fs-xs)"></div>
           <div class="cv-preview-bar">
             <div class="cv-preview-ctrl" aria-label="Páginas del PDF">
-              <button type="button" class="btn-ghost" data-preview-prev aria-label="Página anterior">←</button>
+              <button type="button" class="btn-ghost" data-preview-prev aria-label="Página anterior" disabled>←</button>
               <span class="cv-preview-readout" data-preview-page>1 / —</span>
-              <button type="button" class="btn-ghost" data-preview-next aria-label="Página siguiente">→</button>
+              <button type="button" class="btn-ghost" data-preview-next aria-label="Página siguiente" disabled>→</button>
             </div>
             <div class="cv-preview-ctrl" aria-label="Zoom de la vista previa">
               <button type="button" class="btn-ghost" data-preview-zoom-out aria-label="Reducir zoom">−</button>
@@ -529,6 +529,8 @@
   const emptyEl = preview.querySelector("[data-preview-empty]");
   const openEl = preview.querySelector("[data-preview-open]");
   const pageEl = preview.querySelector("[data-preview-page]");
+  const previousPage = preview.querySelector("[data-preview-prev]");
+  const nextPage = preview.querySelector("[data-preview-next]");
   const zoomEl = preview.querySelector("[data-preview-zoom]");
   const orderInput = document.getElementById("cv-sections-order");
   const sectionsList = form.querySelector("[data-sections-list]");
@@ -608,6 +610,8 @@
 
   function applyViewerSrc() {
     const total = lastValid.pages;
+    if (previousPage) previousPage.disabled = !total || currentPage <= 1;
+    if (nextPage) nextPage.disabled = !total || currentPage >= total;
     if (pageEl) pageEl.textContent = total ? `${currentPage} / ${total}` : `${currentPage} / —`;
     if (zoomEl) zoomEl.textContent = `${currentZoom}%`;
     if (!lastValid.url || !stageEl) return;
@@ -687,10 +691,9 @@
       }
       lastValid = {
         url: payload.url,
-        pages: typeof payload.pages === "number" && payload.pages >= 1 ? payload.pages : null,
+        pages: Number.isInteger(payload.pages) && payload.pages >= 1 ? payload.pages : null,
       };
-      if (lastValid.pages && currentPage > lastValid.pages) currentPage = lastValid.pages;
-      if (currentPage < 1) currentPage = 1;
+      currentPage = Math.min(currentPage, lastValid.pages ?? 1);
       applyViewerSrc();
       setStatus("Al día", "fresh", "");
     } catch (err) {
@@ -704,8 +707,7 @@
 
   function stepPage(delta) {
     const next = currentPage + delta;
-    if (next < 1) return;
-    if (lastValid.pages && next > lastValid.pages) return;
+    if (!lastValid.pages || next < 1 || next > lastValid.pages) return;
     currentPage = next;
     applyViewerSrc();
   }
@@ -715,8 +717,8 @@
     applyViewerSrc();
   }
 
-  preview.querySelector("[data-preview-prev]")?.addEventListener("click", () => stepPage(-1));
-  preview.querySelector("[data-preview-next]")?.addEventListener("click", () => stepPage(1));
+  previousPage?.addEventListener("click", () => stepPage(-1));
+  nextPage?.addEventListener("click", () => stepPage(1));
   preview.querySelector("[data-preview-zoom-out]")?.addEventListener("click", () => setZoom(currentZoom - 10));
   preview.querySelector("[data-preview-zoom-in]")?.addEventListener("click", () => setZoom(currentZoom + 10));
   preview.querySelector("[data-preview-zoom-reset]")?.addEventListener("click", () => setZoom(100));

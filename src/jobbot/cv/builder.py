@@ -293,7 +293,10 @@ async def compilar_cv_dinamico(
             "FOTO": _typst_string(photo_name) if photo_name else "none",
             "ACCENT": _typst_string(profile.accent),
             "CARNET": _typst_string(carnet),
-            "SUMMARY": render_text(profile.summary),
+            "SUMMARY": "\n\n".join(
+                "#linebreak()".join(render_text(line) for line in paragraph.split("\n"))
+                for paragraph in profile.summary.split("\n\n")
+            ),
             "SECTIONS": _format_sections(
                 profile, keywords, puesto_objetivo, render_text, priority,
                 include_security_note=render_data is None,

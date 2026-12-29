@@ -582,7 +582,7 @@ def _cv_form_from_fields(fields: dict[str, list[str]]) -> dict:
         "name": val("name"),
         "code": val("code", MANUAL_PROFILE),
         "title": val("title"),
-        "summary": _normalize_multiline(fields.get("summary", [""])[0]).strip(),
+        "summary": _normalize_multiline(fields.get("summary", [""])[0]).strip(" \n"),
         "accent": val("accent", "#234B72") or "#234B72",
         "experience_text": _normalize_multiline(fields.get("experience_text", [""])[0]).strip(),
         "education_text": _normalize_multiline(fields.get("education_text", [""])[0]).strip(),

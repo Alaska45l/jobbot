@@ -97,9 +97,14 @@ class _CandidateDataError(ValueError):
     pass
 
 
-def _text(value: object, *, required: bool = False, limit: int = 2000) -> str:
+def _text(
+    value: object, *, required: bool = False, limit: int = 2000, multiline: bool = False,
+) -> str:
+    if multiline and isinstance(value, str):
+        value = value.replace("\r\n", "\n").replace("\r", "\n")
     if not isinstance(value, str) or len(value) > limit or any(
-        ord(char) < 32 or ord(char) == 127 for char in value
+        (ord(char) < 32 or ord(char) == 127) and not (multiline and char == "\n")
+        for char in value
     ) or (required and not value.strip()):
         raise _CandidateDataError("Texto del perfil vacío, demasiado largo o con caracteres de control")
     return value
@@ -148,7 +153,7 @@ def _profile(value: dict, contact: dict[str, str]) -> CVProfile:
 
     return CVProfile(
         code=code, title=_text(value["title"], required=True, limit=120),
-        summary=_text(value.get("summary", "")), accent=accent,
+        summary=_text(value.get("summary", ""), multiline=True), accent=accent,
         experience=tuple(_entry(item) for item in _sequence(value.get("experience", []))),
         education=tuple(_entry(item) for item in _sequence(value.get("education", []))),
         skills=tuple(_text(item, required=True) for item in _sequence(value.get("skills", []))),

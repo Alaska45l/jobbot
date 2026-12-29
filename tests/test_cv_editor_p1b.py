@@ -404,7 +404,8 @@ def test_editor_sections_order_photo_conflict_and_smtp_invalidation(tmp_path: Pa
         assert "data-cv-pane-btn" in page.text
         csrf = _extract_csrf(page.text)
 
-        # Create profile with custom sections_order.
+        # Create profile with custom sections_order and browser-style paragraph breaks.
+        summary = "Atención al público.\r\nSegunda línea.\r\n\r\nPreparación de café."
         create = client.post(
             "/curriculums/crear",
             data={
@@ -418,7 +419,7 @@ def test_editor_sections_order_photo_conflict_and_smtp_invalidation(tmp_path: Pa
                 "code": "CV_Barista",
                 "title": "Barista",
                 "accent": "#234B72",
-                "summary": "Especialidad en espresso y atención.",
+                "summary": summary,
                 "experience_text": "Café Uno | 2024 | MdP\n- Preparación de espresso",
                 "education_text": "Curso Café | 2023",
                 "skills_text": "Máquina espresso\nLatte art",
@@ -435,11 +436,14 @@ def test_editor_sections_order_photo_conflict_and_smtp_invalidation(tmp_path: Pa
         rec = mgr.list_profiles()[0]
         pid = rec["id"]
         assert rec["profile"]["sections"] == ["skills", "idiomas", "experience", "education"]
+        assert rec["profile"]["summary"] == summary.replace("\r\n", "\n")
 
         # Verify PDF renders skills section before experience section.
         pdf_ordered = client.get(f"/curriculums/pm-{pid}/pdf")
         assert pdf_ordered.status_code == 200
-        text_ordered = _pdf_text(pdf_ordered.content).upper()
+        pdf_text = _pdf_text(pdf_ordered.content)
+        assert re.search(r"Atención al público\.\n+Segunda línea\.\n+Preparación de café\.", pdf_text)
+        text_ordered = pdf_text.upper()
         assert text_ordered.index("HERRAMIENTAS Y CONOCIMIENTOS") < text_ordered.index("EXPERIENCIA")
 
         # Edit page shows revision notes for Export and Prepare.
@@ -450,6 +454,8 @@ def test_editor_sections_order_photo_conflict_and_smtp_invalidation(tmp_path: Pa
         assert "data-photo-form" in edit_page.text
         assert "data-photo-dirty-msg" in edit_page.text
         assert "v1" in edit_page.text
+        for direction in ("prev", "next"):
+            assert re.search(rf"<button[^>]*data-preview-{direction}[^>]*\bdisabled", edit_page.text)
 
         # Non-loopback photo upload is rejected (403).
         body_mp, ctype = _multipart(
@@ -647,7 +653,7 @@ def test_live_preview_decoupled_and_keyword_parity(tmp_path: Path, monkeypatch):
                 "name": "CV Borrador Vivo",
                 "code": "CV_Barista",
                 "title": "Título Exclusivo Borrador",
-                "summary": "Texto sólo en vista previa en vivo.",
+                "summary": "Experiencia en atención al público y preparación de café.\n" * 34,
                 "sections_order": "skills,experience,education,projects,idiomas",
                 "sections": ["skills", "experience"],
             },
@@ -658,7 +664,7 @@ def test_live_preview_decoupled_and_keyword_parity(tmp_path: Path, monkeypatch):
         data = prev_resp.json()
         assert data["ok"] is True
         assert data["seq"] == 7
-        assert data["pages"] == 1
+        assert data["pages"] >= 1
         assert data["url"].startswith("/curriculums/preview-pdf/")
         assert mgr.snapshot()["version"] == ver_before
         assert mgr.get_profile(pid)["profile"]["title"] == "Barista"
@@ -670,6 +676,7 @@ def test_live_preview_decoupled_and_keyword_parity(tmp_path: Path, monkeypatch):
         assert "frame-ancestors 'self'" in pdf_resp.headers["content-security-policy"]
         assert "no-store" in pdf_resp.headers["cache-control"]
         assert "Título Exclusivo Borrador" in _pdf_text(pdf_resp.content)
+        assert _pdf_text(pdf_resp.content).count("Experiencia en atención al público") == 34
 
         # Invalid draft returns clean 422 JSON without leaking draft text.
         bad_prev = client.post(

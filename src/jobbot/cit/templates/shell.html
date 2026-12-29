@@ -778,7 +778,7 @@
     .opp-card > summary {
       list-style: none; cursor: pointer;
       padding: var(--space-3) var(--space-2) var(--space-3) var(--space-3);
-      display: block; min-width: 0; background: transparent;
+      display: block; min-width: 0; min-height: 44px; background: transparent;
     }
     .opp-card > summary::-webkit-details-marker { display: none }
     .opp-card > summary:focus-visible, [data-nav-item]:focus-visible {
@@ -1067,9 +1067,9 @@
       border: var(--border-w) solid var(--line); background: var(--input);
       min-height: 420px; position: relative;
     }
-    .cv-live-frame {
-      display: block; width: 100%; height: 560px; border: 0; background: #fff;
-      transform-origin: top left;
+    .cv-live-page:not([hidden]) {
+      display: block; width: 100%; max-width: none; height: auto;
+      margin-inline: auto; background: #fff;
     }
     .cv-preview-empty {
       padding: var(--space-4); color: var(--quiet); font-size: var(--fs-sm);
@@ -1203,7 +1203,6 @@
       input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="file"]),
       select, textarea { font-size: 16px }
       .pdf-frame { height: 340px }
-      .cv-live-frame { height: 380px }
       .cv-preview-stage { min-height: 280px }
       .cv-mode-switch button, .cv-preview-ctrl button, .cv-section-order-btns button {
         min-height: var(--control-h-touch);
@@ -1305,10 +1304,17 @@
     .opportunity-table .opp-quick-bar .btn:hover { background: var(--surface-hover); color: var(--orange) }
     .opportunity-table .opp-quick-bar .opp-bookmarked { color: var(--orange) }
     @media (max-width: 1100px) { .opp-affinity { display: none } }
-    .opp-split[data-split-deferred][data-split-active="1"]:not(:has(.opp-item[data-selected="1"])) {
+    [data-compact-rows] .opportunity-table .opp-card .opp-columns {
+      min-height: 48px; padding-block: var(--space-1);
+    }
+    [data-compact-rows] .opp-list:not(.opportunity-table) .opp-card > summary,
+    [data-compact-rows] .list-row {
+      min-height: 44px; padding-block: var(--space-1);
+    }
+    .opp-split:is([data-split-deferred], [data-split-closed])[data-split-active="1"]:not(:has(.opp-item[data-selected="1"])) {
       display: block;
     }
-    .opp-split[data-split-deferred][data-split-active="1"]:not(:has(.opp-item[data-selected="1"])) .opp-detail-pane {
+    .opp-split:is([data-split-deferred], [data-split-closed])[data-split-active="1"]:not(:has(.opp-item[data-selected="1"])) .opp-detail-pane {
       display: none;
     }
     @media (min-width: 741px) {
@@ -1432,6 +1438,27 @@
 {% if request.state.search_nonce is defined %}
 <script nonce="{{ request.state.search_nonce }}">
 (() => {
+  const densityKey = "jobbot-compact-rows";
+  const compactRows = document.querySelector("[data-compact-preference]");
+  const applyDensity = (compact) => {
+    document.documentElement.toggleAttribute("data-compact-rows", compact);
+    if (compactRows) compactRows.checked = compact;
+  };
+  try { applyDensity(localStorage.getItem(densityKey) === "1"); } catch (_err) {}
+  if (compactRows) {
+    compactRows.disabled = false;
+    compactRows.addEventListener("change", () => {
+      try {
+        localStorage.setItem(densityKey, compactRows.checked ? "1" : "0");
+        applyDensity(compactRows.checked);
+        document.querySelector("[data-compact-error]").hidden = true;
+      } catch (_err) {
+        applyDensity(document.documentElement.hasAttribute("data-compact-rows"));
+        document.querySelector("[data-compact-error]").hidden = false;
+      }
+    });
+  }
+
   const isTyping = (el) => el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable);
   const clearFocused = (scope = document) => {
     scope.querySelectorAll('[data-focused="1"]').forEach((el) => {
@@ -1468,6 +1495,7 @@
       const box = document.querySelector('input[type="search"]');
       if (box) { event.preventDefault(); box.focus(); box.select(); }
     } else if (event.key === "Escape") {
+      if (event.defaultPrevented) return;
       const mobile = document.querySelector("details.mobile[open]");
       if (mobile) {
         mobile.open = false;
@@ -1476,30 +1504,30 @@
         return;
       }
       const focused = document.activeElement;
-      const paneMatch = focused && paneState.find((s) => s.root.getAttribute("data-split-active") === "1" && s.pane.contains(focused));
+      const paneMatch = focused && paneState.find((s) =>
+        s.activeItem && (s.pane.contains(focused) || s.activeItem.contains(focused) || focused === s.skipLink)
+      );
       if (paneMatch) {
-        if (isTyping(focused)) {
-          focused.blur();
-          try { paneMatch.pane.focus({ preventScroll: true }); } catch (_err) {}
-          return;
-        }
         const openInner = focused.closest("details.disclosure[open]");
         if (openInner && paneMatch.pane.contains(openInner)) {
+          event.preventDefault();
           openInner.open = false;
           const sum = openInner.querySelector("summary");
           if (sum) { try { sum.focus({ preventScroll: true }); } catch (_err) {} }
           return;
         }
-        if (paneMatch.activeItem) {
-          const sum = paneMatch.activeItem.querySelector("details.opp-card > summary");
-          if (sum) {
-            event.preventDefault();
-            clearFocused();
-            restoreBody(paneMatch);
-            try { history.replaceState(null, "", location.pathname + location.search); } catch (_err) {}
-            try { sum.focus({ preventScroll: false }); } catch (_err) { sum.focus(); }
-            return;
+        const row = paneMatch.activeItem;
+        const sum = row.querySelector("details.opp-card > summary");
+        if (sum) {
+          event.preventDefault();
+          clearFocused();
+          paneMatch.root.setAttribute("data-split-closed", "");
+          restoreBody(paneMatch);
+          if (location.hash === "#" + row.id) {
+            try { history.replaceState(history.state, "", location.pathname + location.search); } catch (_err) {}
           }
+          sum.focus();
+          return;
         }
       }
       if (isTyping(focused)) { focused.blur(); return; }
@@ -1787,7 +1815,7 @@
     state.activeBody = null;
     clearDetailHeadSticky(state);
     if (state.empty) state.empty.hidden = false;
-    if (state.root.hasAttribute("data-split-deferred") && state.skipLink) state.skipLink.hidden = true;
+    if (state.skipLink) state.skipLink.hidden = true;
   };
 
   selectItem = (state, item, { updateHash = false } = {}) => {
@@ -1805,6 +1833,7 @@
     if (!body) return;
     const details = item.querySelector("details.opp-card");
     if (details) details.open = false;
+    state.root.removeAttribute("data-split-closed");
     state.activeItem = item;
     state.activeBody = body;
     item.setAttribute("data-selected", "1");
@@ -1829,7 +1858,7 @@
       if (desktop && state.items.length) {
         state.root.setAttribute("data-split-active", "1");
         state.pane.hidden = false;
-        const deferred = state.root.hasAttribute("data-split-deferred");
+        const deferred = state.root.hasAttribute("data-split-deferred") || state.root.hasAttribute("data-split-closed");
         if (state.skipLink) state.skipLink.hidden = deferred && !state.activeItem;
         const hashId = location.hash ? location.hash.slice(1) : "";
         const focusedItem = state.items.find((el) => el.getAttribute("data-focused") === "1");

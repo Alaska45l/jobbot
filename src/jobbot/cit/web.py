@@ -70,7 +70,7 @@ from jobbot.cit.service import DAILY_LIMIT, SEND_INTERVAL, collect_forever, disp
 from jobbot.cit.source import allowed_url
 from jobbot.cit.store import MOVE_SECTIONS, Conflict, DiscardDecision, Store
 from jobbot.cv.builder import CVCompilationError, compilar_cv_dinamico
-from jobbot.cv.importer import CVImportError, MAX_DOCX_BYTES, MAX_PDF_BYTES, import_cv, pdf_page_count
+from jobbot.cv.importer import CVImportError, MAX_DOCX_BYTES, MAX_PDF_BYTES, import_cv, pdf_page_count, pdf_preview_page
 from jobbot.cv.local_catalog import CatalogError, LocalCatalog, is_local_cv
 from jobbot.cv.manager import MAX_PHOTO_BYTES, ManagerError, ProfileManager, VersionConflict, validate_photo_bytes
 from jobbot.cv.profiles import (
@@ -1025,6 +1025,7 @@ def create_app(
     _PREVIEW_CACHE_MAX = 8
     _PREVIEW_CACHE_TTL = 60.0
     _PREVIEW_CACHE_MAX_BYTES = 10 * 1024 * 1024
+    _preview_page_slots = asyncio.Semaphore(2)
     _STALE_PREVIEW_MSG = "La vista previa venció o el CV cambió. Recargá Mis CV o Preparar para actualizar la vista previa."
 
     def _prune_pdf_previews(now: float) -> None:
@@ -1035,6 +1036,7 @@ def create_app(
     def _store_pdf_preview(
         *, code: str, puesto: str, empresa: str, pdf: bytes | None = None,
         digest: str = "", filename: str, store_version: int | None, private: bool,
+        pages: int | None = None,
     ) -> str:
         if pdf is not None and len(pdf) > _PREVIEW_CACHE_MAX_BYTES:
             return ""
@@ -1051,6 +1053,7 @@ def create_app(
                 "puesto": puesto,
                 "empresa": empresa,
                 "pdf": pdf,
+                "pages": pages,
                 "digest": digest,
                 "filename": filename,
                 "store_version": store_version,
@@ -2959,6 +2962,7 @@ def create_app(
                 message = "No se pudo leer los datos locales para la vista previa."
             return JSONResponse({"ok": False, "error": message, "seq": seq}, status_code=422)
 
+        pages = await asyncio.to_thread(pdf_page_count, pdf_bytes)
         token = _store_pdf_preview(
             code="live-draft",
             puesto="",
@@ -2967,13 +2971,13 @@ def create_app(
             filename="vista-previa.pdf",
             store_version=None,
             private=True,
+            pages=pages,
         )
         if not token:
             return JSONResponse(
                 {"ok": False, "error": "La vista previa supera el límite de memoria permitido.", "seq": seq},
                 status_code=422,
             )
-        pages = await asyncio.to_thread(pdf_page_count, pdf_bytes)
         return JSONResponse({
             "ok": True,
             "url": f"/curriculums/preview-pdf/{token}",
@@ -2983,8 +2987,7 @@ def create_app(
             "profile_version": profile_version,
         })
 
-    @app.get("/curriculums/preview-pdf/{preview_token}")
-    async def curriculums_live_preview_pdf(request: Request, preview_token: str):
+    def _live_draft_entry(request: Request, preview_token: str) -> dict:
         if not _allow_local_original(request, port):
             raise HTTPException(403, "Abrí T.E.R.O en 127.0.0.1 para ver esta vista previa privada.")
         entry = _take_pdf_preview(
@@ -2997,11 +3000,28 @@ def create_app(
         )
         if entry is None or entry.get("pdf") is None:
             raise HTTPException(409, _STALE_PREVIEW_MSG)
+        return entry
+
+    @app.get("/curriculums/preview-pdf/{preview_token}")
+    async def curriculums_live_preview_pdf(request: Request, preview_token: str):
+        entry = _live_draft_entry(request, preview_token)
         return Response(
             entry["pdf"],
             media_type="application/pdf",
             headers={"Content-Disposition": 'inline; filename="vista-previa.pdf"'},
         )
+
+    @app.get("/curriculums/preview-pdf/{preview_token}/pagina/{page}")
+    async def curriculums_live_preview_page(request: Request, preview_token: str, page: int):
+        async with _preview_page_slots:
+            entry = _live_draft_entry(request, preview_token)
+            if not 1 <= page <= (entry["pages"] or 1):
+                raise HTTPException(404, "La página no existe.")
+            try:
+                image = await asyncio.to_thread(pdf_preview_page, entry["pdf"], page)
+            except CVImportError:
+                raise HTTPException(422, "No se pudo mostrar la página. Podés abrir el PDF.") from None
+        return Response(image, media_type="image/png")
 
     @app.post("/curriculums/duplicar")
     @app.post("/curriculums/archivar")

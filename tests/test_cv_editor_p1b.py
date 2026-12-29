@@ -653,7 +653,7 @@ def test_live_preview_decoupled_and_keyword_parity(tmp_path: Path, monkeypatch):
                 "name": "CV Borrador Vivo",
                 "code": "CV_Barista",
                 "title": "Título Exclusivo Borrador",
-                "summary": "Experiencia en atención al público y preparación de café.\n" * 34,
+                "summary": "Experiencia en atención al público.\n" * 55,
                 "sections_order": "skills,experience,education,projects,idiomas",
                 "sections": ["skills", "experience"],
             },
@@ -664,7 +664,7 @@ def test_live_preview_decoupled_and_keyword_parity(tmp_path: Path, monkeypatch):
         data = prev_resp.json()
         assert data["ok"] is True
         assert data["seq"] == 7
-        assert data["pages"] >= 1
+        assert data["pages"] >= 2
         assert data["url"].startswith("/curriculums/preview-pdf/")
         assert mgr.snapshot()["version"] == ver_before
         assert mgr.get_profile(pid)["profile"]["title"] == "Barista"
@@ -676,7 +676,25 @@ def test_live_preview_decoupled_and_keyword_parity(tmp_path: Path, monkeypatch):
         assert "frame-ancestors 'self'" in pdf_resp.headers["content-security-policy"]
         assert "no-store" in pdf_resp.headers["cache-control"]
         assert "Título Exclusivo Borrador" in _pdf_text(pdf_resp.content)
-        assert _pdf_text(pdf_resp.content).count("Experiencia en atención al público") == 34
+        assert _pdf_text(pdf_resp.content).count("Experiencia en atención al público") == 55
+
+        page_url = f'{data["url"]}/pagina'
+        first = client.get(f"{page_url}/1")
+        second = client.get(f"{page_url}/2")
+        for image in (first, second):
+            assert image.status_code == 200
+            assert image.headers["content-type"] == "image/png"
+            assert image.headers["cache-control"] == "no-store"
+            assert image.content.startswith(b"\x89PNG\r\n\x1a\n")
+            width = int.from_bytes(image.content[16:20], "big")
+            height = int.from_bytes(image.content[20:24], "big")
+            assert 0 < width < height <= 1600
+        assert first.content != second.content
+        assert client.get(f"{page_url}/0").status_code == 404
+        assert client.get(f'{page_url}/{data["pages"] + 1}').status_code == 404
+        assert client.get(f"{page_url}/1", headers={"sec-fetch-site": "cross-site"}).status_code == 403
+        assert client.get("/curriculums/preview-pdf/vencido/pagina/1").status_code == 409
+        assert client.get(data["url"]).content == pdf_resp.content
 
         # Invalid draft returns clean 422 JSON without leaking draft text.
         bad_prev = client.post(

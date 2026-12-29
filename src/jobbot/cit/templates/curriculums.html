@@ -418,20 +418,21 @@
               <button type="button" class="btn-ghost" data-preview-next aria-label="Página siguiente" disabled>→</button>
             </div>
             <div class="cv-preview-ctrl" aria-label="Zoom de la vista previa">
-              <button type="button" class="btn-ghost" data-preview-zoom-out aria-label="Reducir zoom">−</button>
+              <button type="button" class="btn-ghost" data-preview-zoom-out aria-label="Reducir zoom" disabled>−</button>
               <span class="cv-preview-readout" data-preview-zoom>100%</span>
-              <button type="button" class="btn-ghost" data-preview-zoom-in aria-label="Aumentar zoom">+</button>
-              <button type="button" class="btn-ghost" data-preview-zoom-reset aria-label="Restablecer zoom a 100%">100%</button>
+              <button type="button" class="btn-ghost" data-preview-zoom-in aria-label="Aumentar zoom" disabled>+</button>
+              <button type="button" class="btn-ghost" data-preview-zoom-reset disabled>Ajustar al ancho</button>
             </div>
             <a class="btn btn-ghost btn-sm" data-preview-open href="#" target="_blank" rel="noopener" hidden>Abrir borrador ↗</a>
+            <button type="button" class="btn-ghost btn-sm" data-preview-retry hidden>Actualizar vista</button>
           </div>
-          <div class="cv-preview-stage" data-preview-stage>
+          <div class="cv-preview-stage" data-preview-stage tabindex="0" role="region" aria-label="Página del borrador A4">
             <p class="cv-preview-empty" data-preview-empty>
               {% if live_preview_enabled %}Completá el título profesional y el contacto para generar la vista previa A4 con Typst.{% else %}Abrí T.E.R.O en <code>127.0.0.1</code> para compilar la vista previa privada en vivo.{% endif %}
             </p>
           </div>
           <p class="quiet" style="font-size:var(--fs-xs);margin:0">
-            Atajos con foco en el panel: ←/→ páginas, +/− zoom, 0 restablecer. No guarda cambios ni modifica correos pendientes.
+            Atajos con foco en el panel: ←/→ páginas, +/− zoom, 0 ajustar al ancho. No guarda cambios ni modifica correos pendientes.
           </p>
           <noscript><p class="quiet" style="font-size:var(--fs-xs)">Activá JavaScript para ver la vista previa en vivo o guardá y abrí Ver PDF.</p></noscript>
         </aside>
@@ -525,13 +526,20 @@
   const statusEl = preview.querySelector("[data-preview-status]");
   const warningEl = preview.querySelector("[data-preview-warning]");
   const stageEl = preview.querySelector("[data-preview-stage]");
-  let frameEl = preview.querySelector("[data-preview-frame]");
+  const pageImage = document.createElement("img");
+  pageImage.className = "cv-live-page";
+  pageImage.hidden = true;
+  stageEl.appendChild(pageImage);
   const emptyEl = preview.querySelector("[data-preview-empty]");
   const openEl = preview.querySelector("[data-preview-open]");
   const pageEl = preview.querySelector("[data-preview-page]");
   const previousPage = preview.querySelector("[data-preview-prev]");
   const nextPage = preview.querySelector("[data-preview-next]");
   const zoomEl = preview.querySelector("[data-preview-zoom]");
+  const zoomOut = preview.querySelector("[data-preview-zoom-out]");
+  const zoomIn = preview.querySelector("[data-preview-zoom-in]");
+  const zoomReset = preview.querySelector("[data-preview-zoom-reset]");
+  const retry = preview.querySelector("[data-preview-retry]");
   const orderInput = document.getElementById("cv-sections-order");
   const sectionsList = form.querySelector("[data-sections-list]");
   const dirtyBadge = form.querySelector("[data-dirty-badge]");
@@ -608,29 +616,32 @@
     });
   });
 
-  function applyViewerSrc() {
+  function showPage() {
     const total = lastValid.pages;
     if (previousPage) previousPage.disabled = !total || currentPage <= 1;
     if (nextPage) nextPage.disabled = !total || currentPage >= total;
     if (pageEl) pageEl.textContent = total ? `${currentPage} / ${total}` : `${currentPage} / —`;
-    if (zoomEl) zoomEl.textContent = `${currentZoom}%`;
-    if (!lastValid.url || !stageEl) return;
-    if (!frameEl) {
-      frameEl = document.createElement("iframe");
-      frameEl.className = "cv-live-frame";
-      frameEl.setAttribute("data-preview-frame", "");
-      frameEl.setAttribute("title", "Vista previa A4 del borrador de CV");
-      stageEl.appendChild(frameEl);
-    }
-    const targetUrl = `${lastValid.url}#page=${currentPage}&zoom=${currentZoom}`;
-    if (frameEl.getAttribute("src") !== targetUrl) frameEl.setAttribute("src", targetUrl);
-    frameEl.hidden = false;
+    if (!lastValid.url) return;
+    pageImage.alt = `Borrador de CV, página ${currentPage}`;
+    pageImage.src = `${lastValid.url}/pagina/${currentPage}`;
+    pageImage.hidden = false;
+    retry.hidden = true;
+    stageEl.scrollTop = 0;
+    stageEl.scrollLeft = 0;
+    updateZoom();
     if (emptyEl) emptyEl.hidden = true;
     if (openEl) {
       openEl.href = lastValid.url;
       openEl.hidden = false;
     }
   }
+
+  pageImage.addEventListener("error", () => {
+    pageImage.hidden = true;
+    retry.hidden = false;
+    setStatus("Página no disponible", "stale", "Actualizá la vista o abrí el PDF del borrador.");
+  });
+  retry.addEventListener("click", schedulePreview);
 
   function setStatus(label, state, warning) {
     preview.dataset.previewState = state;
@@ -694,7 +705,7 @@
         pages: Number.isInteger(payload.pages) && payload.pages >= 1 ? payload.pages : null,
       };
       currentPage = Math.min(currentPage, lastValid.pages ?? 1);
-      applyViewerSrc();
+      showPage();
       setStatus("Al día", "fresh", "");
     } catch (err) {
       if ((err && err.name === "AbortError") || seq !== latestSeq) return;
@@ -709,22 +720,32 @@
     const next = currentPage + delta;
     if (!lastValid.pages || next < 1 || next > lastValid.pages) return;
     currentPage = next;
-    applyViewerSrc();
+    showPage();
+  }
+
+  function updateZoom() {
+    zoomEl.textContent = `${currentZoom}%`;
+    pageImage.style.width = `${currentZoom}%`;
+    zoomOut.disabled = currentZoom <= 50;
+    zoomIn.disabled = currentZoom >= 200;
+    zoomReset.disabled = currentZoom === 100;
   }
 
   function setZoom(next) {
+    if (!lastValid.url) return;
     currentZoom = Math.min(200, Math.max(50, next));
-    applyViewerSrc();
+    updateZoom();
   }
 
   previousPage?.addEventListener("click", () => stepPage(-1));
   nextPage?.addEventListener("click", () => stepPage(1));
-  preview.querySelector("[data-preview-zoom-out]")?.addEventListener("click", () => setZoom(currentZoom - 10));
-  preview.querySelector("[data-preview-zoom-in]")?.addEventListener("click", () => setZoom(currentZoom + 10));
-  preview.querySelector("[data-preview-zoom-reset]")?.addEventListener("click", () => setZoom(100));
+  zoomOut.addEventListener("click", () => setZoom(currentZoom - 10));
+  zoomIn.addEventListener("click", () => setZoom(currentZoom + 10));
+  zoomReset.addEventListener("click", () => setZoom(100));
 
   preview.addEventListener("keydown", (event) => {
     if (event.target instanceof HTMLElement && ["INPUT", "TEXTAREA", "SELECT"].includes(event.target.tagName)) return;
+    if (event.target === stageEl && currentZoom > 100 && (event.key === "ArrowLeft" || event.key === "ArrowRight")) return;
     if (event.key === "ArrowLeft") { event.preventDefault(); stepPage(-1); }
     else if (event.key === "ArrowRight") { event.preventDefault(); stepPage(1); }
     else if (event.key === "+" || event.key === "=") { event.preventDefault(); setZoom(currentZoom + 10); }

@@ -64,7 +64,9 @@ class CVImportDraft:
     warnings: tuple[str, ...]
 
 
-def _poppler(tool: str, args: list[str], data: bytes) -> bytes:
+def _poppler(
+    tool: str, args: list[str], data: bytes, *, output_limit: int = _MAX_PROCESS_OUTPUT,
+) -> bytes:
     executable = which(tool, path=os.defpath)
     prlimit = which("prlimit", path=os.defpath)
     if not executable or not prlimit or not hasattr(os, "memfd_create"):
@@ -80,7 +82,7 @@ def _poppler(tool: str, args: list[str], data: bytes) -> bytes:
             source.seek(0)
             result = subprocess.run(
                 [prlimit, "--as=536870912:536870912", "--cpu=3:3",
-                 f"--fsize={_MAX_PROCESS_OUTPUT}:{_MAX_PROCESS_OUTPUT}", "--nofile=64:64",
+                 f"--fsize={output_limit}:{output_limit}", "--nofile=64:64",
                  "--core=0:0", "--", executable, *args],
                 stdin=source, stdout=output, stderr=errors,
                 env={"LC_ALL": "C", "HOME": "/nonexistent", "XDG_CONFIG_HOME": "/nonexistent",
@@ -90,18 +92,30 @@ def _poppler(tool: str, args: list[str], data: bytes) -> bytes:
             errors.seek(0)
             diagnostic = errors.read(_MAX_PROCESS_OUTPUT)
             output.seek(0)
-            extracted = output.read(_MAX_PROCESS_OUTPUT)
+            extracted = output.read(output_limit)
     except subprocess.TimeoutExpired:
         raise CVImportError("El PDF excedió el tiempo permitido para la extracción.") from None
     except OSError:
         raise CVImportError("No se pudo iniciar o leer la extracción local del PDF.") from None
     if b"incorrect password" in diagnostic.lower():
         raise CVImportError(_PROTECTED)
-    if result.returncode < 0 or max(len(extracted), len(diagnostic)) >= _MAX_PROCESS_OUTPUT:
+    if result.returncode < 0 or len(extracted) >= output_limit or len(diagnostic) >= _MAX_PROCESS_OUTPUT:
         raise CVImportError("El PDF excedió los límites de recursos para la extracción.")
     if result.returncode != 0 or b"Syntax Error" in diagnostic:
         raise CVImportError("El PDF es inválido o no se pudo leer.")
     return extracted
+
+
+def pdf_preview_page(data: bytes, page: int) -> bytes:
+    """Rasterize one page of a local draft without writing it to disk."""
+    page_arg = str(page)
+    png = _poppler(
+        "pdftoppm", ["-png", "-f", page_arg, "-l", page_arg, "-singlefile", "-scale-to", "1600"],
+        data, output_limit=6 * 1024 * 1024,
+    )
+    if not png.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise CVImportError("No se pudo mostrar la página del PDF.")
+    return png
 
 
 def pdf_page_count(data: bytes) -> int | None:

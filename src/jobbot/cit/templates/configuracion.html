@@ -20,6 +20,14 @@
 {% if flash_err %}<div class="flash err" role="alert">{{ flash_err }}</div>{% endif %}
 {% if profile_error %}<div class="flash warn" role="status">{{ profile_error }}</div>{% endif %}
 
+<section class="panel">
+  <div class="panel-head"><h2>Vista de listas</h2></div>
+  <div class="chip-group">
+    <label class="chip-check"><input type="checkbox" data-compact-preference disabled> Filas compactas</label>
+  </div>
+  <p class="flash warn" data-compact-error role="status" hidden>No se pudo guardar la preferencia en este navegador.</p>
+</section>
+
 <form method="post" action="/configuracion" data-guard-submit>
   <input type="hidden" name="csrf" value="{{ csrf }}">
 

@@ -522,7 +522,7 @@ def test_read_only_local_corruption_is_visible(tmp_path, monkeypatch, damage):
     assert result["sources_partial"] and result["warnings"]
     if damage != "cache":
         assert result["states"]["Web"]["diagnostic_status"] == "error"
-        assert "leer" in result["states"]["Web"]["error"]
+        assert "leer" in result["states"]["Web"]["local_error"]
 
 
 def test_total_site_failure_does_not_refresh_empty_directory(tmp_path):

@@ -63,8 +63,8 @@
       <p class="quiet">Procedencia: <strong>{{ prov_map.get(st.provenance, 'Sin datos locales') }}</strong></p>
       <p class="quiet">Vacantes: <strong>{{ st.vacancies|default(0) }}</strong> · Empresas/directorio: <strong>{{ st.companies|default(0) }}</strong></p>
     {% endif %}
-    {% if st and st.error and st_code != 'disabled' %}
-      <p class="err-text">▲ {{ st.error }}{% if st.cache_usable %} ({{ 'caché vieja utilizable' if st.stale else 'caché utilizable' }}){% endif %}</p>
+    {% if st and (st.local_error or st.error) and st_code != 'disabled' %}
+      <p class="err-text">▲ {{ st.local_error or st.error }}{% if st.cache_usable %} ({{ 'caché vieja utilizable' if st.stale else 'caché utilizable' }}){% endif %}</p>
     {% elif st_code == 'empty' %}
       <p class="quiet">● Consulta válida sin resultados nuevos (no es una caída).</p>
     {% elif st_code == 'stale' %}

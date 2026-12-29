@@ -868,7 +868,9 @@ def _search_impl(
         })
         errors = [message for message in (local_errors.get(label), source_state.get("local_error")) if message]
         if errors:
-            source_state["error"] = " ".join(errors)
+            if label in selected and source_state["error"] and source_state["error"] not in errors:
+                errors.append(source_state["error"])
+            source_state["local_error"] = " ".join(errors)
             diagnostic = "error"
         elif label not in selected:
             diagnostic = "disabled"
@@ -886,7 +888,7 @@ def _search_impl(
             "uninitialized": "Sin lectura.",
             "stale": "Última lectura desactualizada.",
             "partial": source_state["error"] or "Lectura parcial.",
-            "error": source_state["error"] or "Falló la consulta.",
+            "error": source_state.get("local_error") or source_state["error"] or "Falló la consulta.",
         }.get(diagnostic)
         if detail:
             source_warnings.append(label + " · " + detail)

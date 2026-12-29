@@ -74,7 +74,7 @@
         <summary>{{ src }} · {{ source_status(st) }}</summary>
         {{ source_stages(src, st) }}
         <p>Última lectura válida: {{ st.stamp or 'Sin registro' }} · Último intento: {{ st.last_attempt or 'Sin registro' }}</p>
-        {% if st.error and st.diagnostic_status != 'disabled' %}<p>{{ st.error }}</p>{% endif %}
+        {% if (st.local_error or st.error) and st.diagnostic_status != 'disabled' %}<p>{{ st.local_error or st.error }}</p>{% endif %}
         <a href="/buscar?source={{ src }}&amp;city={{ default_city|urlencode }}&amp;hide_expired=1">Ver vacantes</a>
         {% if src != 'CIT' %}<a href="/buscar?section=companies&amp;source={{ src }}">Ver empresas</a>{% endif %}
       </details>

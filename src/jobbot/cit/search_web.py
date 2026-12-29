@@ -9,6 +9,7 @@ import re
 import secrets
 import sqlite3
 import uuid
+from datetime import date
 from html import escape
 from pathlib import Path
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
@@ -16,7 +17,7 @@ from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
 from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from ..search import CITY, FILTERS, UNKNOWN, paths, search
+from ..search import CITY, DAILY_VIEWS, FILTERS, UNKNOWN, paths, search
 from ..search_refresh import enabled, refresh
 from .site import local_app
 from .store import Conflict, DiscardDecision
@@ -541,6 +542,8 @@ def install_search(
         page: int = 1,
         ok: str = "",
         discarded: str = "",
+        daily: str = "",
+        published_on: str = "",
         discard_notice: str = "",
         override_notice: str = "",
         undo_target: str = "",
@@ -551,6 +554,14 @@ def install_search(
             raise HTTPException(400, "Filtro de vencimiento inválido.")
         if discarded == "1":
             section = "jobs"
+        daily_date = None
+        if daily or published_on:
+            try:
+                daily_date = date.fromisoformat(published_on)
+            except ValueError as exc:
+                raise HTTPException(400, "Fecha del resumen inválida.") from exc
+            if daily not in DAILY_VIEWS or daily_date.isoformat() != published_on or discarded:
+                raise HTTPException(400, "Resumen diario inválido.")
         sort = validate_sort(sort)
         if city is None:
             if discarded == "1":
@@ -577,6 +588,8 @@ def install_search(
         }
         if any(len(value) > 240 for value in params.values()):
             raise HTTPException(400, "Consulta demasiado larga.")
+        if daily_date:
+            params.update(daily=daily, published_on=published_on)
         try:
             data = call_search(
                 params=params,
@@ -649,6 +662,8 @@ def install_search(
                 **data,
                 rows=rows,
                 params=params,
+                daily_label=DAILY_VIEWS.get(daily, ""),
+                daily_date=daily_date.strftime("%d/%m/%Y") if daily_date else "",
                 sort=sort,
                 sections=sections,
                 integrated=integrated,

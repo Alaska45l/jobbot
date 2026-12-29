@@ -80,7 +80,7 @@ from jobbot.db.applications import esta_excluido
 from jobbot.matching import cit_asset_keys, reconcile_cit_targets
 from jobbot.outreach.mailer import ConfigSMTP
 from jobbot.outreach.wa_sender import whatsapp_url
-from jobbot.search import CITY, SOURCES, UNKNOWN, cit_search_role, listing, paths
+from jobbot.search import CITY, DAILY_VIEWS, SOURCES, UNKNOWN, cit_search_role, in_daily_view, listing, paths
 from jobbot.search_refresh import cached, enabled
 
 _ZONE = ZoneInfo("America/Argentina/Buenos_Aires")
@@ -1500,10 +1500,7 @@ def create_app(
         today_iso = datetime.now(_ZONE).date().isoformat()
 
         matches = [item for item in snapshot["items"] if item.get("status") != "Vencida"]
-        today_items = [item for item in matches if item.get("first_published") == today_iso]
-
-        def is_saved(record):
-            return record.get("favorite") or record.get("state") in ("guardada", "por_preparar")
+        today_items = [item for item in matches if in_daily_view(item, today_iso, "new")]
 
         discard_records, discard_error = read_discards_safe(db_path=tracking_db)
         override_records, override_error = read_overrides_safe(db_path=tracking_db)
@@ -1535,16 +1532,27 @@ def create_app(
         ))
         dates_partial = any(not item.get("first_published") for item in matches)
         scores = [item["score"] for item in today_items if item.get("score") is not None]
-        metrics = (
-            ("/buscar?sort=date", "Nuevas hoy", len(today_items) if search_available else None, False),
-            ("/buscar?sort=score", "Afinidad ≥ 90%", (
-                sum(score >= 90 for score in scores)
+        daily_values = {
+            "new": len(today_items) if search_available else None,
+            "affinity": (
+                sum(in_daily_view(item, today_iso, "affinity") for item in today_items)
                 if search_available and not profile_error and (scores or not today_items) else None
-            ), len(scores) != len(today_items)),
-            ("/guardadas", "Guardadas de hoy", (
-                sum(bool(is_saved(tracking_map.get(item.get("target_id"), {}))) for item in today_items)
+            ),
+            "saved": (
+                sum(in_daily_view(item, today_iso, "saved", tracking_map.get(item.get("target_id"), {}))
+                    for item in today_items)
                 if search_available and tracked is not None else None
-            ), False),
+            ),
+        }
+        metrics = tuple(
+            (
+                "/buscar?" + urlencode({
+                    "city": city, "daily": daily, "published_on": today_iso,
+                    "sort": "score" if daily == "affinity" else "date",
+                }),
+                label, daily_values[daily], daily == "affinity" and len(scores) != len(today_items),
+            )
+            for daily, label in DAILY_VIEWS.items()
         )
         counts = store.status_counts()
         return view(

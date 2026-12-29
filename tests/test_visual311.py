@@ -199,7 +199,7 @@ def test_inicio_and_buscar_share_opportunity_ficha_and_simplify_controls(tmp_pat
         assert "¿Qué trabajo buscás?" in inicio
         assert "Localidad" in inicio
         assert "Nuevas hoy" in inicio
-        assert "Guardadas de hoy" in inicio
+        assert "De las nuevas, guardadas" in inicio
         assert "Afinidad ≥ 90%" in inicio
         assert 'method="post" action="/buscar/actualizar"' in inicio
         assert 'name="next" value="/inicio?updated=1"' in inicio
@@ -575,10 +575,80 @@ def test_panel_uses_five_recent_opportunities_and_daily_counts(
     if expected_partial:
         assert expected_partial in page.text
         assert 'aria-describedby="daily-impact"' in page.text
-    saved_today = page.text.split("Guardadas de hoy", 1)[1].split("</a>", 1)[0]
+    saved_today = page.text.split("De las nuevas, guardadas", 1)[1].split("</a>", 1)[0]
     assert ("Sin dato" in saved_today) is tracking_failed
     assert re.findall(r'data-target-id="demo-(\d)"', page.text) == ["0", "1", "2", "3", "4"]
     assert ('aria-label="Quitar de guardadas: Sintética 1"' in page.text) is (not tracking_failed)
+
+
+def test_daily_links_show_exact_rows_across_pages(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+
+    from jobbot.db.tracking import save_tracking
+    from jobbot.ranking import rank
+
+    store, cit_db, catalog_db = _seed(tmp_path, vacancy_count=0)
+    monkeypatch.setenv("CIT_DB_PATH", str(cit_db))
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(catalog_db))
+    today = datetime.now(cit_web._ZONE).date()
+    yesterday = (today - timedelta(days=1)).isoformat()
+    vacancies = [
+        {"title": f"Operario {i}", "reference": f"DEMO-{i}", "published": today.isoformat()}
+        for i in range(27)
+    ]
+    vacancies += [
+        {"title": "Aviso de ayer", "published": yesterday},
+        {"title": "Aviso vencido", "published": today.isoformat(), "validThrough": yesterday},
+        {"title": "Aviso sin fecha"},
+        {"title": "Fuera de localidad", "published": today.isoformat(), "location": "Rosario"},
+    ]
+    with closing(sqlite3.connect(catalog_db)) as db, db:
+        db.execute(
+            "INSERT INTO empresas VALUES(?,?,?,?,?,?)",
+            ("Fábrica Demo", "web", "Mar del Plata", json.dumps({"vacantes": vacancies}), yesterday, "demo.example"),
+        )
+        # Same opportunity as today's re-publication, opened one day earlier.
+        db.execute(
+            "INSERT INTO empresas VALUES(?,?,?,?,?,?)",
+            ("Fábrica Demo", "aticma", "Mar del Plata",
+             json.dumps({"vacantes": [{**vacancies[26], "published": yesterday}]}), yesterday, "other.example"),
+        )
+
+    def controlled_rank(item, profile):
+        result = rank(item, profile)
+        return {**result, "score": {"Operario 0": 90, "Operario 1": 89, "Operario 2": None}.get(item["role"], 95)}
+
+    monkeypatch.setattr("jobbot.ranking.rank", controlled_rank)
+    snapshot = cit_web.call_search(params={"city": ""}, hide_expired=False, cit_path=cit_db, tracking_db=catalog_db)
+    ids = {item["role"]: item["target_id"] for item in snapshot["items"]}
+    republication = next(item for item in snapshot["items"] if item["role"] == "Operario 26")
+    assert republication["first_published"] == yesterday and republication["published"] == today.isoformat()
+    for role, state, favorite in (
+        ("Operario 1", "guardada", False), ("Operario 2", "nueva", True),
+        ("Operario 3", "por_preparar", False), ("Aviso de ayer", "guardada", True),
+        ("Operario 26", "guardada", True),
+    ):
+        save_tracking(
+            ids[role], {"operation_id": role, "role": role, "state": state, "favorite": favorite},
+            db_path=catalog_db,
+        )
+
+    app = cit_web.create_app(store, frozenset(), port=8766, start_workers=False, tracking_db=catalog_db)
+    with TestClient(app, base_url=ORIGIN) as client:
+        dashboard = client.get("/inicio")
+        new_roles = {f"Operario {i}" for i in range(26)}
+        expected = (new_roles, new_roles - {"Operario 1", "Operario 2"}, {"Operario 1", "Operario 2", "Operario 3"})
+        for (href, _, count, _), roles in zip(dashboard.context["metrics"], expected, strict=True):
+            assert href.replace("&", "&amp;") in dashboard.text
+            destination = client.get(href)
+            assert destination.context["total"] == count == len(roles)
+            assert destination.context["filtered_counts"]["jobs"] == count
+            assert today.strftime("%d/%m/%Y") in destination.text
+            rows = list(destination.context["rows"])
+            if destination.context["pages"] > 1:
+                rows.extend(client.get(destination.context["link"](page=2)).context["rows"])
+            assert {row["target_id"] for row in rows} == {ids[role] for role in roles}
+        assert client.get("/buscar?daily=affinity&published_on=2026-02-30").status_code == 400
 
 
 def test_opportunity_card_filters_unsafe_urls_and_contextual_channel_actions(tmp_path: Path, monkeypatch):

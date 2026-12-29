@@ -712,6 +712,25 @@ def query_key(value):
     return re.sub(r"\brepositor(?:a|as|es)?\b", "reposicion", role_key(value))
 
 
+DAILY_VIEWS = {
+    "new": "Nuevas hoy",
+    "affinity": "Afinidad ≥ 90%",
+    "saved": "De las nuevas, guardadas",
+}
+
+
+def in_daily_view(item, published_on, daily, tracking=None):
+    if not item.get("role") or item.get("status") == "Vencida" or item.get("first_published") != published_on:
+        return False
+    if daily == "affinity":
+        score = item.get("score")
+        return score is not None and score >= 90
+    if daily == "saved":
+        record = (item.get("tracking") or {}) if tracking is None else tracking
+        return bool(record.get("favorite") or record.get("state") in ("guardada", "por_preparar"))
+    return True
+
+
 def search(
     q="",
     city=CITY,
@@ -732,12 +751,15 @@ def search(
     discarded=False,
     tracking_db=None,
     cit_link_data=False,
+    daily="",
+    published_on="",
 ):
     return _search_impl(
         q, city, source, channel, shift, age, section,
         hide_expired=hide_expired, cit_path=cit_path, today=today, sort=sort,
         modality=modality, state=state, favorite=favorite, compatible=compatible,
         discarded=discarded, tracking_db=tracking_db, cit_link_data=cit_link_data,
+        daily=daily, published_on=published_on,
     )
 
 
@@ -773,6 +795,8 @@ def _search_impl(
     tracking_db=None,
     collect_aliases=False,
     cit_link_data=False,
+    daily="",
+    published_on="",
 ):
     from .db.tracking import STATES, get_profile, list_discards, list_overrides, list_tracking
     from .ranking import normalize_profile, profile_version, rank
@@ -785,6 +809,9 @@ def _search_impl(
         v and v not in FILTERS[k] for k, v in filters.items()
     ):
         raise ValueError("Filtro inválido")
+    if daily or published_on:
+        if daily not in DAILY_VIEWS or date.fromisoformat(published_on).isoformat() != published_on:
+            raise ValueError("Resumen diario inválido.")
     cit, catalog, cache = paths()
     rows, warnings = [], []
     discard_available = True
@@ -1055,13 +1082,11 @@ def _search_impl(
         return alias_map
 
     def keep(g):
-        if bool(g["role"]) != (section == "jobs"):
-            return False
         if g["discarded"] != discarded:
             return False
         if not discarded and state != "archivada" and g["tracking"].get("state") == "archivada":
             return False
-        if hide_expired and section == "jobs" and g["status"] == "Vencida":
+        if hide_expired and g["role"] and g["status"] == "Vencida":
             return False
         if state and state != g["tracking"].get("state", "nueva"):
             return False
@@ -1097,18 +1122,25 @@ def _search_impl(
             return g["days"] is None
         return not age or (g["days"] is not None and 0 <= g["days"] <= int(age))
 
-    items = sorted(
-        filter(keep, groups),
-        key=lambda g: (g["published"] or g["detected"], g["role"], g["employer"]),
-        reverse=True,
-    )
-    for item in items:
+    filtered = []
+    for item in filter(keep, groups):
+        if daily and not in_daily_view(item, published_on, "new"):
+            continue
         item.update(rank(_rank_view(item), profile) if item["role"] and not item.get("uncertain_title") else {
             "score": None, "reasons": [], "score_coverage": None,
             "score_blocked": False, "score_version": 1,
         })
-    if compatible:
-        items = [item for item in items if not item["score_blocked"]]
+        if compatible and item["score_blocked"]:
+            continue
+        if daily and not in_daily_view(item, published_on, daily):
+            continue
+        filtered.append(item)
+    filtered_companies = sum(not item["role"] for item in filtered)
+    items = sorted(
+        (item for item in filtered if bool(item["role"]) == (section == "jobs")),
+        key=lambda g: (g["published"] or g["detected"], g["role"], g["employer"]),
+        reverse=True,
+    )
     if sort == "score":
         items.sort(key=lambda g: (
             g["score_blocked"],
@@ -1140,5 +1172,6 @@ def _search_impl(
         "total": len(items),
         "jobs": len(groups) - companies,
         "companies": companies,
+        "filtered_counts": {"jobs": len(filtered) - filtered_companies, "companies": filtered_companies},
         "sources": len({v["source"] for v in rows}),
     }

@@ -9,6 +9,7 @@
 {% if flash_ok %}<div class="flash ok" role="status">{{ flash_ok }}</div>{% endif %}
 {% set is_company = params.section == 'companies' %}
 {% set has_extra_filters = params.source or params.shift or params.age or params.channel or params.hide_expired %}
+{% set tab_counts = filtered_counts|default({'jobs': jobs, 'companies': companies}) %}
 
 <header class="page-head">
   <h1>{{ 'Empresas sin vacante' if is_company else 'Oportunidades descartadas' if discarded else 'Explorar oportunidades' }}</h1>
@@ -18,13 +19,20 @@
 </header>
 
 {% if not discarded %}<nav class="tabs" aria-label="Tipo de resultado">
-  <a href="{{ link(section='jobs', page=1) }}"{% if not is_company %} aria-current="page"{% endif %}>Vacantes ({{ jobs }})</a>
-  <a href="{{ link(section='companies', page=1) }}"{% if is_company %} aria-current="page"{% endif %}>Empresas ({{ companies }})</a>
+  <a href="{{ link(section='jobs', page=1) }}"{% if not is_company %} aria-current="page"{% endif %}>Vacantes ({{ tab_counts.jobs }})</a>
+  <a href="{{ link(section='companies', page=1) }}"{% if is_company %} aria-current="page"{% endif %}>Empresas ({{ tab_counts.companies }})</a>
 </nav>{% endif %}
 
 <form class="panel search-panel" method="get" action="/buscar">
   <input type="hidden" name="section" value="{{ params.section }}">
   {% if discarded %}<input type="hidden" name="discarded" value="1">{% endif %}
+  {% if daily_label %}
+  <input type="hidden" name="daily" value="{{ params.daily }}">
+  <input type="hidden" name="published_on" value="{{ params.published_on }}">
+  <p class="quiet">{{ daily_label }} · Primera publicación el {{ daily_date }} · Vencidas excluidas.
+    <a class="link-u" href="{{ link(daily='', published_on='', page=1) }}">Quitar filtro del resumen</a>
+  </p>
+  {% endif %}
   <div class="search-bar with-sort">
     <label>{{ '¿Qué empresa buscás?' if is_company else '¿Qué trabajo buscás?' }}
       <input name="q" value="{{ params.q }}" placeholder="{{ 'Nombre de empresa' if is_company else 'Caja, reposición' }}" maxlength="240" type="search">
@@ -57,7 +65,8 @@
         {% endfor %}
       </div>
       <div class="btn-row" style="margin-top:var(--space-3);justify-content:space-between">
-        {% if not is_company %}
+        {% if daily_label %}<span></span>
+        {% elif not is_company %}
         <label class="check-inline"><input type="checkbox" name="hide_expired" value="1"{% if params.hide_expired %} checked{% endif %}> Ocultar vencidas</label>
         {% elif params.hide_expired %}
         <input type="hidden" name="hide_expired" value="1"><span></span>

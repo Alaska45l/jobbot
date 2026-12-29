@@ -429,11 +429,26 @@ def test_hide_expired_cli_and_web(sample):
         r = client.get("/buscar?hide_expired=1")
         assert r.context["rows"] == json.loads(output)["items"]
         assert r.context["total"] == 2 and r.context["jobs"] == 3
+        assert r.context["filtered_counts"] == {"jobs": 2, "companies": 1}
+        assert "Vacantes (2)" in r.text
+        assert "Empresas (1)" in r.text
         assert all(row["status"] == "Sin confirmar" for row in r.context["rows"])
         assert 'name="hide_expired" value="1" checked' in r.text
         assert client.get("/buscar?hide_expired=0").status_code == 400
         assert client.get("/buscar?section=companies&hide_expired=1").context["total"] == 1
         assert client.get("/buscar").context["total"] == 3
+
+
+def test_filtered_tabs_match_both_destinations(sample):
+    with TestClient(create_search_app(), base_url=ORIGIN) as client:
+        vacancies = client.get("/buscar?source=ATICMA&city=Mar+del+Plata")
+        companies = client.get(vacancies.context["link"](section="companies", page=1))
+        assert vacancies.context["total"] == companies.context["total"] == 1
+        assert vacancies.context["filtered_counts"] == companies.context["filtered_counts"] == {
+            "jobs": 1, "companies": 1,
+        }
+        for response in (vacancies, companies):
+            assert "Vacantes (1)" in response.text and "Empresas (1)" in response.text
 
 
 def test_filter_before_pagination_and_keep_conflicting_origins(sample):

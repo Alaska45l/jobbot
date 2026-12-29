@@ -50,6 +50,9 @@ _WORD_NAMESPACES = (
 _PROTECTED = "El documento está protegido. Importá una copia sin protección."
 _NO_TEXT = "El documento no contiene texto editable."
 _TEXT_LIMIT = "El texto extraído supera el límite de 60.000 caracteres."
+_BENIGN_POPPLER_LINE_RE = re.compile(
+    rb"^Syntax Error: Suspects object is wrong type \(boolean\)$"
+)
 
 
 class CVImportError(ValueError):
@@ -64,8 +67,16 @@ class CVImportDraft:
     warnings: tuple[str, ...]
 
 
+def _is_benign_poppler_diagnostic(diagnostic: bytes) -> bool:
+    """Return True only when every non-empty stderr line matches a known benign Poppler warning."""
+    lines = [line.strip() for line in diagnostic.splitlines() if line.strip()]
+    return bool(lines) and all(_BENIGN_POPPLER_LINE_RE.fullmatch(line) for line in lines)
+
+
 def _poppler(
-    tool: str, args: list[str], data: bytes, *, output_limit: int = _MAX_PROCESS_OUTPUT,
+    tool: str, args: list[str], data: bytes, *,
+    output_limit: int = _MAX_PROCESS_OUTPUT,
+    allow_benign_diagnostics: bool = False,
 ) -> bytes:
     executable = which(tool, path=os.defpath)
     prlimit = which("prlimit", path=os.defpath)
@@ -101,7 +112,11 @@ def _poppler(
         raise CVImportError(_PROTECTED)
     if result.returncode < 0 or len(extracted) >= output_limit or len(diagnostic) >= _MAX_PROCESS_OUTPUT:
         raise CVImportError("El PDF excedió los límites de recursos para la extracción.")
-    if result.returncode != 0 or b"Syntax Error" in diagnostic:
+    if result.returncode != 0:
+        raise CVImportError("El PDF es inválido o no se pudo leer.")
+    if b"Syntax Error" in diagnostic and not (
+        allow_benign_diagnostics and _is_benign_poppler_diagnostic(diagnostic)
+    ):
         raise CVImportError("El PDF es inválido o no se pudo leer.")
     return extracted
 
@@ -111,7 +126,7 @@ def pdf_preview_page(data: bytes, page: int) -> bytes:
     page_arg = str(page)
     png = _poppler(
         "pdftoppm", ["-png", "-f", page_arg, "-l", page_arg, "-singlefile", "-scale-to", "1600"],
-        data, output_limit=6 * 1024 * 1024,
+        data, output_limit=6 * 1024 * 1024, allow_benign_diagnostics=True,
     )
     if not png.startswith(b"\x89PNG\r\n\x1a\n"):
         raise CVImportError("No se pudo mostrar la página del PDF.")
@@ -125,7 +140,7 @@ def pdf_page_count(data: bytes) -> int | None:
     if not re.match(rb"%PDF-\d\.\d", data):
         return None
     try:
-        info = _poppler("pdfinfo", ["-"], data)
+        info = _poppler("pdfinfo", ["-"], data, allow_benign_diagnostics=True)
     except CVImportError:
         return None
     encrypted = re.findall(rb"^Encrypted:[ \t]+(yes|no)\b", info, re.MULTILINE)

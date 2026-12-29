@@ -556,6 +556,7 @@
   let debounceTimer = null;
   let activeController = null;
   let latestSeq = 0;
+  let loadedImageSeq = 0;
   let submitting = false;
   let lastValid = { url: "", pages: null };
   let currentPage = 1;
@@ -616,12 +617,13 @@
     });
   });
 
-  function showPage() {
+  function showPage(seq = loadedImageSeq) {
     const total = lastValid.pages;
     if (previousPage) previousPage.disabled = !total || currentPage <= 1;
     if (nextPage) nextPage.disabled = !total || currentPage >= total;
     if (pageEl) pageEl.textContent = total ? `${currentPage} / ${total}` : `${currentPage} / —`;
     if (!lastValid.url) return;
+    pageImage.dataset.previewSeq = String(seq);
     pageImage.alt = `Borrador de CV, página ${currentPage}`;
     pageImage.src = `${lastValid.url}/pagina/${currentPage}`;
     pageImage.hidden = false;
@@ -636,7 +638,19 @@
     }
   }
 
+  pageImage.addEventListener("load", () => {
+    const imgSeq = Number(pageImage.dataset.previewSeq || "0");
+    if (imgSeq !== latestSeq) return;
+    loadedImageSeq = imgSeq;
+    const unknownPagesNote = lastValid.pages === null
+      ? "No se pudo determinar el total de páginas del borrador. Usá «Abrir borrador ↗» para revisar el PDF completo."
+      : "";
+    setStatus("Al día", "fresh", unknownPagesNote);
+  });
+
   pageImage.addEventListener("error", () => {
+    const imgSeq = Number(pageImage.dataset.previewSeq || "0");
+    if (imgSeq !== latestSeq) return;
     pageImage.hidden = true;
     retry.hidden = false;
     setStatus("Página no disponible", "stale", "Actualizá la vista o abrí el PDF del borrador.");
@@ -659,14 +673,20 @@
 
   function schedulePreview() {
     if (!enabled || !editor.open) return;
+    const seq = ++latestSeq;
+    preview.dataset.previewSeq = String(seq);
+    if (activeController) {
+      activeController.abort();
+      activeController = null;
+    }
     if (debounceTimer) clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(runPreview, PREVIEW_DEBOUNCE_MS);
+    setStatus("Actualizando…", "pending", "");
+    debounceTimer = setTimeout(() => runPreview(seq), PREVIEW_DEBOUNCE_MS);
   }
 
-  async function runPreview() {
+  async function runPreview(seq = ++latestSeq) {
     debounceTimer = null;
-    if (!enabled) return;
-    const seq = ++latestSeq;
+    if (!enabled || seq !== latestSeq) return;
     preview.dataset.previewSeq = String(seq);
     if (activeController) activeController.abort();
     const controller = new AbortController();
@@ -694,6 +714,7 @@
         payload = null;
       }
       if (seq !== latestSeq) return;
+      if (payload && Number.isInteger(payload.seq) && payload.seq !== seq) return;
       if (!response.ok || !payload || !payload.ok || !payload.url) {
         const msg = (payload && payload.error) || "No se pudo actualizar la vista previa.";
         const prefix = lastValid.url ? "Vista previa desactualizada (se conserva el último PDF válido): " : "";
@@ -705,8 +726,15 @@
         pages: Number.isInteger(payload.pages) && payload.pages >= 1 ? payload.pages : null,
       };
       currentPage = Math.min(currentPage, lastValid.pages ?? 1);
-      showPage();
-      setStatus("Al día", "fresh", "");
+      setStatus("Cargando página…", "loading", "");
+      showPage(seq);
+      if (pageImage.complete && pageImage.naturalWidth > 0 && Number(pageImage.dataset.previewSeq || "0") === latestSeq) {
+        loadedImageSeq = seq;
+        const unknownPagesNote = lastValid.pages === null
+          ? "No se pudo determinar el total de páginas del borrador. Usá «Abrir borrador ↗» para revisar el PDF completo."
+          : "";
+        setStatus("Al día", "fresh", unknownPagesNote);
+      }
     } catch (err) {
       if ((err && err.name === "AbortError") || seq !== latestSeq) return;
       const prefix = lastValid.url ? "Vista previa desactualizada (se conserva el último PDF válido): " : "";

@@ -539,6 +539,7 @@ def test_preparar_local_paired_and_original_pdfs_without_typst(tmp_path, monkeyp
         assert "<iframe" not in prep_remote.text
         assert "data-pdf-restricted" in prep_remote.text
         assert "127.0.0.1" in prep_remote.text
+        assert "Para adjuntar este PDF original abrí T.E.R.O desde <code>127.0.0.1</code>." in prep_remote.text
         remote_form = _forms(prep_remote.text, f"/avisos/{nid_orig}/preparar")[0]
         assert remote_form["disabled_submit"]
         remote_data = _fields(remote_form)

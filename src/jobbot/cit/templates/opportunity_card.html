@@ -51,7 +51,7 @@
 {% set _orig = row.original_fields if (row.original_fields is defined and row.original_fields is mapping) else {} %}
 {% set is_saved = tr_state in ['guardada', 'por_preparar'] or (tr and tr.favorite) %}
 {% set can_unsave = tabular and integrated and tracking_available and tid and not row.discarded and is_saved and tr_state != 'por_preparar' %}
-{% set show_save_btn = integrated and tracking_available and tid and not row.discarded and tr_state in ['', 'nueva', 'revisada'] %}
+{% set show_save_btn = integrated and tracking_available and tid and not row.discarded and not can_unsave and tr_state in ['', 'nueva', 'revisada'] %}
 {% set show_discard_btn = integrated and tid and row.discard_available is defined and row.discard_available %}
 {% set detail_href = ('/oportunidades/detalle?target_id=' ~ (tid|urlencode) ~ '&return_to=' ~ (item_return_url|urlencode)) if (integrated and tid) else '' %}
 {% set opp_label = row.role or row.employer or 'oportunidad' %}
@@ -314,7 +314,7 @@
     {% endif %}
   </div>
 </details>
-{% if can_unsave and not show_save_btn %}
+{% if can_unsave %}
 <div class="opp-quick-bar">
   <form method="post" action="/seguimiento" class="opp-quick-unsave" data-guard-submit>
     <input type="hidden" name="csrf" value="{{ csrf }}">

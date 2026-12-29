@@ -460,15 +460,66 @@ def _save_draft_files(copy_dir: Path | str, content_sha256: str, draft: importer
     )
 
 
-def _save_original_snapshot(copy_dir: Path | str, content_sha256: str, file_kind: str, data: bytes) -> None:
+def _save_original_snapshot(copy_dir: Path | str, content_sha256: str, file_kind: str, data: bytes) -> str:
     paths = _copy_paths(copy_dir)
     _ensure_private_dir(paths["originals"])
-    target = paths["originals"] / f"{content_sha256}.{file_kind}"
-    if target.exists():
+    filename = f"{content_sha256}.{file_kind}"
+    target = paths["originals"] / filename
+    if target.exists() or target.is_symlink():
         existing = _read_private_bytes(target, limit=max(importer.MAX_PDF_BYTES, importer.MAX_DOCX_BYTES))
-        if _sha256_bytes(existing) == content_sha256:
-            return
+        if _sha256_bytes(existing) != content_sha256:
+            raise CopyImportError("El respaldo guardado no coincide con la huella original.")
+        return filename
     _atomic_write_private(target, data)
+    return filename
+
+
+def _is_regular_private_file(path: Path) -> bool:
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and _private_mode(info.st_mode)
+
+
+def _item_hash_is_content(item: dict) -> bool:
+    if "hash_is_content" in item:
+        return bool(item["hash_is_content"])
+    if item.get("status") == "failed" and item.get("byte_size", 0) == 0:
+        reasons = " ".join(str(r) for r in item.get("reasons", []))
+        if "supera el límite" in reasons or "no se pudo leer" in reasons.casefold():
+            return False
+    return item.get("byte_size", -1) >= 0
+
+
+def _reconcile_manifest_item_from_record(item: dict, record: dict, *, confirmed_mode: str | None = None) -> None:
+    """Align a manifest entry with the authoritative ProfileManager record."""
+    source = record.get("source") or {}
+    review_status = source.get("review_status")
+    previous_status = item.get("status")
+    previous_corr = item.get("correspondence", "")
+    item["profile_id"] = record["id"]
+    code = (record.get("profile") or {}).get("code", "")
+    item["matched_code"] = code
+    if code and code not in item.setdefault("candidate_codes", []):
+        item["candidate_codes"].append(code)
+    if record["id"] not in item.setdefault("candidate_profile_ids", []):
+        item["candidate_profile_ids"].append(record["id"])
+    if review_status == "confirmed" or confirmed_mode is not None:
+        item["status"] = "confirmed"
+        if confirmed_mode is not None:
+            item["correspondence"] = confirmed_mode
+        elif previous_corr in ("confirmed_existing", "confirmed_new"):
+            pass
+        elif previous_corr == "existing_profile_match":
+            item["correspondence"] = "confirmed_existing"
+        else:
+            item["correspondence"] = "confirmed_new"
+        item["reasons"] = _sanitize_static_messages(["Vínculo confirmado reconciliado desde el almacenamiento de perfiles."])
+    elif previous_status in ("needs_review", "failed") or not previous_status:
+        item["status"] = "linked"
+        item["correspondence"] = "existing_source"
+        item["reasons"] = _sanitize_static_messages(["Vínculo recuperado desde el almacenamiento de perfiles."])
 
 
 def _read_source_file_bounded(path: Path, *, max_bytes: int) -> bytes:
@@ -640,6 +691,7 @@ def _summarize_manifest(manifest: dict, *, last_run: dict | None = None) -> dict
             "candidate_profile_ids": list(item.get("candidate_profile_ids", [])),
             "recoverable_text_saved": bool(item.get("recoverable_text_saved")),
             "unmapped_text_present": bool(item.get("unmapped_text_present")),
+            "snapshot_saved": bool(item.get("snapshot_saved")),
             "duplicate_hits": int(item.get("duplicate_hits", 0)),
             "warnings": list(item.get("warnings", [])),
             "reasons": list(item.get("reasons", [])),
@@ -695,20 +747,26 @@ def import_originals_to_copy(
         for sha, record in linked_by_sha.items():
             if sha not in manifest["items"]:
                 src = record["source"]
+                file_kind = "docx" if src.get("kind") == "docx" else "pdf"
+                snap_name = f"{sha}.{file_kind}"
+                snap_exists = (paths["originals"] / snap_name).exists()
                 manifest["items"][sha] = {
                     "content_sha256": sha,
                     "text_sha256": src.get("text_sha256", ""),
                     "kind": src.get("kind", "pdf"),
-                    "file_kind": "docx" if src.get("kind") == "docx" else "pdf",
+                    "file_kind": file_kind,
                     "byte_size": 0,
+                    "hash_is_content": True,
+                    "snapshot_saved": snap_exists,
+                    "snapshot_file": snap_name if snap_exists else "",
                     "catalog_refs": [src["catalog_ref"]] if src.get("catalog_ref") else [],
                     "status": "confirmed" if src.get("review_status") == "confirmed" else "linked",
-                    "correspondence": "existing_source",
+                    "correspondence": "confirmed_new" if src.get("review_status") == "confirmed" else "existing_source",
                     "profile_id": record["id"],
                     "matched_code": (record.get("profile") or {}).get("code", ""),
                     "candidate_codes": [(record.get("profile") or {}).get("code", "")] if (record.get("profile") or {}).get("code") else [],
                     "candidate_profile_ids": [record["id"]],
-                    "recoverable_text_saved": (paths["drafts"] / f"{sha}.txt").is_file(),
+                    "recoverable_text_saved": (paths["drafts"] / f"{sha}.txt").is_file() and (paths["drafts"] / f"{sha}.json").is_file(),
                     "unmapped_text_present": False,
                     "duplicate_hits": 0,
                     "warnings": list(src.get("warnings", [])),
@@ -739,6 +797,9 @@ def import_originals_to_copy(
                     "kind": entry["kind"],
                     "file_kind": entry["file_kind"],
                     "byte_size": 0,
+                    "hash_is_content": False,
+                    "snapshot_saved": False,
+                    "snapshot_file": "",
                     "catalog_refs": [cat_ref] if cat_ref else [],
                     "status": "failed",
                     "correspondence": "extraction_failed",
@@ -773,8 +834,9 @@ def import_originals_to_copy(
                 continue
             seen_in_batch.add(content_sha)
 
+            snap_file = ""
             if snapshot_originals:
-                _save_original_snapshot(copy_dir, content_sha, entry["file_kind"], data)
+                snap_file = _save_original_snapshot(copy_dir, content_sha, entry["file_kind"], data)
 
             existing_item = manifest["items"].get(content_sha)
             existing_record = linked_by_sha.get(content_sha)
@@ -785,8 +847,11 @@ def import_originals_to_copy(
                 if existing_item is not None:
                     if cat_ref and cat_ref not in existing_item["catalog_refs"]:
                         existing_item["catalog_refs"].append(cat_ref)
-                    if existing_record is not None and not existing_item.get("profile_id"):
-                        existing_item["profile_id"] = existing_record["id"]
+                    if snapshot_originals and snap_file:
+                        existing_item["snapshot_saved"] = True
+                        existing_item["snapshot_file"] = snap_file
+                    if existing_record is not None:
+                        _reconcile_manifest_item_from_record(existing_item, existing_record)
                 run_stats["reused"] += 1
                 continue
 
@@ -799,6 +864,9 @@ def import_originals_to_copy(
                     "kind": entry["kind"],
                     "file_kind": entry["file_kind"],
                     "byte_size": len(data),
+                    "hash_is_content": True,
+                    "snapshot_saved": bool(snap_file),
+                    "snapshot_file": snap_file,
                     "catalog_refs": [cat_ref] if cat_ref else [],
                     "status": "failed",
                     "correspondence": "extraction_failed",
@@ -824,6 +892,8 @@ def import_originals_to_copy(
                 "kind": entry["kind"],
                 "file_kind": entry["file_kind"],
                 "byte_size": len(data),
+                "snapshot_saved": bool(snap_file),
+                "snapshot_file": snap_file,
                 "catalog_refs": [cat_ref] if cat_ref else [],
                 "duplicate_hits": 0,
                 "draft": draft,
@@ -906,6 +976,9 @@ def import_originals_to_copy(
                     "kind": cand["kind"],
                     "file_kind": cand["file_kind"],
                     "byte_size": cand["byte_size"],
+                    "hash_is_content": True,
+                    "snapshot_saved": cand["snapshot_saved"],
+                    "snapshot_file": cand["snapshot_file"],
                     "catalog_refs": cand["catalog_refs"],
                     "status": "needs_review",
                     "correspondence": correspondence,
@@ -951,21 +1024,105 @@ def import_originals_to_copy(
             )
             display_name = f"{profiles._TITLES[matched_code]} · {content_sha[:8]}"
 
-            try:
-                created = manager.create_profile(
-                    display_name,
-                    profile_payload,
-                    expected_version=store_version,
-                    independent_contact=contact,
-                    source=source_meta,
-                )
-            except (ManagerError, VersionConflict) as exc:
+            created = None
+            reused_on_conflict = None
+            validation_exc: ManagerError | None = None
+            version_conflict_persisted = False
+            for _attempt in range(3):
+                try:
+                    created = manager.create_profile(
+                        display_name,
+                        profile_payload,
+                        expected_version=store_version,
+                        independent_contact=contact,
+                        source=source_meta,
+                    )
+                    break
+                except VersionConflict:
+                    state = manager.snapshot()
+                    store_version = state["version"]
+                    all_records = state["profiles"]
+                    linked_by_sha = _reconcile_existing_by_source(all_records)
+                    if content_sha in linked_by_sha:
+                        reused_on_conflict = linked_by_sha[content_sha]
+                        break
+                    version_conflict_persisted = True
+                    continue
+                except ManagerError as exc:
+                    state = manager.snapshot()
+                    store_version = state["version"]
+                    all_records = state["profiles"]
+                    linked_by_sha = _reconcile_existing_by_source(all_records)
+                    if content_sha in linked_by_sha:
+                        reused_on_conflict = linked_by_sha[content_sha]
+                        break
+                    validation_exc = exc
+                    break
+
+            if reused_on_conflict is not None:
+                item = manifest["items"].setdefault(content_sha, {
+                    "content_sha256": content_sha,
+                    "text_sha256": text_sha,
+                    "kind": cand["kind"],
+                    "file_kind": cand["file_kind"],
+                    "byte_size": cand["byte_size"],
+                    "hash_is_content": True,
+                    "snapshot_saved": cand["snapshot_saved"],
+                    "snapshot_file": cand["snapshot_file"],
+                    "catalog_refs": cand["catalog_refs"],
+                    "status": "linked",
+                    "correspondence": "existing_source",
+                    "profile_id": reused_on_conflict["id"],
+                    "matched_code": (reused_on_conflict.get("profile") or {}).get("code", ""),
+                    "candidate_codes": [],
+                    "candidate_profile_ids": [],
+                    "recoverable_text_saved": True,
+                    "unmapped_text_present": unmapped,
+                    "duplicate_hits": cand["duplicate_hits"],
+                    "warnings": _sanitize_static_messages(warnings),
+                    "reasons": [],
+                })
+                _reconcile_manifest_item_from_record(item, reused_on_conflict)
+                run_stats["reused"] += 1
+                _write_manifest_unlocked(copy_dir, manifest)
+                continue
+
+            if created is None:
+                if validation_exc is None and version_conflict_persisted:
+                    manifest["items"][content_sha] = {
+                        "content_sha256": content_sha,
+                        "text_sha256": text_sha,
+                        "kind": cand["kind"],
+                        "file_kind": cand["file_kind"],
+                        "byte_size": cand["byte_size"],
+                        "hash_is_content": True,
+                        "snapshot_saved": cand["snapshot_saved"],
+                        "snapshot_file": cand["snapshot_file"],
+                        "catalog_refs": cand["catalog_refs"],
+                        "status": "failed",
+                        "correspondence": "version_conflict",
+                        "profile_id": "",
+                        "matched_code": matched_code,
+                        "candidate_codes": candidate_codes,
+                        "candidate_profile_ids": [],
+                        "recoverable_text_saved": True,
+                        "unmapped_text_present": unmapped,
+                        "duplicate_hits": cand["duplicate_hits"],
+                        "warnings": _sanitize_static_messages(warnings),
+                        "reasons": _sanitize_static_messages(["Conflicto transitorio de versión al guardar el perfil; reintentá la importación."]),
+                    }
+                    run_stats["failed"] += 1
+                    _write_manifest_unlocked(copy_dir, manifest)
+                    continue
                 manifest["items"][content_sha] = {
                     "content_sha256": content_sha,
                     "text_sha256": text_sha,
                     "kind": cand["kind"],
                     "file_kind": cand["file_kind"],
                     "byte_size": cand["byte_size"],
+                    "hash_is_content": True,
+                    "snapshot_saved": cand["snapshot_saved"],
+                    "snapshot_file": cand["snapshot_file"],
                     "catalog_refs": cand["catalog_refs"],
                     "status": "needs_review",
                     "correspondence": "validation_error",
@@ -977,7 +1134,7 @@ def import_originals_to_copy(
                     "unmapped_text_present": unmapped,
                     "duplicate_hits": cand["duplicate_hits"],
                     "warnings": _sanitize_static_messages(warnings),
-                    "reasons": _sanitize_static_messages([str(exc) or "Los datos extraídos no pasaron la validación del perfil."]),
+                    "reasons": _sanitize_static_messages([str(validation_exc) or "Los datos extraídos no pasaron la validación del perfil."]),
                 }
                 run_stats["needs_review"] += 1
                 _write_manifest_unlocked(copy_dir, manifest)
@@ -993,6 +1150,9 @@ def import_originals_to_copy(
                 "kind": cand["kind"],
                 "file_kind": cand["file_kind"],
                 "byte_size": cand["byte_size"],
+                "hash_is_content": True,
+                "snapshot_saved": cand["snapshot_saved"],
+                "snapshot_file": cand["snapshot_file"],
                 "catalog_refs": cand["catalog_refs"],
                 "status": "linked",
                 "correspondence": "content_matched",
@@ -1071,12 +1231,11 @@ def confirm_review(
             raise CopyImportError("No existe un documento importado con esa huella.")
         if item.get("status") == "failed":
             raise CopyImportError("Un documento con error de extracción no se puede confirmar sin texto válido.")
-        if item.get("profile_id"):
-            raise CopyImportError("Ese documento ya está vinculado a un perfil editable.")
 
         state = manager.snapshot()
         store_version = state["version"]
-        draft_data = read_review_draft(copy_dir, content_sha256) if item.get("recoverable_text_saved") else None
+        records_by_id = {rec["id"]: rec for rec in state["profiles"]}
+        linked_by_sha = _reconcile_existing_by_source(state["profiles"])
 
         source_meta = _source_metadata(
             kind=item.get("kind", "pdf"),
@@ -1088,16 +1247,63 @@ def confirm_review(
             warnings=item.get("warnings", []),
         )
 
+        # Idempotent reconciliation if the profile link already exists in ProfileManager
+        # (e.g. crash before manifest checkpoint or an import run between retries).
+        existing_record = linked_by_sha.get(content_sha256)
+        item_pid = item.get("profile_id", "")
+        if existing_record is not None or item_pid:
+            if existing_record is None:
+                target_rec = records_by_id.get(item_pid)
+                if target_rec is None:
+                    raise CopyImportError("El vínculo registrado en el manifiesto no coincide con el perfil.")
+                target_src = target_rec.get("source")
+                if target_src and target_src.get("content_sha256") != content_sha256:
+                    raise CopyImportError("El perfil elegido ya está vinculado a otro documento original.")
+                existing_record = target_rec
+            elif item_pid and item_pid != existing_record["id"]:
+                raise CopyImportError("El vínculo registrado en el manifiesto no coincide con el perfil.")
+
+            existing_code = (existing_record.get("profile") or {}).get("code", "")
+            if link_profile_id and existing_record["id"] != link_profile_id:
+                raise CopyImportError("Ese documento ya está vinculado a otro perfil editable.")
+            if code and existing_code != code:
+                raise CopyImportError("Ese documento ya está vinculado a un perfil con otro código.")
+
+            if item.get("status") == "linked":
+                raise CopyImportError("Ese documento ya está vinculado a un perfil editable.")
+
+            existing_src = existing_record.get("source")
+            if not existing_src or existing_src.get("review_status") != "confirmed":
+                try:
+                    existing_record = manager.set_profile_source(
+                        existing_record["id"], source_meta, expected_version=store_version
+                    )
+                except (ManagerError, VersionConflict) as exc:
+                    raise CopyImportError(str(exc)) from None
+
+            mode = "confirmed_existing" if link_profile_id else (
+                "confirmed_existing" if item.get("correspondence") == "confirmed_existing" else "confirmed_new"
+            )
+            _reconcile_manifest_item_from_record(item, existing_record, confirmed_mode=mode)
+            if link_profile_id:
+                item["reasons"] = ["Vinculado manualmente a un perfil existente."]
+            else:
+                item["reasons"] = ["Perfil editable creado y confirmado explícitamente en revisión."]
+            _write_manifest_unlocked(copy_dir, manifest)
+            return _summarize_manifest(manifest)
+
+        draft_data = read_review_draft(copy_dir, content_sha256) if item.get("recoverable_text_saved") else None
+
         if link_profile_id:
             target = manager.get_profile(link_profile_id)
             existing_src = target.get("source")
             if existing_src and existing_src.get("content_sha256") != content_sha256:
                 raise CopyImportError("El perfil elegido ya está vinculado a otro documento original.")
-            updated = manager.set_profile_source(link_profile_id, source_meta, expected_version=store_version)
-            item["profile_id"] = updated["id"]
-            item["matched_code"] = (updated.get("profile") or {}).get("code", "")
-            item["status"] = "confirmed"
-            item["correspondence"] = "confirmed_existing"
+            try:
+                updated = manager.set_profile_source(link_profile_id, source_meta, expected_version=store_version)
+            except (ManagerError, VersionConflict) as exc:
+                raise CopyImportError(str(exc)) from None
+            _reconcile_manifest_item_from_record(item, updated, confirmed_mode="confirmed_existing")
             item["reasons"] = ["Vinculado manualmente a un perfil existente."]
             _write_manifest_unlocked(copy_dir, manifest)
             return _summarize_manifest(manifest)
@@ -1126,10 +1332,7 @@ def confirm_review(
         except (ManagerError, VersionConflict) as exc:
             raise CopyImportError(str(exc)) from None
 
-        item["profile_id"] = created["id"]
-        item["matched_code"] = code
-        item["status"] = "confirmed"
-        item["correspondence"] = "confirmed_new"
+        _reconcile_manifest_item_from_record(item, created, confirmed_mode="confirmed_new")
         item["reasons"] = ["Perfil editable creado y confirmado explícitamente en revisión."]
         _write_manifest_unlocked(copy_dir, manifest)
         return _summarize_manifest(manifest)
@@ -1152,12 +1355,82 @@ def verify_copy(
     catalog: LocalCatalog | None = None,
     include_pairs: bool = False,
 ) -> dict:
-    """Verify manifest links, permissions, draft preservation and intact originals."""
+    """Verify manifest links, permissions, drafts, snapshots and intact originals.
+
+    Strictly read-only: never creates ``copy_dir`` or lock/state files.
+    """
     paths = _copy_paths(copy_dir)
-    manager = ProfileManager(paths["profiles"])
-    with _manifest_lock(copy_dir):
+    copy_exists = paths["base"].is_dir() and not paths["base"].is_symlink()
+    manifest_present = copy_exists and paths["manifest"].is_file() and not paths["manifest"].is_symlink()
+    if not copy_exists or not manifest_present:
+        return {
+            "ok": False,
+            "copy_exists": copy_exists,
+            "manifest_present": manifest_present,
+            "manifest_valid": False,
+            "permissions_ok": False,
+            "profiles_total": 0,
+            "default_id": "",
+            "duplicate_profile_links": [],
+            "broken_links": [],
+            "missing_drafts": [],
+            "corrupted_snapshots": [],
+            "originals_checked": False,
+            "originals_intact": 0,
+            "originals_missing": 0,
+            "originals_unavailable": 0,
+        }
+
+    permissions_ok = True
+    for dir_path in (paths["base"], paths["drafts"], paths["originals"]):
+        if dir_path.exists() and (dir_path.is_symlink() or not _private_mode(dir_path.lstat().st_mode)):
+            permissions_ok = False
+    for file_path in (paths["profiles"], paths["manifest"]):
+        if file_path.exists() and (file_path.is_symlink() or not _private_mode(file_path.lstat().st_mode)):
+            permissions_ok = False
+
+    try:
         manifest = _read_manifest_unlocked(copy_dir)
-    state = manager.snapshot()
+    except CopyImportError:
+        return {
+            "ok": False,
+            "copy_exists": True,
+            "manifest_present": True,
+            "manifest_valid": False,
+            "permissions_ok": permissions_ok,
+            "profiles_total": 0,
+            "default_id": "",
+            "duplicate_profile_links": [],
+            "broken_links": [],
+            "missing_drafts": [],
+            "corrupted_snapshots": [],
+            "originals_checked": False,
+            "originals_intact": 0,
+            "originals_missing": 0,
+            "originals_unavailable": 0,
+        }
+
+    manager = ProfileManager(paths["profiles"])
+    try:
+        state = manager.snapshot()
+    except ManagerError:
+        return {
+            "ok": False,
+            "copy_exists": True,
+            "manifest_present": True,
+            "manifest_valid": True,
+            "permissions_ok": False,
+            "profiles_total": 0,
+            "default_id": "",
+            "duplicate_profile_links": [],
+            "broken_links": ["profiles_store_invalid"],
+            "missing_drafts": [],
+            "corrupted_snapshots": [],
+            "originals_checked": False,
+            "originals_intact": 0,
+            "originals_missing": 0,
+            "originals_unavailable": 0,
+        }
     profiles_by_id = {rec["id"]: rec for rec in state["profiles"]}
 
     # Check duplicate content_sha256 among ProfileManager records.
@@ -1168,22 +1441,91 @@ def verify_copy(
             sha_to_profiles.setdefault(src["content_sha256"], []).append(rec["id"])
     duplicate_profile_links = sorted(sha for sha, ids in sha_to_profiles.items() if len(ids) > 1)
 
-    broken_links: list[str] = []
+    # Bidirectional link verification (manifest <-> ProfileManager).
+    broken_links_set: set[str] = set()
     missing_drafts: list[str] = []
-    for sha, item in manifest["items"].items():
-        pid = item.get("profile_id", "")
-        if pid and pid not in profiles_by_id:
-            broken_links.append(sha)
-        if item.get("recoverable_text_saved") and not (paths["drafts"] / f"{sha}.txt").is_file():
-            missing_drafts.append(sha)
+    corrupted_snapshots_set: set[str] = set()
 
-    permissions_ok = True
-    for dir_path in (paths["base"], paths["drafts"], paths["originals"]):
-        if dir_path.exists() and not _private_mode(dir_path.lstat().st_mode):
-            permissions_ok = False
-    for file_path in (paths["profiles"], paths["manifest"]):
-        if file_path.exists() and not _private_mode(file_path.lstat().st_mode):
-            permissions_ok = False
+    for sha, item in manifest["items"].items():
+        status = item.get("status", "")
+        pid = item.get("profile_id", "")
+        if status in ("linked", "confirmed") and not pid:
+            broken_links_set.add(sha)
+        elif pid:
+            rec = profiles_by_id.get(pid)
+            src = rec.get("source") if rec else None
+            if rec is None or not isinstance(src, dict) or src.get("content_sha256") != sha:
+                broken_links_set.add(sha)
+
+        if item.get("recoverable_text_saved"):
+            txt_path = paths["drafts"] / f"{sha}.txt"
+            json_path = paths["drafts"] / f"{sha}.json"
+            if not _is_regular_private_file(txt_path) or not _is_regular_private_file(json_path):
+                missing_drafts.append(sha)
+            else:
+                try:
+                    raw_txt = _read_private_bytes(txt_path, limit=importer.MAX_TEXT_CHARS * 4).decode("utf-8")
+                    meta = json.loads(_read_private_bytes(json_path, limit=256 * 1024))
+                    if (
+                        not isinstance(meta, dict)
+                        or meta.get("content_sha256") != sha
+                        or (meta.get("text_sha256") and meta.get("text_sha256") != _text_sha256(raw_txt))
+                    ):
+                        missing_drafts.append(sha)
+                except (CopyImportError, UnicodeError, json.JSONDecodeError):
+                    missing_drafts.append(sha)
+
+        if item.get("snapshot_saved"):
+            file_kind = item.get("file_kind", "")
+            expected_name = item.get("snapshot_file") or f"{sha}.{file_kind}"
+            if expected_name not in (f"{sha}.pdf", f"{sha}.docx"):
+                corrupted_snapshots_set.add(sha)
+            else:
+                snap_path = paths["originals"] / expected_name
+                if not _is_regular_private_file(snap_path):
+                    corrupted_snapshots_set.add(sha)
+                else:
+                    try:
+                        snap_bytes = _read_private_bytes(
+                            snap_path, limit=max(importer.MAX_PDF_BYTES, importer.MAX_DOCX_BYTES)
+                        )
+                        if _sha256_bytes(snap_bytes) != sha:
+                            corrupted_snapshots_set.add(sha)
+                    except CopyImportError:
+                        corrupted_snapshots_set.add(sha)
+
+    # Reverse link check: every ProfileManager record with a source sha must match manifest.
+    for rec in state["profiles"]:
+        src = rec.get("source")
+        if isinstance(src, dict) and src.get("content_sha256"):
+            src_sha = src["content_sha256"]
+            m_item = manifest["items"].get(src_sha)
+            if m_item is None or m_item.get("profile_id") != rec["id"]:
+                broken_links_set.add(src_sha)
+
+    # Also validate any existing snapshot files in copy/originals/ (covers legacy manifests
+    # written before snapshot_saved was tracked).
+    if paths["originals"].is_dir() and not paths["originals"].is_symlink():
+        for snap_entry in sorted(paths["originals"].iterdir(), key=lambda p: p.name):
+            match = re.fullmatch(r"([0-9a-f]{64})\.(pdf|docx)", snap_entry.name)
+            if not match:
+                continue
+            snap_sha = match.group(1)
+            if not _is_regular_private_file(snap_entry):
+                corrupted_snapshots_set.add(snap_sha)
+                continue
+            try:
+                snap_bytes = _read_private_bytes(
+                    snap_entry, limit=max(importer.MAX_PDF_BYTES, importer.MAX_DOCX_BYTES)
+                )
+                if _sha256_bytes(snap_bytes) != snap_sha:
+                    corrupted_snapshots_set.add(snap_sha)
+            except CopyImportError:
+                corrupted_snapshots_set.add(snap_sha)
+
+    broken_links = sorted(broken_links_set)
+    corrupted_snapshots = sorted(corrupted_snapshots_set)
+    missing_drafts = sorted(set(missing_drafts))
 
     originals_intact = 0
     originals_missing = 0
@@ -1195,7 +1537,7 @@ def verify_copy(
         current_shas = {_sha256_bytes(entry["data"]) for entry in inputs if entry["data"] is not None}
         expected_shas = {
             sha for sha, item in manifest["items"].items()
-            if item.get("byte_size", 0) > 0
+            if _item_hash_is_content(item)
         }
         originals_intact = len(expected_shas & current_shas)
         originals_missing = len(expected_shas - current_shas)
@@ -1206,16 +1548,21 @@ def verify_copy(
         and not duplicate_profile_links
         and not broken_links
         and not missing_drafts
+        and not corrupted_snapshots
         and (not originals_checked or (originals_missing == 0 and originals_changed == 0))
     )
     return {
         "ok": ok,
+        "copy_exists": True,
+        "manifest_present": True,
+        "manifest_valid": True,
         "permissions_ok": permissions_ok,
         "profiles_total": len(state["profiles"]),
         "default_id": state["default_id"] or "",
         "duplicate_profile_links": duplicate_profile_links,
         "broken_links": broken_links,
         "missing_drafts": missing_drafts,
+        "corrupted_snapshots": corrupted_snapshots,
         "originals_checked": originals_checked,
         "originals_intact": originals_intact,
         "originals_missing": originals_missing,

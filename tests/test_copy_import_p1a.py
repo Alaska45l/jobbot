@@ -596,3 +596,213 @@ def test_cli_entrypoint_smoke(tmp_path: Path):
     )
     assert json.loads(comp.stdout)["ok"] is True
     assert out_pdf.read_bytes().startswith(b"%PDF-")
+
+
+def test_manager_enforces_unique_source_sha_under_lock(tmp_path: Path):
+    from jobbot.cv.manager import ManagerError
+
+    mgr = ProfileManager(tmp_path / "private" / "profiles.json")
+    sha_a = "a" * 64
+    sha_b = "b" * 64
+    contact = {
+        "nombre": "Unicidad Uno",
+        "ubicacion": "",
+        "email": "unicidad1@example.test",
+        "telefono": "",
+        "portfolio": "",
+        "github": "",
+    }
+    src_a = {"kind": "pdf", "content_sha256": sha_a, "review_status": "linked"}
+    src_b = {"kind": "pdf", "content_sha256": sha_b, "review_status": "linked"}
+
+    first = mgr.create_profile(
+        "Perfil A", {"code": "CV_Barista", "title": "Barista"},
+        expected_version=0, independent_contact=contact, source=src_a,
+    )
+    with pytest.raises(ManagerError, match="huella"):
+        mgr.create_profile(
+            "Perfil A dup", {"code": "CV_Barista", "title": "Barista"},
+            expected_version=first["store_version"], independent_contact=contact, source=src_a,
+        )
+
+    second = mgr.create_profile(
+        "Perfil B", {"code": "CV_Camarera", "title": "Camarera de salón"},
+        expected_version=first["store_version"], independent_contact=contact, source=src_b,
+    )
+    with pytest.raises(ManagerError, match="huella"):
+        mgr.set_profile_source(second["id"], src_a, expected_version=second["store_version"])
+
+    # Updating the same record with its own hash remains idempotent.
+    updated = mgr.set_profile_source(first["id"], {**src_a, "review_status": "confirmed"}, expected_version=second["store_version"])
+    assert updated["source"]["review_status"] == "confirmed"
+
+
+@pytest.mark.skipif(not POPPLER_OK, reason="Requires Poppler and prlimit")
+def test_confirm_review_crash_retry_and_import_between_attempts(tmp_path: Path, monkeypatch):
+    source_dir = tmp_path / "originals"
+    copy_dir = tmp_path / "copy"
+    hashes, _ = _build_12_synthetic_cvs(source_dir)
+    existing_bo = _seed_unlinked_backoffice_profile(copy_dir)
+
+    copy_import.import_originals_to_copy(copy_dir, source_dir=source_dir)
+    real_write = copy_import._write_manifest_unlocked
+
+    def fail_manifest(cdir, manifest):
+        raise copy_import.CopyImportError("Fallo simulado al guardar manifiesto.")
+
+    # (a) Crash after ProfileManager.create_profile inside confirm_review(new).
+    monkeypatch.setattr(copy_import, "_write_manifest_unlocked", fail_manifest)
+    with pytest.raises(copy_import.CopyImportError, match="manifiesto"):
+        copy_import.confirm_review(
+            copy_dir, hashes["cv07"], code="CV_Barista", name="Sintético confirmado",
+        )
+    monkeypatch.setattr(copy_import, "_write_manifest_unlocked", real_write)
+
+    # Running import between crash and retry must reconcile to confirmed (never needs_review + profile_id).
+    mid = copy_import.import_originals_to_copy(copy_dir, source_dir=source_dir)
+    cv07_mid = next(i for i in mid["items"] if i["content_sha256"] == hashes["cv07"])
+    assert cv07_mid["status"] == "confirmed"
+    assert cv07_mid["profile_id"]
+
+    # Repeating confirm_review must stay idempotent with exactly 1 profile for cv07.
+    retried = copy_import.confirm_review(
+        copy_dir, hashes["cv07"], code="CV_Barista", name="Sintético confirmado",
+    )
+    cv07_final = next(i for i in retried["items"] if i["content_sha256"] == hashes["cv07"])
+    assert cv07_final["status"] == "confirmed"
+    assert cv07_final["profile_id"] == cv07_mid["profile_id"]
+
+    # (b) Direct retry without import in between on confirm_review(existing).
+    monkeypatch.setattr(copy_import, "_write_manifest_unlocked", fail_manifest)
+    with pytest.raises(copy_import.CopyImportError, match="manifiesto"):
+        copy_import.confirm_review(copy_dir, hashes["cv12"], link_profile_id=existing_bo)
+    monkeypatch.setattr(copy_import, "_write_manifest_unlocked", real_write)
+
+    retried_12 = copy_import.confirm_review(copy_dir, hashes["cv12"], link_profile_id=existing_bo)
+    cv12_final = next(i for i in retried_12["items"] if i["content_sha256"] == hashes["cv12"])
+    assert cv12_final["status"] == "confirmed"
+    assert cv12_final["correspondence"] == "confirmed_existing"
+    assert cv12_final["profile_id"] == existing_bo
+
+    mgr = ProfileManager(copy_dir / "profiles.json")
+    matches_07 = [r for r in mgr.list_profiles() if (r.get("source") or {}).get("content_sha256") == hashes["cv07"]]
+    matches_12 = [r for r in mgr.list_profiles() if (r.get("source") or {}).get("content_sha256") == hashes["cv12"]]
+    assert len(matches_07) == 1
+    assert len(matches_12) == 1
+    assert copy_import.verify_copy(copy_dir, source_dir=source_dir)["ok"] is True
+
+
+@pytest.mark.skipif(not POPPLER_OK, reason="Requires Poppler and prlimit")
+def test_transient_version_conflict_is_recoverable(tmp_path: Path, monkeypatch):
+    from jobbot.cv.manager import VersionConflict
+
+    source_dir = tmp_path / "src"
+    copy_dir = tmp_path / "copy"
+    source_dir.mkdir()
+    doc = source_dir / "doc.pdf"
+    doc.write_bytes(_pdf([
+        "Nombre: Conflicto Sintetico",
+        "conflicto@example.test",
+        "Puesto: Barista",
+        "Resumen: Espresso y cafeteria de especialidad.",
+    ]))
+
+    real_create = ProfileManager.create_profile
+
+    def always_conflict(self, *args, **kwargs):
+        raise VersionConflict("Conflicto simulado.")
+
+    # Persistent conflict across retries must become recoverable failed/version_conflict (not needs_review).
+    monkeypatch.setattr(ProfileManager, "create_profile", always_conflict)
+    first = copy_import.import_originals_to_copy(copy_dir, source_dir=source_dir)
+    assert first["counts"]["failed"] == 1
+    assert first["counts"]["needs_review"] == 0
+    assert first["items"][0]["correspondence"] == "version_conflict"
+    assert first["items"][0]["recoverable_text_saved"] is True
+
+    # On rerun once the conflict clears, it recovers cleanly into linked with zero duplicates.
+    monkeypatch.setattr(ProfileManager, "create_profile", real_create)
+    second = copy_import.import_originals_to_copy(copy_dir, source_dir=source_dir)
+    assert second["counts"]["linked"] == 1
+    assert second["counts"]["failed"] == 0
+    assert len(ProfileManager(copy_dir / "profiles.json").list_profiles()) == 1
+
+
+@pytest.mark.skipif(not POPPLER_OK, reason="Requires Poppler and prlimit")
+def test_verify_copy_detects_missing_copy_tampered_snapshots_bad_links_and_incomplete_drafts(tmp_path: Path):
+    source_dir = tmp_path / "originals"
+    hashes, _ = _build_12_synthetic_cvs(source_dir)
+
+    # (a) Absent copy directory must fail without creating it.
+    absent_copy = tmp_path / "does-not-exist"
+    res_absent = copy_import.verify_copy(absent_copy, source_dir=source_dir)
+    assert res_absent["ok"] is False
+    assert res_absent["copy_exists"] is False
+    assert res_absent["manifest_present"] is False
+    assert not absent_copy.exists()
+
+    # (b) Empty existing directory without manifest must fail.
+    empty_copy = tmp_path / "empty-copy"
+    empty_copy.mkdir(mode=0o700)
+    res_empty = copy_import.verify_copy(empty_copy, source_dir=source_dir)
+    assert res_empty["ok"] is False
+    assert res_empty["manifest_present"] is False
+
+    # (c) Corrupted manifest JSON must fail.
+    (empty_copy / "import-manifest.json").write_text("{corrupt", encoding="utf-8")
+    (empty_copy / "import-manifest.json").chmod(0o600)
+    res_corrupt = copy_import.verify_copy(empty_copy)
+    assert res_corrupt["ok"] is False
+    assert res_corrupt["manifest_valid"] is False
+
+    # (d) Real import with snapshot_originals=True + empty 0-byte original file.
+    empty_pdf = source_dir / "vacio_0b.pdf"
+    empty_pdf.write_bytes(b"")
+    empty_sha = _sha256(empty_pdf)
+    copy_dir = tmp_path / "full-copy"
+    copy_import.import_originals_to_copy(copy_dir, source_dir=source_dir, snapshot_originals=True)
+
+    baseline = copy_import.verify_copy(copy_dir, source_dir=source_dir)
+    assert baseline["ok"] is True
+    assert baseline["originals_intact"] == 13  # 12 synthetic + 0-byte file
+
+    # Deleting the 0-byte original must be detected by verify_copy.
+    empty_pdf.unlink()
+    missing_empty = copy_import.verify_copy(copy_dir, source_dir=source_dir)
+    assert missing_empty["ok"] is False
+    assert missing_empty["originals_missing"] == 1
+    empty_pdf.write_bytes(b"")
+
+    # (e) Tampering a snapshot in copy/originals must fail verify_copy.
+    snap_01 = copy_dir / "originals" / f"{hashes['cv01']}.pdf"
+    orig_snap_bytes = snap_01.read_bytes()
+    snap_01.write_bytes(b"alterado")
+    res_snap = copy_import.verify_copy(copy_dir, source_dir=source_dir)
+    assert res_snap["ok"] is False
+    assert hashes["cv01"] in res_snap["corrupted_snapshots"]
+    snap_01.write_bytes(orig_snap_bytes)
+
+    # (f) Incomplete draft (deleting .json while keeping .txt) must fail verify_copy.
+    draft_json = copy_dir / "drafts" / f"{hashes['cv02']}.json"
+    orig_draft_json = draft_json.read_bytes()
+    draft_json.unlink()
+    res_draft = copy_import.verify_copy(copy_dir, source_dir=source_dir)
+    assert res_draft["ok"] is False
+    assert hashes["cv02"] in res_draft["missing_drafts"]
+    draft_json.write_bytes(orig_draft_json)
+    draft_json.chmod(0o600)
+
+    # (g) Wrong source.content_sha256 on a linked profile must fail bidirectional verification.
+    profiles_path = copy_dir / "profiles.json"
+    raw_store = json.loads(profiles_path.read_text(encoding="utf-8"))
+    for rec in raw_store["profiles"]:
+        if (rec.get("source") or {}).get("content_sha256") == hashes["cv03"]:
+            rec["source"]["content_sha256"] = "f" * 64
+            break
+    profiles_path.write_text(json.dumps(raw_store), encoding="utf-8")
+    profiles_path.chmod(0o600)
+    res_bad_link = copy_import.verify_copy(copy_dir, source_dir=source_dir)
+    assert res_bad_link["ok"] is False
+    assert hashes["cv03"] in res_bad_link["broken_links"]
+    assert "f" * 64 in res_bad_link["broken_links"]
+    assert empty_sha != hashes["cv03"]

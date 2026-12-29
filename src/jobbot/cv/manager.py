@@ -363,6 +363,12 @@ class ProfileManager:
                 state["contact"] = shared
             elif contact is not None:
                 raise ManagerError("El contacto es compartido. Editalo por separado.")
+            if validated_source is not None:
+                target_sha = validated_source["content_sha256"]
+                for existing in state["profiles"]:
+                    existing_source = existing.get("source")
+                    if isinstance(existing_source, dict) and existing_source.get("content_sha256") == target_sha:
+                        raise ManagerError("Ya existe un CV vinculado a esa huella de origen.")
             _, canonical, _ = _validate_payload(own_contact or state["contact"], profile)
             record = {
                 "id": secrets.token_urlsafe(18),
@@ -387,6 +393,13 @@ class ProfileManager:
 
         def apply(state):
             record = self._find(state, profile_id)
+            target_sha = validated_source["content_sha256"]
+            for existing in state["profiles"]:
+                if existing["id"] == profile_id:
+                    continue
+                existing_source = existing.get("source")
+                if isinstance(existing_source, dict) and existing_source.get("content_sha256") == target_sha:
+                    raise ManagerError("Ya existe otro CV vinculado a esa huella de origen.")
             if record.get("source") == validated_source:
                 return False, record
             record["source"] = validated_source

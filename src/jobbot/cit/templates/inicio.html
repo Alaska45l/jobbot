@@ -1,4 +1,5 @@
 {% extends "shell.html" %}
+{% set status_in_content = true %}
 {% from "opportunity_card.html" import opportunity_card, opportunity_columns %}
 {% from "mascot.html" import tero_scene %}
 {% from "led_counter.html" import led_counter %}
@@ -14,10 +15,8 @@
   <a class="btn{{ '' if refresh_enabled else ' btn-ghost' }}" href="/fuentes">{{ 'Actualizar fuentes' if refresh_enabled else 'Ver fuentes' }}</a>
 </header>
 
-{% set _search_ok = search_available if search_available is defined else true %}
-{% set _warn_list = warnings|default([]) %}
-{% set _has_warn = _warn_list|length > 0 %}
-<section class="tero-hero" aria-labelledby="daily-title">
+{% set _daily_partial = sources_partial or dates_partial %}
+<section class="tero-hero" aria-labelledby="daily-title"{% if _daily_partial %} aria-describedby="daily-impact"{% endif %}>
   <div class="daily-summary">
     <h2 id="daily-title">Resumen de hoy</h2>
     <div class="daily-metrics">
@@ -26,7 +25,7 @@
         <span>{{ label }}</span>
         {{ led_counter(value) }}
         {% if value is none %}<small>Sin dato</small>
-        {% elif partial or _has_warn %}<small>Parcial</small>{% endif %}
+        {% elif partial %}<small>Parcial: faltan puntajes</small>{% endif %}
       </a>
       {% endfor %}
     </div>
@@ -34,12 +33,17 @@
   {{ tero_scene('') }}
 </section>
 
-{% if tracking_error or _has_warn or (not _search_ok) %}
+{% if tracking_error or _warn_list or not _search_ok or _daily_partial %}
 {% set _reason_count = (1 if tracking_error else 0) + (_warn_list|reject('equalto', tracking_error|default(''))|list|length) %}
 <div class="flash {{ 'err' if (tracking_error or not _search_ok) else 'warn' }} notice-box notice-compact" role="{{ 'alert' if (tracking_error or not _search_ok) else 'status' }}">
   <details class="notice-details">
     <summary class="notice-summary">
-      <span class="notice-impact">▲ {% if (not _search_ok) and tracking_error %}Sin índice ni seguimiento local.{% elif not _search_ok %}Sin índice local («Nuevas hoy» = «—»).{% elif tracking_error and _has_warn %}Sin seguimiento y avisos en fuentes.{% elif tracking_error %}Sin seguimiento local (guardadas de hoy sin dato).{% else %}Resultados posiblemente incompletos ({{ _warn_list|length }} aviso{{ 's' if _warn_list|length != 1 else '' }}).{% endif %}</span>
+      <span class="notice-impact" id="daily-impact"><span aria-hidden="true">▲</span>
+        {% if not _search_ok %}Sin índice local.{% endif %}
+        {% if tracking_error %}Sin seguimiento local (guardadas de hoy sin dato).{% endif %}
+        {% if _daily_partial %}Resumen parcial: {{ 'fuentes incompletas y avisos sin fecha' if sources_partial and dates_partial else 'fuentes incompletas' if sources_partial else 'avisos sin fecha' }}.
+        {% elif _search_ok and not tracking_error %}Hay avisos sobre los datos locales.{% endif %}
+      </span>
       <span class="notice-toggle-hint">Causas</span>
     </summary>
     <div class="notice-details-body">
@@ -50,7 +54,7 @@
           {% if w != tracking_error %}<li>{{ w }}</li>{% endif %}
         {% endfor %}
       </ul>
-      {% else %}
+      {% elif not _daily_partial %}
       <p class="quiet">Motivo no informado.</p>
       {% endif %}
       <a class="notice-diag" href="/fuentes#diagnostico">Ver diagnóstico →</a>
@@ -106,7 +110,6 @@
   <div class="panel empty">
     <h3>{{ "Sin vacantes locales todavía" if _search_ok else "Índice local no disponible" }}</h3>
     <p>Revisá tus fuentes o cambiá la localidad en Configuración.</p>
-    <a class="btn btn-sm" href="/fuentes">Ir a Fuentes →</a>
   </div>
   {% endif %}
 </section>
@@ -120,7 +123,7 @@
       <input name="city" value="{{ default_city }}" maxlength="240">
     </label>
     <input type="hidden" name="sort" value="score">
-    <button type="submit">⌕ Buscar</button>
+    <button type="submit"{% if refresh_enabled %} class="secondary"{% endif %}>⌕ Buscar</button>
   </div>
 </form>
 

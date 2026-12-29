@@ -1431,15 +1431,15 @@ def create_app(
         dates_partial = any(not item.get("first_published") for item in matches)
         scores = [item["score"] for item in today_items if item.get("score") is not None]
         metrics = (
-            ("/buscar?sort=date", "Nuevas hoy", len(today_items) if search_available else None, dates_partial),
-            ("/buscar?sort=score", "Afinidad ≥ 90 %", (
+            ("/buscar?sort=date", "Nuevas hoy", len(today_items) if search_available else None, False),
+            ("/buscar?sort=score", "Afinidad ≥ 90%", (
                 sum(score >= 90 for score in scores)
                 if search_available and not profile_error and (scores or not today_items) else None
-            ), dates_partial or len(scores) != len(today_items)),
+            ), len(scores) != len(today_items)),
             ("/guardadas", "Guardadas de hoy", (
                 sum(bool(is_saved(tracking_map.get(item.get("target_id"), {}))) for item in today_items)
                 if search_available and tracked is not None else None
-            ), dates_partial),
+            ), False),
         )
         counts = store.status_counts()
         return view(
@@ -1453,6 +1453,8 @@ def create_app(
             warnings=warnings,
             top_items=top_items,
             search_available=search_available,
+            sources_partial=search_available and snapshot.get("sources_partial", False),
+            dates_partial=search_available and dates_partial,
             metrics=metrics,
             refresh_enabled=bool(enabled()),
             reminder_count=len(reminders),

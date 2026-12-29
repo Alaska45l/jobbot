@@ -20,7 +20,8 @@
 {% macro opportunity_columns(actions) %}
 <div class="opp-list-head" aria-hidden="true">
   <div class="opp-columns">
-    <span>Puesto / empresa</span><span>Ubicación</span><span>Afinidad</span><span>Publicado</span>
+    <span>Puesto / empresa<span class="opp-head-location-compact"> / ubicación</span></span>
+    <span class="opp-head-location">Ubicación</span><span class="opp-head-score">Afinidad</span><span>Publicado</span>
   </div>
   {% if actions %}<span class="opp-toggle-sr">Guardado</span>{% endif %}
 </div>
@@ -130,6 +131,15 @@
           <a class="btn btn-ghost btn-sm" href="{{ detail_href }}" aria-label="Vista completa de {{ opp_label }}">Vista completa →</a>
         {% endif %}
       </div>
+      {% if integrated %}
+      <div class="btn-row opp-detail-actions">
+        {% if not is_company %}
+          <a class="btn{% if tr_locked %} btn-ghost{% endif %} btn-sm" href="/preparar?target_id={{ tid|urlencode }}&amp;role={{ (row.role or '')|urlencode }}&amp;employer={{ (row.employer or '')|urlencode }}&amp;channel={{ (tr.channel if tr and tr.channel else (row.channels[0] if row.channels else ''))|urlencode }}&amp;return_to={{ item_return_url|urlencode }}">Preparar postulación →</a>
+        {% else %}
+          <a class="btn btn-ghost btn-sm" href="/preparar?target_id={{ tid|urlencode }}&amp;role=&amp;employer={{ (row.employer or '')|urlencode }}&amp;channel={{ (row.channels[0] if row.channels else '')|urlencode }}&amp;return_to={{ item_return_url|urlencode }}">Preparar CV</a>
+        {% endif %}
+      </div>
+      {% endif %}
     </header>
     {% if row.status == 'Vencida' or row.discarded or (integrated and tr_state) or (integrated and tr and tr.favorite) or _ov %}
     <div class="opp-detail-tags opp-meta">
@@ -236,11 +246,8 @@
     {% if integrated %}
     <div class="opp-section">
       <div class="btn-row">
-        {% if not is_company %}
-          <a class="btn{% if tr_locked %} btn-ghost{% endif %} btn-sm" href="/preparar?target_id={{ tid|urlencode }}&amp;role={{ (row.role or '')|urlencode }}&amp;employer={{ (row.employer or '')|urlencode }}&amp;channel={{ (tr.channel if tr and tr.channel else (row.channels[0] if row.channels else ''))|urlencode }}&amp;return_to={{ item_return_url|urlencode }}">Preparar postulación →</a>
-        {% else %}
+        {% if is_company %}
           <a class="btn btn-sm" href="/seguimiento?kind=espontanea&amp;employer={{ (row.employer or '')|urlencode }}&amp;return_to={{ item_return_url|urlencode }}">Registrar espontánea →</a>
-          <a class="btn btn-ghost btn-sm" href="/preparar?target_id={{ tid|urlencode }}&amp;role=&amp;employer={{ (row.employer or '')|urlencode }}&amp;channel={{ (row.channels[0] if row.channels else '')|urlencode }}&amp;return_to={{ item_return_url|urlencode }}">Preparar CV</a>
         {% endif %}
         {% if tid %}
           <a class="btn{% if not tr_locked %} btn-ghost{% endif %} btn-sm" href="/seguimiento/detalle?target_id={{ tid|urlencode }}" data-return-to="{{ item_return_url }}">Ver seguimiento e historial →</a>

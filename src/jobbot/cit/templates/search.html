@@ -1,7 +1,8 @@
 {% extends "shell.html" %}
+{% set status_in_content = true %}
 {% from "opportunity_card.html" import opportunity_card, opportunity_columns %}
 {% block title %}{{ 'Empresas' if params.section=='companies' else 'Explorar' }}{% endblock %}
-{% block crumb %}{{ 'explorar / empresas' if params.section=='companies' else 'explorar' }}{% endblock %}
+{% block crumb %}Explorar{% if params.section == 'companies' %} / Empresas{% elif discarded %} / Descartadas{% endif %}{% endblock %}
 {% block content %}
 {% include "discard_feedback.html" %}
 {% if override_notice %}<div class="flash {{ 'err' if override_error or override_notice_kind in ('read', 'conflict') else 'ok' }}" role="status">{{ override_notice }}</div>{% endif %}
@@ -10,10 +11,7 @@
 {% set has_extra_filters = params.source or params.shift or params.age or params.channel or params.hide_expired %}
 
 <header class="page-head">
-  <div>
-    <span class="eyebrow">Explorar</span>
-    <h1>{{ 'Empresas sin vacante' if is_company else 'Oportunidades descartadas' if discarded else 'Explorar oportunidades' }}</h1>
-  </div>
+  <h1>{{ 'Empresas sin vacante' if is_company else 'Oportunidades descartadas' if discarded else 'Explorar oportunidades' }}</h1>
   {% if integrated %}
     <a class="link-u" href="{{ '/buscar' if discarded else '/buscar?discarded=1' }}">{{ 'Volver a activas →' if discarded else 'Ver descartadas →' }}</a>
   {% endif %}

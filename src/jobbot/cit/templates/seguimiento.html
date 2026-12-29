@@ -1,6 +1,7 @@
 {% extends "shell.html" %}
+{% set status_in_content = true %}
 {% block title %}Postulaciones{% endblock %}
-{% block crumb %}postulaciones{% endblock %}
+{% block crumb %}Postulaciones{% endblock %}
 {% block content %}
 {% set open_manual = flash_err or conflict_record or draft.employer %}
 {% if back_url %}<p style="margin-bottom:var(--space-3)"><a class="back-link" href="{{ back_url }}">← {{ back_label }}</a></p>{% endif %}

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="es-AR">
-{% from "mascot.html" import job_mascot %}
+{% from "mascot.html" import tero_icon %}
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -213,29 +213,6 @@
     .skip-link:focus { left: var(--space-2) }
 
     /* Única mascota oficial: ave tero */
-    .mascot {
-      display: inline-flex; align-items: center; gap: var(--space-2);
-      min-width: 0; vertical-align: middle;
-    }
-    .mascot-svg {
-      display: block; width: 32px; height: auto; aspect-ratio: 100 / 58; flex-shrink: 0;
-    }
-    .mascot-compact .mascot-svg { width: 24px; height: auto; aspect-ratio: 100 / 58 }
-    .mascot-status {
-      font-family: var(--font-mono); font-size: var(--fs-xs); letter-spacing: .04em; text-transform: uppercase;
-      color: var(--quiet); line-height: var(--lh-tight); white-space: nowrap;
-      display: inline-flex; align-items: center; gap: var(--space-1);
-    }
-    .mascot[data-mascot-state="alert"] .mascot-status::before {
-      content: "■"; font-size: .78em; color: var(--mint);
-    }
-    .mascot[data-mascot-state="warn"] .mascot-status { color: var(--amber) }
-    .mascot[data-mascot-state="warn"] .mascot-status::before {
-      content: "▲"; font-size: .82em; color: var(--amber);
-    }
-    .mascot[data-mascot-state="sleep"] .mascot-status::before {
-      content: "–"; font-size: .95em; color: var(--quiet);
-    }
     .mobile-mascot { display: none; align-items: center; min-width: 0 }
 
     /* Franja de resumen con matriz sutil y escena pixelada del tero */
@@ -304,12 +281,6 @@
       border-top: var(--border-w) solid var(--line);
       display: grid; gap: var(--space-2); font-size: var(--fs-xs); color: var(--meta);
     }
-    .rail-mascot-box {
-      padding: var(--space-2);
-      background: var(--panel);
-      border: var(--border-w) solid var(--line); border-radius: var(--radius);
-      display: grid; gap: var(--space-1);
-    }
     .rail-city {
       display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
       padding-top: var(--space-2); border-top: var(--border-w) solid var(--line);
@@ -350,10 +321,6 @@
       display: inline-flex; align-items: center; gap: var(--space-2);
       font-family: var(--font-mono); color: var(--quiet); font-size: var(--fs-xs);
       white-space: nowrap; flex-shrink: 0;
-    }
-    .status-led {
-      width: 8px; height: 8px; border-radius: 50%; background: var(--mint);
-      display: inline-block; flex-shrink: 0;
     }
     .status-dot.warn { color: var(--amber) }
     .status-dot.warn a { color: var(--amber); text-decoration: underline; text-underline-offset: 2px }
@@ -400,6 +367,9 @@
       margin-bottom: var(--space-1);
     }
     h1 { font-size: clamp(24px, 2.2vw, 32px); font-weight: 700; letter-spacing: -.035em; line-height: 1.15; overflow-wrap: anywhere; color: var(--ink) }
+    @media (min-width: 980px) {
+      h1 { font-size: clamp(32px, 2.2vw, 45.6px) }
+    }
     h2 { font-size: clamp(18px, 1.5vw, 22px); font-weight: 700; letter-spacing: -.025em; line-height: var(--lh-tight); color: var(--ink) }
     h3 { font-size: var(--fs-lg); font-weight: 700; line-height: var(--lh-tight); color: var(--ink) }
     p { overflow-wrap: anywhere }
@@ -868,6 +838,7 @@
     }
     .opp-detail-head-main { min-width: 0; flex: 1 1 176px }
     .opp-detail-head-top > a.btn { flex: 0 0 auto; white-space: nowrap; max-width: 100% }
+    .opp-detail-actions { margin-top: var(--space-2) }
     .opp-detail-role {
       font-size: var(--fs-lg); line-height: var(--lh-tight); color: var(--ink);
       overflow-wrap: anywhere; word-break: break-word;
@@ -1058,6 +1029,9 @@
       display: flex; align-items: center; justify-content: space-between;
       gap: var(--space-2); flex-wrap: wrap; margin-bottom: var(--space-2);
     }
+    .cv-catalog-card-head { flex-wrap: nowrap; align-items: flex-start; margin-bottom: 0 }
+    .cv-catalog-card-head h3 { min-width: 0; overflow-wrap: anywhere }
+    .cv-catalog-card-head .tag { flex-shrink: 0 }
     .cv-section-order-btns { display: inline-flex; gap: var(--space-1) }
     .cv-section-order-btns button {
       min-width: var(--control-h-sm); height: var(--control-h-sm); padding: 0 var(--space-2);
@@ -1174,7 +1148,6 @@
       .mobile { display: block; flex-shrink: 0 }
       .mobile-mascot { display: inline-flex; flex-shrink: 0 }
       .mobile-mascot .mascot-svg { width: 24px; height: auto; aspect-ratio: 100 / 58 }
-      .mobile-mascot .mascot-status { font-size: var(--fs-xs) }
       .crumb { display: none }
       header.bar { height: var(--bar-h-mobile); padding: 0 var(--space-2); gap: var(--space-2) }
       .bar-right { gap: var(--space-2); flex-shrink: 0 }
@@ -1253,7 +1226,6 @@
     @media (max-width: 340px) {
       header.bar { padding: 0 var(--space-1); gap: var(--space-1) }
       .mobile summary { padding: 0 var(--space-2); font-size: var(--fs-xs) }
-      .mobile-mascot .mascot-status { font-size: 10px }
       .status-dot { font-size: 10px }
       .stats-4 { grid-template-columns: minmax(0, 1fr) }
       .stats-4 .stat {
@@ -1270,6 +1242,11 @@
       font: var(--fs-sm) var(--font-mono); text-transform: uppercase;
       margin: 0 0 var(--space-3);
     }
+    #daily-title::before {
+      content: ""; display: inline-block; width: 6px; height: 6px;
+      margin-inline-end: var(--space-2); vertical-align: middle;
+      background: var(--orange);
+    }
     .daily-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) }
     .daily-metric {
       display: flex; flex-direction: column; align-items: flex-start;
@@ -1279,7 +1256,7 @@
       font: var(--fs-sm) var(--font-mono);
     }
     .daily-metric:first-child { padding-inline-start: 0; border: 0 }
-    .daily-metric > span:first-child { order: 1; overflow-wrap: anywhere }
+    .daily-metric > span:first-child { order: 1 }
     .daily-metric small { order: 2; color: var(--amber) }
     .daily-metric:first-child svg { color: var(--orange) }
     .led-display { display: block; width: auto; max-width: 100%; height: clamp(28px, 3.7vw, 50px) }
@@ -1288,7 +1265,7 @@
 
     .opportunity-table {
       --bookmark-col: 58px;
-      --opportunity-cols: minmax(0, 40fr) minmax(0, 23fr) minmax(0, 20fr) minmax(0, 17fr);
+      --opportunity-cols: minmax(0, 40fr) minmax(0, 23fr) minmax(var(--score-w), 20fr) minmax(0, 17fr);
       background: transparent;
     }
     .opportunity-table .opp-list-head, .opportunity-table .opp-item {
@@ -1309,8 +1286,10 @@
       gap: var(--space-2); overflow-wrap: anywhere;
     }
     .opportunity-table .opp-score-col {
-      width: auto; min-width: 0; flex-direction: row; align-items: center; text-align: start;
+      width: auto; min-width: 0; flex-direction: row; align-items: center; justify-content: flex-end;
     }
+    .opportunity-table .compat-pill { border-color: transparent; background: transparent }
+    .opp-head-location-compact { display: none }
     .opp-affinity {
       width: 52px; height: 8px; flex: 0 1 52px;
       background: repeating-linear-gradient(90deg, transparent 0 3px, var(--panel) 3px 5px),
@@ -1332,11 +1311,23 @@
     .opp-split[data-split-deferred][data-split-active="1"]:not(:has(.opp-item[data-selected="1"])) .opp-detail-pane {
       display: none;
     }
-    @media (min-width: 980px) {
-      .opp-split[data-split-active="1"]:has(.opp-item[data-selected="1"]) .opportunity-table {
-        --opportunity-cols: minmax(0, 42fr) minmax(0, 21fr) minmax(0, 19fr) minmax(0, 18fr);
+    @media (min-width: 741px) {
+      .opportunity-table { container-type: inline-size }
+      @container (max-width: 540px) {
+        .opportunity-table .opp-columns {
+          grid-template-columns: minmax(0, 1fr) var(--score-w) minmax(64px, 20%);
+        }
+        .opportunity-table .opp-head-location, .opportunity-table .opp-affinity { display: none }
+        .opportunity-table .opp-head-location-compact { display: inline }
+        .opportunity-table .opp-card .opp-columns { align-items: start; row-gap: var(--space-1) }
+        .opportunity-table .opp-location {
+          grid-column: 1; grid-row: 2; font-size: var(--fs-sm); color: var(--quiet);
+        }
+        .opportunity-table .opp-score-col { grid-column: 2; grid-row: 1 / span 2; align-self: center }
+        .opportunity-table .opp-published { grid-column: 3; grid-row: 1 / span 2; align-self: center }
+        .opportunity-table .opp-columns .opp-head-score { padding-right: 0 }
+        .opportunity-table :is(.compat-pill, .opp-score-empty) { padding-inline: 0 }
       }
-      .opp-split[data-split-active="1"]:has(.opp-item[data-selected="1"]) .opp-affinity { display: none }
     }
     @media (max-width: 740px) {
       .opportunity-table { --bookmark-col: 46px }
@@ -1372,13 +1363,8 @@
 {% set _current_city = default_city|default('') %}
 {% set _search_ok = search_available if search_available is defined else true %}
 {% set _tracking_err = tracking_error|default('') %}
-{% if _warn_list or (not _search_ok) or _tracking_err or (tracking_available is defined and not tracking_available and integrated|default(false)) %}
-  {% set _mascot_state = 'warn' %}
-  {% set _mascot_label = 'Atención' %}
-{% else %}
-  {% set _mascot_state = 'alert' %}
-  {% set _mascot_label = 'Listo' %}
-{% endif %}
+{% set _bar_alert = (not _search_ok or _warn_list or _tracking_err) and not status_in_content|default(false) %}
+{% set _nav_labels = {'inicio': 'Panel general', 'explorar': 'Explorar', 'guardadas': 'Guardadas', 'curriculums': 'Mis CV', 'configuracion': 'Configuración', 'fuentes': 'Fuentes', 'postulaciones': 'Postulaciones'} %}
 
 {% macro main_nav(nav_key, is_integrated) %}
 <nav aria-label="Navegación principal">
@@ -1413,9 +1399,6 @@
   </a>
   {{ main_nav(_nav, integrated|default(false)) }}
   <div class="rail-foot">
-    <div class="rail-mascot-box">
-      {{ job_mascot(state=_mascot_state, status_text=_mascot_label) }}
-    </div>
     {% if _current_city and _nav != 'inicio' %}
     <div class="rail-city">
       <span>{{ _current_city }}</span>
@@ -1430,11 +1413,14 @@
 <div class="desk">
   <header class="bar">
     <details class="mobile"><summary><span aria-hidden="true">≡</span> Menú</summary>{{ main_nav(_nav, integrated|default(false)) }}{% if _current_city %}<div class="mobile-city"><span>Ubicación: {{ _current_city }}</span>{% if integrated|default(false) %}<a href="/configuracion">Cambiar</a>{% endif %}</div>{% endif %}</details>
-    <div class="mobile-mascot">{{ job_mascot(state=_mascot_state, status_text=_mascot_label, compact=true) }}</div>
-    <span class="crumb">T.E.R.O <em>/</em> <strong>{% block crumb %}{{ _nav }}{% endblock %}</strong></span>
+    <div class="mobile-mascot">{{ tero_icon() }}</div>
+    <span class="crumb">T.E.R.O <em>/</em> <strong>{% block crumb %}{{ _nav_labels[_nav] }}{% endblock %}</strong></span>
     <div class="bar-right">
       {% block bar_status %}
-      <span class="status-dot{% if _warn_list or not _search_ok %} warn{% endif %}">{% if _warn_list or not _search_ok %}▲ <a href="{{ '/fuentes#diagnostico' if integrated|default(false) else '#fuentes' }}">{{ 'Sin lectura' if not _search_ok else (_warn_list|length ~ ' aviso' ~ ('s' if _warn_list|length != 1 else '')) }}</a>{% else %}<span class="status-led" aria-hidden="true"></span>Modo local{% endif %}</span>
+      <span class="status-dot{% if _bar_alert %} warn{% endif %}">
+        {% if _bar_alert %}<span aria-hidden="true">▲</span> <a href="{{ '/fuentes#diagnostico' if integrated|default(false) else '#fuentes' }}">Diagnóstico</a>
+        {% else %}Modo local{% endif %}
+      </span>
       {% endblock %}
     </div>
   </header>

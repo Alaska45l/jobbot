@@ -161,7 +161,18 @@ def test_incomplete_legacy_and_missing_source(sample):
         )
     result = search("soporte")
     assert result["total"] == 1 and result["warnings"]
+    assert result["sources_partial"]
     assert search(section="companies")["total"] == 2
+
+
+def test_explicit_partial_source_without_error_text(sample, monkeypatch):
+    monkeypatch.setenv("ATICMA_FILE", str(sample[0].with_name("aticma.json")))
+    assert not search()["sources_partial"]
+
+    search_refresh.save(sample[2], "Web", [], "", status="partial")
+    result = search()
+    assert result["search_available"] and result["sources_partial"]
+    assert "Web · Lectura parcial." in result["warnings"]
 
 
 def test_refresh_keeps_good_data_and_never_refreshes_on_get(sample, monkeypatch):

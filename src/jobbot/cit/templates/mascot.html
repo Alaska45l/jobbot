@@ -1,9 +1,6 @@
 {# Única mascota oficial de T.E.R.O: ave tero (isotipo vectorial y escena pixelada). #}
-{% macro job_mascot(state='alert', status_text='', compact=false) %}
-<span class="mascot{% if compact %} mascot-compact{% endif %}" data-mascot-state="{{ state }}">
-  <img src="/static/tero/isotipo.svg" alt="" class="mascot-svg" width="{{ 24 if compact else 32 }}" height="{{ 14 if compact else 19 }}" aria-hidden="true">
-  {% if status_text %}<span class="mascot-status"><span class="opp-toggle-sr">Estado: </span>{{ status_text }}</span>{% endif %}
-</span>
+{% macro tero_icon() %}
+<img src="/static/tero/isotipo.svg" alt="" class="mascot-svg" width="24" height="14">
 {% endmacro %}
 {% macro tero_scene(alt='Tero en el pastizal al atardecer', cls='tero-scene-img') %}
 <img src="/static/tero/tero-pixel.svg" alt="{{ alt }}" class="{{ cls }}" width="190" height="80">

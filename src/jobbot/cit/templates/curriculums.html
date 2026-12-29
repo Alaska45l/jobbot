@@ -1,7 +1,7 @@
 {% extends "shell.html" %}
 {% from "pdf_viewer.html" import pdf_viewer %}
 {% block title %}Mis CV{% endblock %}
-{% block crumb %}mis cv{% endblock %}
+{% block crumb %}Mis CV{% endblock %}
 {% block content %}
 <header class="page-head">
   <div>
@@ -491,7 +491,7 @@
     <div class="card-grid">
       {% for item in items %}
       <article class="card">
-        <div class="panel-head" style="margin-bottom:0">
+        <div class="panel-head cv-catalog-card-head">
           <h3>{{ item.title }}</h3>
           <span class="tag {{ 'mint' if item.configured else 'amber' }}">{{ 'Configurado' if item.configured else 'Demo' }}</span>
         </div>

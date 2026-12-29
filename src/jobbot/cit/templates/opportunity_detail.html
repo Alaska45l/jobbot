@@ -2,7 +2,7 @@
 {% from "override_form.html" import override_form %}
 {% from "opportunity_card.html" import origin_external_links %}
 {% block title %}{{ (row.role or row.employer) if found and row else 'Oportunidad no disponible' }}{% endblock %}
-{% block crumb %}oportunidad{% endblock %}
+{% block crumb %}Oportunidad{% endblock %}
 {% block content %}
 <p style="margin-bottom:var(--space-3)">
   <a class="back-link" href="{{ back_url }}">← {{ back_label }}</a>

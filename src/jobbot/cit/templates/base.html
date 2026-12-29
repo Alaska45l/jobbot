@@ -2,7 +2,7 @@
 {% set integrated = true %}
 {% set active_nav = active_nav|default('postulaciones') %}
 {% block title %}{% block cit_title %}Postulaciones{% endblock %}{% endblock %}
-{% block crumb %}postulaciones / {{ section|default('avisos') }}{% endblock %}
+{% block crumb %}Postulaciones / {{ sections.get(section, sections['avisos'])[1] }}{% endblock %}
 {% block content %}
 <header class="page-head">
   <div>

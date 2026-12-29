@@ -139,6 +139,13 @@ def test_unified_workspace_and_cit_consistency(tmp_path: Path, monkeypatch):
         ("/descartados", "/seguimiento"),
         ("/avisos/1", "/seguimiento"),
     ]
+    crumbs = {
+        "/buscar?section=companies": "Explorar / Empresas",
+        "/curriculums": "Mis CV",
+        "/configuracion": "Configuración",
+        "/fuentes": "Configuración / Fuentes",
+        "/telefono": "Postulaciones / Teléfono",
+    }
     with TestClient(app, base_url=ORIGIN) as client:
         for path, active_href in route_active:
             resp = client.get(path)
@@ -166,6 +173,8 @@ def test_unified_workspace_and_cit_consistency(tmp_path: Path, monkeypatch):
             assert "font-src 'self'" in resp.headers["content-security-policy"]
             assert "Saltar al contenido" in html
             assert 'class="mobile"' in html
+            if path in crumbs:
+                assert f"<strong>{crumbs[path]}</strong>" in html.split('class="crumb"', 1)[1].split("</span>", 1)[0]
             assert "Rastreo activo" not in html
             assert "Pausar rastreo" not in html
 
@@ -191,7 +200,9 @@ def test_inicio_and_buscar_share_opportunity_ficha_and_simplify_controls(tmp_pat
         assert "Localidad" in inicio
         assert "Nuevas hoy" in inicio
         assert "Guardadas de hoy" in inicio
-        assert "Afinidad ≥ 90 %" in inicio
+        assert "Afinidad ≥ 90%" in inicio
+        assert 'class="btn" href="/fuentes">Actualizar fuentes' in inicio
+        assert 'class="secondary">⌕ Buscar' in inicio
         assert "Últimas oportunidades" in inicio
         assert 'src="/static/tero/tero-pixel.svg"' in inicio
         assert "Accesos rápidos" not in inicio
@@ -214,6 +225,7 @@ def test_inicio_and_buscar_share_opportunity_ficha_and_simplify_controls(tmp_pat
 
         buscar = client.get("/buscar").text
         assert "Explorar oportunidades" in buscar
+        assert '<span class="eyebrow">Explorar</span>' not in buscar
         assert "Vacantes (" in buscar and "Empresas (" in buscar
         assert "Más filtros" in buscar
         assert "Más filtros</summary>" in buscar  # collapsed by default
@@ -226,7 +238,14 @@ def test_inicio_and_buscar_share_opportunity_ficha_and_simplify_controls(tmp_pat
             assert html.count('href="#opp-detail-pane" data-skip-pane hidden') == 1
             assert html.count('id="opp-detail-pane"') == 1
             assert re.search(r'<aside id="opp-detail-pane"[^>]*tabindex="-1" hidden>', html)
-            assert re.search(r'<div class="opp-columns">\s*<span>Puesto / empresa</span><span>Ubicación</span><span>Afinidad</span><span>Publicado</span>', html)
+            assert re.search(
+                r'<div class="opp-columns">\s*<span>Puesto / empresa<span class="opp-head-location-compact">'
+                r' / ubicación</span></span>\s*<span class="opp-head-location">Ubicación</span>'
+                r'<span class="opp-head-score">Afinidad</span><span>Publicado</span>', html,
+            )
+            pane_header = re.search(r'<header class="opp-detail-head">(.*?)</header>', html, re.S).group(1)
+            assert 'href="/preparar?target_id=' in pane_header
+            assert "Preparar postulación →" in pane_header
 
         # Active secondary filter auto-opens Más filtros
         filtered = client.get("/buscar?shift=Parcial").text
@@ -431,7 +450,7 @@ def test_inicio_simplification_activas_link_and_reminders_layout(tmp_path: Path,
             assert main_href not in tail
         assert html.count('class="notice-diag"') == 1
         assert 'href="/fuentes#diagnostico"' in html
-        assert "Resultados posiblemente incompletos" in html
+        assert html.count("Resumen parcial: fuentes incompletas") == 1
 
         # Reminders follow the same list and detail workspace.
         tid = real_search("cajera", cit_path=cit_db)["items"][0]["target_id"]
@@ -450,16 +469,17 @@ def test_inicio_simplification_activas_link_and_reminders_layout(tmp_path: Path,
 
 
 @pytest.mark.parametrize(
-    ("warnings", "available", "expected_value", "expected_flag"),
+    ("warnings", "available", "sources_partial", "expected_value", "expected_flag"),
     [
-        ([], True, "0", ""),
-        (["Una fuente quedó sin lectura."], True, "0", "Parcial"),
-        (["No se pudo leer el índice de búsqueda local."], False, "—", "Sin dato"),
-        ([], False, "—", "Sin dato"),
+        ([], True, False, "0", ""),
+        (["Una fuente quedó sin lectura."], True, True, "0", ""),
+        (["No se pudo leer el perfil local."], True, False, "0", ""),
+        (["No se pudo leer el índice de búsqueda local."], False, True, "—", "Sin dato"),
+        ([], False, False, "—", "Sin dato"),
     ],
 )
 def test_inicio_distinguishes_zero_partial_and_unavailable(
-    tmp_path, monkeypatch, warnings, available, expected_value, expected_flag,
+    tmp_path, monkeypatch, warnings, available, sources_partial, expected_value, expected_flag,
 ):
     store, cit_db, catalog_db = _seed(tmp_path, vacancy_count=0)
     monkeypatch.setenv("CIT_DB_PATH", str(cit_db))
@@ -468,7 +488,7 @@ def test_inicio_distinguishes_zero_partial_and_unavailable(
     def snapshot(**kwargs):
         return {
             "items": [], "jobs": 0, "companies": 0, "sources": 0,
-            "warnings": warnings, "search_available": available, "states": {},
+            "warnings": warnings, "search_available": available, "sources_partial": sources_partial, "states": {},
         }
 
     monkeypatch.setattr(cit_web, "call_search", snapshot)
@@ -480,6 +500,13 @@ def test_inicio_distinguishes_zero_partial_and_unavailable(
     assert re.findall(r'<strong class="opp-toggle-sr">([^<]+)</strong>', new_today) == [expected_value]
     assert re.findall(r'<small>([^<]+)</small>', new_today) == ([expected_flag] if expected_flag else [])
     assert ('class="led-display" aria-hidden="true"' in new_today) is available
+    assert html.count("Resumen parcial: fuentes incompletas.") == int(available and sources_partial)
+    assert ('aria-describedby="daily-impact"' in html) is (available and sources_partial)
+    assert html.count('class="notice-details"') == int(bool(warnings) or not available)
+    bar = html.split('<header class="bar">', 1)[1].split("</header>", 1)[0]
+    assert "Modo local" in bar and 'class="status-dot warn"' not in bar
+    assert 'class="rail-mascot-box"' not in html
+    assert "Confirmación manual antes de enviar" in html
     assert html.count('class="notice-diag"') == int(bool(warnings) or not available)
     if warnings:
         assert html.count(warnings[0]) == 1
@@ -494,7 +521,17 @@ def test_inicio_distinguishes_zero_partial_and_unavailable(
 
 
 
-def test_panel_uses_five_recent_opportunities_and_daily_counts(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("missing_date", "sources_partial", "tracking_failed", "expected_partial"),
+    [
+        (False, False, False, ""),
+        (True, False, False, "Resumen parcial: avisos sin fecha."),
+        (True, True, True, "Resumen parcial: fuentes incompletas y avisos sin fecha."),
+    ],
+)
+def test_panel_uses_five_recent_opportunities_and_daily_counts(
+    tmp_path, monkeypatch, missing_date, sources_partial, tracking_failed, expected_partial,
+):
     from datetime import datetime
 
     store, cit_db, catalog_db = _seed(tmp_path, vacancy_count=1)
@@ -506,30 +543,40 @@ def test_panel_uses_five_recent_opportunities_and_daily_counts(tmp_path, monkeyp
     snapshot["items"] = [
         {
             **base, "target_id": f"demo-{i}", "role": f"Sintética {i}",
-            "first_published": today if i < 4 else "2025-06-01",
+            "first_published": today if i < 4 else "" if missing_date and i == 4 else "2025-06-01",
             "status": "Vigente", "score": (90, 89, 96, None, 99, 99)[i],
         }
         for i in range(6)
     ]
-    snapshot["warnings"] = []
+    snapshot["warnings"] = ["Una fuente quedó sin lectura."] if sources_partial else []
+    snapshot["sources_partial"] = sources_partial
 
     def date_search(**kwargs):
         assert kwargs["sort"] == "date"
         return snapshot
 
     monkeypatch.setattr(cit_web, "call_search", date_search)
-    monkeypatch.setattr(cit_web, "read_tracking_safe", lambda **_: ([
+    tracked = [
         {"target_id": "demo-1", "state": "guardada"},
         {"target_id": "demo-4", "state": "guardada"},
-    ], None))
+    ]
+    tracking_result = (None, "No se pudo leer el seguimiento local.") if tracking_failed else (tracked, None)
+    monkeypatch.setattr(cit_web, "read_tracking_safe", lambda **_: tracking_result)
     app = cit_web.create_app(store, frozenset(), port=8766, start_workers=False, tracking_db=catalog_db)
     with TestClient(app, base_url=ORIGIN) as client:
         page = client.get("/inicio")
     assert page.status_code == 200
-    assert [value for _, _, value, _ in page.context["metrics"]] == [4, 2, 1]
+    assert [value for _, _, value, _ in page.context["metrics"]] == [4, 2, None if tracking_failed else 1]
     assert [partial for _, _, _, partial in page.context["metrics"]] == [False, True, False]
+    assert page.text.count("Parcial: faltan puntajes") == 1
+    assert page.text.count("Resumen parcial:") == int(bool(expected_partial))
+    if expected_partial:
+        assert expected_partial in page.text
+        assert 'aria-describedby="daily-impact"' in page.text
+    saved_today = page.text.split("Guardadas de hoy", 1)[1].split("</a>", 1)[0]
+    assert ("Sin dato" in saved_today) is tracking_failed
     assert re.findall(r'data-target-id="demo-(\d)"', page.text) == ["0", "1", "2", "3", "4"]
-    assert 'aria-label="Quitar de guardadas: Sintética 1"' in page.text
+    assert ('aria-label="Quitar de guardadas: Sintética 1"' in page.text) is (not tracking_failed)
 
 
 def test_opportunity_card_filters_unsafe_urls_and_contextual_channel_actions(tmp_path: Path, monkeypatch):

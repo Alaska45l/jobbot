@@ -811,6 +811,7 @@ def _search_impl(
         overrides, override_available = {}, False
         warnings.append("No se pudieron leer las correcciones locales.")
     cit_by_fp = {}
+    source_warnings = []
     local_source_readable = False
     for path, reader, label in (
         (cit_path if cit_path is not None else cit, _read_cit, "CIT"),
@@ -825,15 +826,20 @@ def _search_impl(
                     rows.extend(list(reader(path)))
                 local_source_readable = True
             else:
-                warnings.append(label + " sin base local.")
+                source_warnings.append(label + " sin base local.")
         except (sqlite3.Error, OSError, ValueError):
-            warnings.append(label + " sin lectura local. Revisá la base.")
+            source_warnings.append(label + " sin lectura local. Revisá la base.")
     from .search_refresh import cached
 
     extra, states = cached(cache)
     for label, source_state in states.items():
         if source_state["error"]:
-            warnings.append(label + " · " + source_state["error"])
+            source_warnings.append(label + " · " + source_state["error"])
+        elif source_state.get("status") == "partial":
+            source_warnings.append(label + " · Lectura parcial.")
+    if not os.getenv("ATICMA_FILE") and not states.get("ATICMA", {}).get("error"):
+        source_warnings.append("ATICMA sin archivo configurado para importar.")
+    warnings.extend(source_warnings)
 
     # A partial public refresh must never erase other roles at this employer.
     def origin_key(v):
@@ -1002,8 +1008,6 @@ def _search_impl(
     merged.extend(other_extra)
     rows = merged
     _resolve_cit_targets(rows, tracking, discards, collections=collections, overrides=overrides)
-    if not os.getenv("ATICMA_FILE") and not states.get("ATICMA", {}).get("error"):
-        warnings.append("ATICMA sin archivo configurado para importar.")
     terms = [
         query_key(term)
         for term in re.split(r"[,;\n]|\s+o\s+", q, flags=re.IGNORECASE)
@@ -1094,6 +1098,7 @@ def _search_impl(
     return {
         "items": items,
         "warnings": warnings,
+        "sources_partial": bool(source_warnings),
         "search_available": local_source_readable or bool(extra) or any(
             state["stamp"] and not state["error"] for state in states.values()
         ),

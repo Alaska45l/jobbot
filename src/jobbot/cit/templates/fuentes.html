@@ -35,16 +35,43 @@
 {% endif %}
 
 <div class="card-grid" style="margin-bottom:var(--space-4)">
+  {% set state_map = {
+    'fresh': ('Fresco', 'mint'),
+    'empty': ('Vacío válido', ''),
+    'partial': ('Parcial', 'amber'),
+    'error': ('Caída', 'amber'),
+    'uninitialized': ('Sin lectura', '')
+  } %}
+  {% set prov_map = {
+    'fresh': 'Datos frescos',
+    'empty': 'Consulta válida sin resultados',
+    'fresh_and_cache': 'Datos frescos + caché del tramo fallido',
+    'cached': 'Caché utilizable',
+    'stale_cache': 'Caché vieja utilizable',
+    'none': 'Sin datos locales'
+  } %}
   {% for src in all_sources %}
   {% set st = states.get(src) %}
-  <article class="card">
+  {% set st_code = st.status if (st and st.status) else ('error' if (st and st.error) else ('fresh' if (st and st.stamp) else 'uninitialized')) %}
+  {% set st_label, st_tone = state_map.get(st_code, ('Sin lectura', '')) %}
+  <article class="card" data-source-card="{{ src }}" data-source-status="{{ st_code }}">
     <div class="panel-head" style="margin-bottom:0">
       <h3>{{ src }}</h3>
-      <span class="tag {{ 'mint' if src in enabled else '' }}">{{ 'Habilitada' if src in enabled else 'Sólo lectura' }}</span>
+      <div style="display:flex;gap:var(--space-1);flex-wrap:wrap">
+        <span class="tag {{ st_tone }}">{{ st_label }}</span>
+        <span class="tag {{ 'mint' if src in enabled else '' }}">{{ 'Habilitada' if src in enabled else 'Sólo lectura' }}</span>
+      </div>
     </div>
-    <p class="quiet">Última lectura correcta: <strong>{{ st.stamp if st and st.stamp else 'Sin registro' }}</strong></p>
+    <p class="quiet">Última lectura válida: <strong>{{ st.stamp if st and st.stamp else 'Sin registro' }}</strong></p>
+    <p class="quiet">Último intento: <strong>{{ st.last_attempt if st and st.last_attempt else 'Sin registro' }}</strong></p>
+    {% if st %}
+      <p class="quiet">Procedencia: <strong>{{ prov_map.get(st.provenance, 'Sin datos locales') }}</strong></p>
+      <p class="quiet">Vacantes: <strong>{{ st.vacancies|default(0) }}</strong> · Empresas/directorio: <strong>{{ st.companies|default(0) }}</strong></p>
+    {% endif %}
     {% if st and st.error %}
-      <p class="err-text">▲ {{ st.error }}</p>
+      <p class="err-text">▲ {{ st.error }}{% if st.cache_usable %} ({{ 'caché vieja utilizable' if st.stale else 'caché utilizable' }}){% endif %}</p>
+    {% elif st_code == 'empty' %}
+      <p class="quiet">● Consulta válida sin resultados nuevos (no es una caída).</p>
     {% elif st and st.stamp %}
       <p class="mint">● Sin errores en la última actualización.</p>
     {% else %}

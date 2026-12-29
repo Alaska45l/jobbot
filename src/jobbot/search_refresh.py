@@ -72,31 +72,110 @@ def _decode_items(source, payload):
     return items
 
 
+_STALE_CACHE_DAYS = 7
+
+
+def _is_stale_stamp(stamp: str) -> bool:
+    if not stamp:
+        return False
+    try:
+        dt = datetime.fromisoformat(stamp)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=ZONE)
+        return (datetime.now(ZONE) - dt).days >= _STALE_CACHE_DAYS
+    except ValueError:
+        return False
+
+
+def _infer_status(stamp: str, error: str, count: int, raw_status: str = "") -> str:
+    if raw_status in {"fresh", "empty", "partial", "error"}:
+        return raw_status
+    if error:
+        return "error"
+    if stamp:
+        return "fresh" if count > 0 else "empty"
+    return "uninitialized"
+
+
+def _parse_meta(raw: str | None) -> dict:
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except (ValueError, TypeError):
+        return {}
+
+
 def cached(path):
     entries, states = [], {}
     if not path.is_file():
         return entries, states
     try:
         with closing(connect(path)) as db:
-            fields = columns(db, "public_search", "source stamp error items last_attempt")
+            fields = columns(db, "public_search", "source stamp error items last_attempt status meta")
             for row in db.execute(f"SELECT {fields} FROM public_search ORDER BY source"):
                 source, stamp, error, payload = (row[key] for key in ("source", "stamp", "error", "items"))
                 if source not in SOURCES:
                     continue
+                keys = row.keys()
+                raw_status = (row["status"] if "status" in keys else "") or ""
+                meta = _parse_meta(row["meta"] if "meta" in keys else "")
+                last_attempt = (row["last_attempt"] if "last_attempt" in keys else stamp) or stamp
                 state = states[source] = {
-                    "stamp": stamp, "error": error,
-                    "last_attempt": row["last_attempt"] if "last_attempt" in row.keys() else stamp,
+                    "stamp": stamp,
+                    "error": error,
+                    "last_attempt": last_attempt,
+                    "status": "uninitialized",
+                    "stale": False,
+                    "cache_usable": False,
+                    "provenance": "none",
+                    "vacancies": 0,
+                    "companies": 0,
+                    "fresh_count": int(meta.get("fresh_count") or 0),
+                    "cached_count": int(meta.get("cached_count") or 0),
+                    "failed_count": int(meta.get("failed_count") or 0),
                 }
                 try:
-                    entries.extend(_decode_items(source, payload))
+                    decoded = _decode_items(source, payload)
                 except (ValueError, TypeError, RecursionError):
                     state["error"] = "No se pudo leer la copia local de esta fuente."
+                    state["status"] = "error"
+                    continue
+                entries.extend(decoded)
+                vacancies = sum(1 for item in decoded if item.get("role"))
+                companies = len(decoded) - vacancies
+                state["vacancies"] = vacancies
+                state["companies"] = companies
+                status = _infer_status(stamp, error, len(decoded), raw_status)
+                stale = bool(decoded) and _is_stale_stamp(stamp)
+                state["status"] = status
+                state["stale"] = stale
+                state["cache_usable"] = bool(decoded)
+                if status == "fresh":
+                    state["provenance"] = "stale_cache" if stale else "fresh"
+                elif status == "empty":
+                    state["provenance"] = ("stale_cache" if stale else "cached") if decoded else "empty"
+                elif status == "partial":
+                    state["provenance"] = "fresh_and_cache"
+                elif status == "error":
+                    state["provenance"] = ("stale_cache" if stale else "cached") if decoded else "none"
             if not entries and states and all(state["error"] for state in states.values()):
                 if any(state["error"].startswith("No se pudo leer la copia") for state in states.values()):
-                    states["Actualización"] = {"stamp": "", "error": "No se pudo leer la copia local."}
+                    states["Actualización"] = {
+                        "stamp": "", "error": "No se pudo leer la copia local.",
+                        "status": "error", "last_attempt": "", "stale": False, "cache_usable": False,
+                        "provenance": "none", "vacancies": 0, "companies": 0,
+                        "fresh_count": 0, "cached_count": 0, "failed_count": 0,
+                    }
     except (OSError, sqlite3.Error):
         return [], {
-            "Actualización": {"stamp": "", "error": "No se pudo leer la copia local."}
+            "Actualización": {
+                "stamp": "", "error": "No se pudo leer la copia local.",
+                "status": "error", "last_attempt": "", "stale": False, "cache_usable": False,
+                "provenance": "none", "vacancies": 0, "companies": 0,
+                "fresh_count": 0, "cached_count": 0, "failed_count": 0,
+            }
         }
     return entries, states
 
@@ -233,7 +312,8 @@ def enrich(score, documents, today):
     return score
 
 
-async def collect(source):
+async def collect_with_status(source):
+    """Collect items plus diagnostic metadata (fresh/empty/partial/error)."""
     if source == "CIT":
         from .cit.ocr import check_ocr
         from .cit.service import sync
@@ -248,7 +328,14 @@ async def collect(source):
                 except OSError as exc:
                     raise OcrUnavailableError() from exc
             raise
-        return sink.entries
+        status = "fresh" if sink.entries else "empty"
+        return sink.entries, {
+            "status": status,
+            "error": "",
+            "fresh_count": len(sink.entries),
+            "failed_count": 0,
+            "failed_domains": [],
+        }
     from .scoring.engine import analizar_empresa, scoring_to_dict
     from .scraper.engine import obtener_sitio
     from .utils.domain import extract_domain
@@ -267,49 +354,101 @@ async def collect(source):
             known = {r["empresa"] for r in records}
             records.extend(r for r in await discover() if r["empresa"] not in known)
     if not records:
-        raise ValueError("Directorio vacío")
+        return [], {
+            "status": "empty",
+            "error": "",
+            "fresh_count": 0,
+            "failed_count": 0,
+            "failed_domains": [],
+        }
     result = []
+    failed_count = 0
+    failed_domains: list[str] = []
+    succeeded_records = 0
     for record in records:
         if not isinstance(record, dict) or not text(record.get("empresa")):
-            raise ValueError("Entrada inválida")
+            failed_count += 1
+            continue
         raw = text(record.get("sitio_web"))
         site = normalize_http_url(raw)
+        domain = extract_domain(site) if site else (
+            _synthetic_domains(record["empresa"])[0] if source == "ATICMA" else ""
+        )
         item = {
             "nombre": record["empresa"],
             "ubicacion": record.get("ubicacion"),
             "origen_url": site,
             "fecha_scraping": datetime.now(ZONE).isoformat(),
-            "dominio": extract_domain(site) if site else (
-                _synthetic_domains(record["empresa"])[0] if source == "ATICMA" else ""
-            ),
+            "dominio": domain,
         }
         if raw:
             if not site:
-                raise ValueError("Sitio inválido")
-            pages = await obtener_sitio(site)
-            if pages.estado != "ok" or not pages.paginas:
-                raise RuntimeError("Sitio no disponible")
-            from .utils.html import parse_page
+                failed_count += 1
+                if source == "ATICMA":
+                    result.extend(catalogue(item, source))
+                continue
+            try:
+                pages = await obtener_sitio(site)
+                if pages.estado != "ok" or not pages.paginas:
+                    raise RuntimeError("Sitio no disponible")
+                from .utils.html import parse_page
 
-            documents = tuple(
-                (url_publicada(url), parse_page(html)) for url, html in pages.paginas
-            )
-            today = datetime.now(ZONE).date()
-            score = analizar_empresa(
-                "",
-                extract_domain(site),
-                site.startswith("https:"),
-                documentos=documents,
-                hoy=today,
-            )
-            item["evidencia_scraping"] = enrich(
-                scoring_to_dict(score), documents, today
-            )
+                documents = tuple(
+                    (url_publicada(url), parse_page(html)) for url, html in pages.paginas
+                )
+                today = datetime.now(ZONE).date()
+                score = analizar_empresa(
+                    "",
+                    extract_domain(site),
+                    site.startswith("https:"),
+                    documentos=documents,
+                    hoy=today,
+                )
+                item["evidencia_scraping"] = enrich(
+                    scoring_to_dict(score), documents, today
+                )
+                succeeded_records += 1
+            except Exception:  # noqa: BLE001 - isolate per-site failures without hiding them
+                failed_count += 1
+                if domain and domain not in failed_domains:
+                    failed_domains.append(domain)
+                if source == "ATICMA":
+                    # Preserve directory company entry without inventing vacancies.
+                    result.extend(catalogue(item, source))
+                continue
+        else:
+            succeeded_records += 1
         result.extend(catalogue(item, source))
-    return result
+    if failed_count and not result:
+        raise RuntimeError("Fallaron todos los sitios consultados.")
+    if failed_count:
+        label = "sitio falló" if failed_count == 1 else "sitios fallaron"
+        error = f"Lectura parcial: {failed_count} {label}. Se conservan resultados válidos y caché previa."
+        status = "partial"
+    elif result:
+        error = ""
+        status = "fresh"
+    else:
+        error = ""
+        status = "empty"
+    return result, {
+        "status": status,
+        "error": error,
+        "fresh_count": len(result),
+        "failed_count": failed_count,
+        "failed_domains": failed_domains,
+    }
 
 
-def save(path, source, entries, error, *, retain=False):
+async def collect(source):
+    entries, _ = await collect_with_status(source)
+    return entries
+
+
+_DEFAULT_COLLECT = collect
+
+
+def save(path, source, entries, error, *, retain=False, status=None, meta=None):
     fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     os.close(fd)
     with closing(sqlite3.connect(path)) as db, db:
@@ -317,11 +456,20 @@ def save(path, source, entries, error, *, retain=False):
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN IMMEDIATE")
         db.execute("""CREATE TABLE IF NOT EXISTS public_search(
-            source TEXT PRIMARY KEY, stamp TEXT, error TEXT, items TEXT, last_attempt TEXT)""")
+            source TEXT PRIMARY KEY, stamp TEXT, error TEXT, items TEXT, last_attempt TEXT,
+            status TEXT, meta TEXT)""")
         if not columns(db, "public_search", "last_attempt"):
             db.execute("ALTER TABLE public_search ADD COLUMN last_attempt TEXT")
+        if not columns(db, "public_search", "status"):
+            db.execute("ALTER TABLE public_search ADD COLUMN status TEXT")
+        if not columns(db, "public_search", "meta"):
+            db.execute("ALTER TABLE public_search ADD COLUMN meta TEXT")
         attempt = datetime.now(ZONE).isoformat(timespec="seconds")
-        if retain and not error:
+        fresh_count = len(entries) if status != "error" else 0
+        cached_count = 0
+        resolved_status = _infer_status(attempt if not error else "", error, len(entries), status or "")
+        is_partial = resolved_status == "partial"
+        if retain and (not error or is_partial):
             previous = db.execute("SELECT items FROM public_search WHERE source=?", (source,)).fetchone()
             if previous:
                 try:
@@ -329,24 +477,45 @@ def save(path, source, entries, error, *, retain=False):
                 except (ValueError, TypeError, RecursionError):
                     older = []
                 if source == "CIT":
-                    entries = retain_cit_entries(entries, older)
+                    merged = retain_cit_entries(entries, older)
+                    cached_count = max(0, len(merged) - len(entries))
+                    entries = merged
                 else:
                     def observation(entry):
                         return target_key(entry), entry["url"], entry["published"]
                     seen = {observation(item) for item in entries}
-                    entries = [
-                        *entries, *(
-                            item for item in older if item["role"] and observation(item)[0]
-                            and observation(item) not in seen
-                        ),
+                    kept_older = [
+                        item for item in older
+                        if (item["role"] or is_partial) and observation(item)[0]
+                        and observation(item) not in seen
                     ]
+                    cached_count = len(kept_older)
+                    entries = [*entries, *kept_older]
+        stored_meta = dict(meta or {})
+        stored_meta.setdefault("fresh_count", fresh_count)
+        stored_meta["cached_count"] = cached_count if not error or is_partial else stored_meta.get("cached_count", 0)
+        stored_meta.setdefault("failed_count", 1 if resolved_status == "error" else 0)
+        update_valid = not error or is_partial
         db.execute(
-            """INSERT INTO public_search(source,stamp,error,items,last_attempt) VALUES(?,?,?,?,?)
+            """INSERT INTO public_search(source,stamp,error,items,last_attempt,status,meta) VALUES(?,?,?,?,?,?,?)
                ON CONFLICT(source) DO UPDATE SET
-                   error=excluded.error, last_attempt=excluded.last_attempt,
-                   items=CASE WHEN excluded.error='' THEN excluded.items ELSE items END,
-                   stamp=CASE WHEN excluded.error='' THEN excluded.stamp ELSE stamp END""",
-            (source, attempt if not error else "", error, json.dumps(entries, ensure_ascii=False), attempt),
+                   error=excluded.error,
+                   last_attempt=excluded.last_attempt,
+                   status=excluded.status,
+                   meta=excluded.meta,
+                   items=CASE WHEN ? THEN excluded.items ELSE items END,
+                   stamp=CASE WHEN ? THEN excluded.stamp ELSE stamp END""",
+            (
+                source,
+                attempt if update_valid else "",
+                error,
+                json.dumps(entries, ensure_ascii=False),
+                attempt,
+                resolved_status,
+                json.dumps(stored_meta, ensure_ascii=False),
+                1 if update_valid else 0,
+                1 if update_valid else 0,
+            ),
         )
 
 
@@ -372,7 +541,7 @@ async def refresh(only=None, *, cit_path=None):
         ):
             raise ValueError("Ruta de caché no válida.")
         for source in sources:
-            error, entries = "", []
+            error, entries, status, meta = "", [], "error", None
             if source == "ATICMA" and not os.getenv("ATICMA_FILE"):
                 error = "Sin archivo configurado."
             elif (
@@ -383,7 +552,13 @@ async def refresh(only=None, *, cit_path=None):
                 error = "Sin sitios configurados."
             else:
                 try:
-                    entries = await collect(source)
+                    if collect is _DEFAULT_COLLECT:
+                        entries, meta = await collect_with_status(source)
+                    else:
+                        entries = await collect(source)
+                        meta = {"fresh_count": len(entries), "failed_count": 0, "failed_domains": []}
+                    status = meta.get("status", "fresh" if entries else "empty")
+                    error = meta.get("error", "")
                 except OcrUnavailableError:
                     error = (
                         "Falta Tesseract con los idiomas spa y eng. "
@@ -393,6 +568,6 @@ async def refresh(only=None, *, cit_path=None):
                     error = (
                         "Falló la consulta. Se conserva la última lectura disponible."
                     )
-            save(path, source, entries, error, retain=True)
+            save(path, source, entries, error, retain=True, status=status, meta=meta)
     finally:
         _busy.release()

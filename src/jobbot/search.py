@@ -683,6 +683,55 @@ def _resolve_cit_targets(rows, tracking, discards, *, collections, overrides=Non
         )
 
 
+_GENERIC_NOUN_RE = re.compile(
+    r"^(?:(?:un(?:[ao]s?)?|el|la|los|las)\s+)?(?:personas?|personal|gente|perfil(?:es)?|talentos?)(?:\b(.*))?$"
+)
+_GENERIC_TRAIT_PHRASE = (
+    r"(?:con|sin)\s+(?:o\s+sin\s+)?experiencia(?:\s+(?:previa|comprobable|minima|excluyente))?"
+    r"(?:\s+en\s+el\s+(?:puesto|rubro|area|cargo))?"
+    r"|(?:con\s+)?disponibilidad(?:\s+(?:horaria|inmediata|full[\s-]?time|part[\s-]?time|rotativa|total|amplia|para\s+viajar))?"
+    r"|(?:con\s+)?referencias(?:\s+comprobables)?"
+    r"|(?:con\s+)?(?:muy\s+)?(?:buena|excelente)\s+(?:presencia|predisposicion|actitud)"
+    r"|(?:con\s+)?(?:ganas\s+de\s+(?:trabajar|aprender)|actitud\s+positiva|buen\s+trato|iniciativa|compromiso|"
+    r"movilidad\s+propia|libreta\s+sanitaria|secundario(?:\s+completo)?|trabajo\s+en\s+equipo)"
+    r"|para\s+(?:trabajar(?:\s+en\s+equipo)?|incorporarse(?:\s+de\s+inmediato|\s+inmediatamente|\s+ya)?|"
+    r"sumarse(?:\s+al\s+equipo|\s+a\s+nuestro\s+equipo)?|el\s+equipo|nuestro\s+equipo|local|comercio|empresa|rubro|temporada)"
+    r"|de\s+inmediato|incorporacion\s+inmediata|inmediat[oa]s?|urgente|a\s+convenir"
+    r"|(?:turno|jornada|horarios?)(?:\s+(?:manana|tarde|noche|complet[oa]|parcial|rotativ[oa]s?|fij[oa]s?|"
+    r"corrid[oa]s?|cortad[oa]s?|flexibles?|reducid[oa]|extendid[oa]|diurn[oa]|nocturn[oa]|laboral|mixt[oa]|"
+    r"a\s+convenir|full[\s-]?time|part[\s-]?time))?"
+    r"|full[\s-]?time|part[\s-]?time|media\s+jornada"
+    r"|mayores?\s+de\s+\d+(?:\s+anos)?|menores?\s+de\s+\d+(?:\s+anos)?|de\s+\d+\s+a\s+\d+\s+anos|hasta\s+\d+\s+anos"
+    r"|sexo\s+(?:femenino|masculino|indistinto)|femenino|masculino|indistinto"
+    r"|resolutiv[oa]s?|proactiv[oa]s?|responsables?|dinamic[oa]s?|comprometid[oa]s?|puntuales?|organizad[oa]s?|"
+    r"detallistas?|flexibles?|adaptables?|honest[oa]s?|cordiales?|amables?|empat[ae]s?|autonom[oa]s?|"
+    r"versatil(?:es)?|polivalente(?:s)?|eficientes?|entusiastas?|capacidad\s+de\s+(?:trabajo|aprendizaje)"
+    r"|en\s+el\s+(?:puesto|rubro|area|cargo)"
+)
+_GENERIC_TAIL_RE = re.compile(
+    rf"^(?:[\s,:;/-])*(?:{_GENERIC_TRAIT_PHRASE})"
+    rf"(?:(?:[\s,:;/-]+|\b(?:y|o|e)\b\s*)+(?:{_GENERIC_TRAIT_PHRASE}))*[\s.,:;/-]*$"
+)
+_STANDALONE_EXPERIENCE_RE = re.compile(
+    r"^(?:con|sin)\s+(?:o\s+sin\s+)?experiencia(?:\s+(?:previa|comprobable|minima|excluyente))?"
+    r"(?:\s+en\s+el\s+(?:puesto|rubro|area|cargo))?$"
+)
+
+
+def _is_generic_role(value: str) -> bool:
+    """True for generic placeholder role labels that identify no real job or area."""
+    key = fold(value).strip(" .,;:-–—/")
+    if not key:
+        return False
+    if _STANDALONE_EXPERIENCE_RE.fullmatch(key):
+        return True
+    match = _GENERIC_NOUN_RE.fullmatch(key)
+    if not match:
+        return False
+    tail = (match.group(1) or "").strip(" .,;:-–—/")
+    return not tail or bool(_GENERIC_TAIL_RE.fullmatch(tail))
+
+
 def _review_cit(group):
     """Enrich only the read model, after resolving tracking identity."""
     from .cit.extract import extract_details, review_stored_title
@@ -1075,7 +1124,7 @@ def _search_impl(
     for group in groups:
         if "CIT" in group["sources"]:
             _review_cit(group)
-        if fold(group["role"]) in {"persona", "personas"}:
+        if _is_generic_role(group["role"]):
             group.update(role="Puesto por identificar", review=True, uncertain_title=True)
         raw_override = group.pop("_override_record", None)
         override_rec = overrides.get(group["target_id"]) or raw_override

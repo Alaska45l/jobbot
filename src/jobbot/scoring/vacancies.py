@@ -13,7 +13,7 @@ _HIRING = re.compile(
     r"\b(?:buscamos|se busca|incorporamos|estamos buscando|vacantes? (?:de|para)|"
     r"we are hiring)\b\s*|\bpuesto\s*:\s*"
 )
-_TARGET = re.compile(r"^(?:(?:a|un[ao]s?|personal|puesto de)\s+)*(.{2,160})")
+_TARGET = re.compile(r"^(?:(?:a|un[ao]s?|puesto de)\s+)*(.{2,160})")
 _COMMERCIAL = re.compile(
     r"^(?:mejorar|ofrecer|ofertas?|brindar|crear|garantizar|desarrollar|"
     r"soluciones|clientes|proveedores|socios|nuevo hogar|tu opinion)\b"

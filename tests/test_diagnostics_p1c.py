@@ -549,3 +549,146 @@ def test_generic_directory_role_keeps_original_for_review(tmp_path, monkeypatch,
     assert item["role"] == "Puesto por identificar"
     assert item["origins"][0]["role"] == "Persona"
     assert item["score"] is None and item["uncertain_title"]
+
+
+@pytest.mark.parametrize("source", ["Web", "ATICMA"])
+@pytest.mark.parametrize(("html_text", "expected_orig"), [
+    ("Se busca persona con experiencia", "persona con experiencia"),
+    ("Se busca persona con experiencia previa", "persona con experiencia previa"),
+    ("Se busca persona sin experiencia", "persona sin experiencia"),
+    ("Se busca persona con o sin experiencia", "persona con o sin experiencia"),
+    ("Se busca persona resolutiva", "persona resolutiva"),
+    ("Buscamos persona proactiva y responsable", "persona proactiva y responsable"),
+    ("Buscamos persona para trabajar turno mañana", "persona para trabajar turno manana"),
+    ("Se busca personal con experiencia", "personal con experiencia"),
+    ("Buscamos gente proactiva", "gente proactiva"),
+    ("Buscamos talento con experiencia", "talento con experiencia"),
+    ("Buscamos un perfil dinámico", "un perfil dinamico"),
+])
+def test_generic_compound_html_titles_review_without_score_and_preserve_origin(
+    tmp_path, monkeypatch, source, html_text, expected_orig,
+):
+    from jobbot.scoring.vacancies import detect_vacancies
+    from jobbot.utils.html import parse_page
+
+    today = datetime.now(search.ZONE).date()
+    url = f"https://{source.lower()}.example/aviso"
+    page = parse_page(f"<html><body><h1>{html_text}</h1></body></html>")
+    vac, = detect_vacancies(page, url, today=today)
+    assert vac.title == expected_orig
+
+    catalog_db = tmp_path / "catalog.sqlite"
+    cache_db = tmp_path / "jobbot-search.sqlite"
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(catalog_db))
+    monkeypatch.setenv("CIT_DB_PATH", str(tmp_path / "cit.sqlite"))
+    entry = search.listing(
+        source,
+        {"role": vac.title, "employer": "Firma Demo", "evidence": html_text},
+        url=vac.source_url,
+    )
+    search_refresh.save(cache_db, source, [entry], "")
+    item, = search.search(source=source)["items"]
+    assert item["role"] == "Puesto por identificar"
+    assert item["review"] is True
+    assert item["uncertain_title"] is True
+    assert item["score"] is None
+    assert item["reasons"] == []
+    assert item["origins"][0]["role"] == expected_orig
+    assert item["origins"][0]["url"] == url
+
+
+@pytest.mark.parametrize(("cached_title", "is_generic"), [
+    ("con experiencia", True),
+    ("sin experiencia", True),
+    ("Persona con experiencia en el puesto", True),
+    ("persona con disponibilidad inmediata", True),
+    ("persona para atención al cliente", False),
+    ("persona con experiencia en ventas", False),
+    ("camarero/a con experiencia", False),
+    ("persona de limpieza", False),
+    ("personal técnico", False),
+    ("personal de cocina", False),
+    ("Persona para atención al cliente", False),
+])
+def test_cached_titles_distinguish_generic_compounds_from_real_roles(
+    tmp_path, monkeypatch, cached_title, is_generic,
+):
+    catalog_db = tmp_path / "catalog.sqlite"
+    cache_db = tmp_path / "jobbot-search.sqlite"
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(catalog_db))
+    monkeypatch.setenv("CIT_DB_PATH", str(tmp_path / "cit.sqlite"))
+    url = "https://demo.example/cache"
+    entry = search.listing("Web", {"role": cached_title, "employer": "Cache Demo"}, url=url)
+    search_refresh.save(cache_db, "Web", [entry], "")
+    item, = search.search(source="Web")["items"]
+    assert bool(item.get("uncertain_title")) is is_generic
+    assert item["review"] is is_generic
+    assert item["origins"][0]["role"] == cached_title
+    assert item["origins"][0]["url"] == url
+    if is_generic:
+        assert item["role"] == "Puesto por identificar"
+        assert item["score"] is None
+    else:
+        assert item["role"] == cached_title
+        assert item["score"] is not None
+
+
+def test_generic_html_json_ld_ui_and_manual_override_restore_score(tmp_path, monkeypatch):
+    from jobbot.db import tracking
+    from jobbot.scoring.vacancies import detect_vacancies
+    from jobbot.utils.html import parse_page
+
+    today = datetime.now(search.ZONE).date()
+    url = "https://web.example/oferta-ld"
+    html = (
+        '<html><head><script type="application/ld+json">'
+        '{"@type":"JobPosting","title":"Persona con experiencia","validThrough":"2099-01-01"}'
+        "</script></head><body><h1>Persona con experiencia</h1></body></html>"
+    )
+    vac, = detect_vacancies(parse_page(html), url, today=today)
+    assert vac.title == "Persona con experiencia"
+
+    cit_db = tmp_path / "cit.sqlite"
+    catalog_db = tmp_path / "catalog.sqlite"
+    cache_db = tmp_path / "jobbot-search.sqlite"
+    monkeypatch.setenv("CIT_DB_PATH", str(cit_db))
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(catalog_db))
+    store = Store(cit_db)
+    store.init()
+    entry = search.listing(
+        "Web",
+        {"role": vac.title, "employer": "Comercio LD", "evidence": "Persona con experiencia"},
+        url=url,
+    )
+    search_refresh.save(cache_db, "Web", [entry], "")
+
+    before, = search.search(source="Web", tracking_db=catalog_db)["items"]
+    assert before["role"] == "Puesto por identificar"
+    assert before["score"] is None and before["uncertain_title"] is True
+    assert before["origins"][0]["role"] == "Persona con experiencia"
+    assert before["origins"][0]["url"] == url
+
+    app = web.create_app(store, frozenset(), port=8793, start_workers=False, tracking_db=catalog_db)
+    with TestClient(app, base_url="http://127.0.0.1:8793") as client:
+        page = client.get("/buscar?source=Web")
+        assert page.status_code == 200
+        assert "Puesto por identificar" in page.text
+        assert "Revisar coincidencia" in page.text
+        assert "Omitimos el puntaje porque la lectura es incierta." in page.text
+        assert url in page.text
+
+    tracking.save_override(
+        before["target_id"],
+        {"role": "Atención al cliente"},
+        operation_id="ov-p3-role",
+        version=0,
+        db_path=catalog_db,
+    )
+    after, = search.search(source="Web", tracking_db=catalog_db)["items"]
+    assert after["target_id"] == before["target_id"]
+    assert after["role"] == "Atención al cliente"
+    assert after["uncertain_title"] is False
+    assert after["score"] is not None
+    assert after["original_fields"]["role"] == "Puesto por identificar"
+    assert after["origins"][0]["role"] == "Persona con experiencia"
+    assert after["origins"][0]["url"] == url

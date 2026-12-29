@@ -25,7 +25,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 
 from jobbot.cit.application import (
     MANUAL_PROFILE, compile_application_cv, keywords_for_profile, notice_keywords, prepare_draft,
-    review_notice, sender_address, suggested_filename, suggested_message, suggested_whatsapp, whatsapp_url,
+    review_notice, sender_address, suggested_filename, suggested_message, suggested_whatsapp,
 )
 from jobbot.cit.extract import extract_notice
 from jobbot.cit.ocr import Line
@@ -79,6 +79,7 @@ from jobbot.cv.profiles import (
 from jobbot.db.applications import esta_excluido
 from jobbot.matching import cit_asset_keys, reconcile_cit_targets
 from jobbot.outreach.mailer import ConfigSMTP
+from jobbot.outreach.wa_sender import whatsapp_url
 from jobbot.search import CITY, SOURCES, UNKNOWN, cit_search_role, listing, paths
 from jobbot.search_refresh import cached, enabled
 
@@ -2133,6 +2134,11 @@ def create_app(
             candidate_name=candidate_name,
             candidate_email=candidate_email,
         )
+        wa_recipient = ""
+        if active_channel == "WhatsApp" and cit_notice and cit_notice["whatsapp"]:
+            phone = cit_notice["phone"]
+            if whatsapp_url(phone, ""):
+                wa_recipient = phone
         cit_email_mode = bool(cit_can_prepare and active_channel == "Correo")
         cit_profile = ""
         cit_cv_ref = ""
@@ -2344,6 +2350,7 @@ def create_app(
             cit_submit_blocked=cit_submit_blocked,
             draft_subject=draft_subject,
             draft_body=draft_body,
+            wa_recipient=wa_recipient,
             pdf_url=pdf_url,
             pdf_restricted=pdf_restricted,
             pdf_version=cv_version,
@@ -2360,6 +2367,26 @@ def create_app(
             return_to=clean_return,
             back_url=back_url,
             back_label=back_text,
+        )
+
+    @app.post("/preparar/whatsapp", response_class=HTMLResponse)
+    async def prepare_whatsapp(request: Request):
+        if not _allow_local_original(request, port):
+            raise HTTPException(403, "Abrí JobBot en 127.0.0.1 para preparar WhatsApp.")
+        values = await form(request)
+        recipient = values.get("recipient", "").strip()
+        body = _normalize_multiline(values.get("body", ""))
+        link = whatsapp_url(recipient, body)
+        error = ""
+        if not link:
+            error = "Ingresá un número internacional con + y código de país, sin espacios."
+        elif not body.strip() or len(body) > 2000 or re.search(r"[\x00-\x09\x0b-\x1f\x7f]", body):
+            error = "Escribí un mensaje de hasta 2000 caracteres. Podés usar saltos de línea."
+        return view(
+            request, "whatsapp_review.html", active_nav="buscar",
+            status_code=422 if error else 200, error=error,
+            recipient=recipient if not error else "", body=body if not error else "",
+            chat_url=link if not error else "",
         )
 
     @app.post("/preparar/vincular-cit")

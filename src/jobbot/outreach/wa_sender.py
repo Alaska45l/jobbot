@@ -12,6 +12,14 @@ from jobbot.db.manager import get_connection
 from jobbot.utils.domain import extract_domain
 
 _AR_MOBILE = re.compile(r"\+549[1-9][0-9]{9}\Z")
+_INTERNATIONAL_PHONE = re.compile(r"\+[1-9][0-9]{6,14}")
+
+
+def whatsapp_url(phone: str, body: str) -> str:
+    """Construye un enlace a un chat sin abrirlo ni enviar el mensaje."""
+    if not _INTERNATIONAL_PHONE.fullmatch(phone):
+        return ""
+    return f"https://wa.me/{phone[1:]}?{urlencode({'text': body}, quote_via=quote)}"
 
 
 def _revisiones(limite: int, empresa_id: int | None) -> list[dict]:
@@ -48,7 +56,7 @@ def _revisiones(limite: int, empresa_id: int | None) -> list[dict]:
                 continue
             company = " ".join(row["nombre"].split())[:120]
             message = f"Hola, equipo de {company}. ¿Por qué canal reciben postulaciones laborales? Muchas gracias."
-            url = f"https://wa.me/{number[1:]}?{urlencode({'text': message}, quote_via=quote)}"
+            url = whatsapp_url(number, message)
             revisiones.append({"empresa_id": row["id"], "nombre": company, "url": url, "fuente_url": source})
             empresas.add(row["id"])
             if len(revisiones) == limite:

@@ -1,0 +1,17 @@
+{% extends "shell.html" %}
+{% block title %}Revisar chat de WhatsApp{% endblock %}
+{% block crumb %}WhatsApp{% endblock %}
+{% block content %}
+<header class="page-head"><h1>Revisar chat de WhatsApp</h1></header>
+<section class="panel">
+  {% if error %}
+  <p class="flash warn" role="alert">{{ error }}</p>
+  <p>Corregí los datos en la pestaña Preparar postulación.</p>
+  {% else %}
+  <p>Destinatario <strong>{{ recipient }}</strong></p>
+  <p class="preserve">{{ body }}</p>
+  <p class="quiet">WhatsApp abre el chat con el texto listo para revisar. Si descargaste el CV, adjuntalo desde el chat y decidí ahí si querés enviarlo.</p>
+  <a class="btn btn-mint" href="{{ chat_url }}" rel="noreferrer">Abrir chat ↗</a>
+  {% endif %}
+</section>
+{% endblock %}

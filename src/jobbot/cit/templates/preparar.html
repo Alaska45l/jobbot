@@ -172,6 +172,24 @@
         </form>
       </details>
       {% endfor %}
+      {% if active_channel == 'WhatsApp' %}
+      <p class="quiet">Revisá el número de la publicación. Si vas a adjuntar tu CV, descargá el PDF elegido y agregalo desde el chat.</p>
+      <form action="/preparar/whatsapp" method="post" target="_blank" rel="noopener" style="display:grid;gap:var(--space-2)">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label>Número de WhatsApp
+          <input type="tel" name="recipient" required maxlength="16" pattern="\+[1-9][0-9]{6,14}" placeholder="+549…" value="{{ wa_recipient }}">
+          <small>Formato internacional con + y código de país, sin espacios.</small>
+        </label>
+        <label>Mensaje (editable)
+          <textarea id="draft-body" name="body" required rows="8" maxlength="2000">{{ draft_body }}</textarea>
+        </label>
+        <div class="btn-row">
+          <button type="submit">Revisar chat ↗</button>
+          <button type="button" class="btn-ghost" data-copy-target="draft-body" data-copy-status="copy-status">Copiar borrador</button>
+          <span id="copy-status" role="status" class="mint" hidden></span>
+        </div>
+      </form>
+      {% else %}
       <label>Asunto / referencia
         <input id="draft-subject" readonly value="{{ draft_subject }}">
       </label>
@@ -182,6 +200,7 @@
         <button type="button" class="btn-mint" data-copy-target="draft-body" data-copy-status="copy-status">Copiar borrador</button>
         <span id="copy-status" role="status" class="mint" hidden></span>
       </div>
+      {% endif %}
       {% endif %}
     </section>
 

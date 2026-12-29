@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from email.headerregistry import Address
 from email.policy import SMTP
 from email.utils import make_msgid, parseaddr
-from urllib.parse import quote, urlencode
+from urllib.parse import urlencode
 
 from jobbot.cit.extract import delivery_address, detect_role, email_suggestion, normalize, normalize_email, read_channels
 from jobbot.cit.ocr import Line
@@ -19,6 +19,7 @@ from jobbot.cv.routing import palabras_en
 from jobbot.outreach.mailer import ConfigSMTP, construir_mime
 from jobbot.outreach.templates import detalle_para_correo
 from jobbot.outreach.transport import enviar_smtp
+from jobbot.outreach.wa_sender import whatsapp_url as whatsapp_url
 
 MANUAL_PROFILE = "CV_Atencion_Cliente"
 
@@ -126,12 +127,6 @@ def suggested_whatsapp(notice: Mapping, profile: str, name: str) -> str:
     role = notice["role"] if notice["profile"] == profile else ""
     opening = f"Vi el aviso del CIT para el puesto de {role} y me interesa." if role else "Vi el aviso de trabajo en el CIT y me interesa."
     return f"¡Hola! ¿Cómo va? Soy {name}. {opening}\n\nTe dejo mi CV. ¡Gracias!"
-
-
-def whatsapp_url(phone: str, body: str) -> str:
-    if not re.fullmatch(r"\+[1-9]\d{6,14}", phone):
-        return ""
-    return f"https://wa.me/{phone[1:]}?{urlencode({'text': body}, quote_via=quote)}"
 
 
 def google_maps_url(address: str, text: str) -> str:

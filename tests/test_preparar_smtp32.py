@@ -6,6 +6,7 @@ import asyncio
 from dataclasses import replace
 from email import message_from_bytes
 from hashlib import sha256
+from html import unescape
 from html.parser import HTMLParser
 import os
 from pathlib import Path
@@ -253,6 +254,71 @@ def _make_profile_manager(cv_store: Path) -> tuple[ProfileManager, str]:
 async def _idle_dispatch(*_args):
     """Keep the app's worker live while the test drives dispatch_once explicitly."""
     await asyncio.Event().wait()
+
+
+def test_preparar_whatsapp_reviews_edited_message_without_dispatch(tmp_path, monkeypatch):
+    store, tracking_db, cv_store, _excluded, sent = _make_env(tmp_path, monkeypatch)
+    notice_id = _seed_notice(
+        store, text="Buscamos Barista\nEnviar CV por WhatsApp al +54 9 223 555 0100",
+        phone="+5492235550100", whatsapp=1, phone_only=1, actionable=0, email="",
+    )
+    target_id = _target_id_for(store, tracking_db, notice_id)
+    pdf = _minimal_pdf(1)
+
+    async def fake_compile(*_args, **_kwargs):
+        return pdf
+
+    monkeypatch.setattr(cit_web, "compilar_cv_dinamico", fake_compile)
+    app = cit_web.create_app(
+        store, frozenset(), port=PORT, start_workers=False, tracking_db=tracking_db,
+        cv_store_path=cv_store, cv_local_catalog=_empty_catalog(tmp_path),
+    )
+    endpoint = "/preparar/whatsapp"
+    with TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 12345)) as client:
+        no_source = client.get("/preparar", params={"channel": "WhatsApp"})
+        assert _fields(_forms(no_source.text, endpoint)[0])["recipient"] == ""
+        prep = client.get("/preparar", params={
+            "channel": "WhatsApp", "target_id": target_id,
+            "notice_id": notice_id, "profile": "CV_Barista",
+        })
+        assert "https://wa.me/" not in prep.text
+        assert '<option value="CV_Barista" selected' in prep.text
+        download_url = unescape(re.search(r'href="(/curriculums/CV_Barista/pdf[^"]*descargar=true)"', prep.text)[1])
+        download = client.get(download_url)
+        assert download.content == pdf
+        assert download.headers["content-disposition"].startswith("attachment;")
+
+        values = _fields(_forms(prep.text, endpoint)[0])
+        assert values["recipient"] == "+5492235550100"
+        edited = "¡Hola! Café & té + 50% #1?\r\n<CV> 🙂"
+        values.update(recipient="+12025550100", body=edited)
+        review = client.post(endpoint, data=values, headers=HEADERS)
+        assert review.status_code == 200
+        assert "no-store" in review.headers["cache-control"]
+        assert "location" not in review.headers
+        link = unescape(re.search(r'href="(https://wa\.me/[^"]+)"', review.text)[1])
+        parsed = urlsplit(link)
+        assert parsed.path == "/12025550100"
+        assert parse_qs(parsed.query) == {"text": [edited.replace("\r\n", "\n")]}
+        assert "%0A" in link and "%2B" in link and "%26" in link
+        assert "&lt;CV&gt;" in review.text
+
+        for bad_values in (
+            {"recipient": ""}, {"recipient": "https://example.invalid/"},
+            {"recipient": "+120255５０１００"}, {"recipient": "+0000000000"},
+            {"recipient": "+1234567890123456"}, {"body": " \n "},
+            {"body": "Texto\x00inválido"}, {"body": "a" * 2001},
+        ):
+            invalid = client.post(endpoint, data=values | bad_values, headers=HEADERS)
+            assert invalid.status_code == 422
+            assert "https://wa.me/" not in invalid.text
+        assert client.post(endpoint, data=values, headers={"Origin": "https://example.invalid"}).status_code == 403
+        assert client.post(endpoint, data=values | {"csrf": "incorrecto"}, headers=HEADERS).status_code == 403
+
+    assert sent == []
+    assert tracking.list_tracking(db_path=tracking_db) == []
+    with store.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM cit_outbox").fetchone()[0] == 0
 
 
 def test_preparar_builtin_full_flow_with_mocked_smtp(tmp_path, monkeypatch):

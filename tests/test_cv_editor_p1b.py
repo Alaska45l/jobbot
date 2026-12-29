@@ -272,6 +272,44 @@ def test_photo_failed_replace_preserves_previous_and_concurrent_cleanup(tmp_path
 
     assert mgr.get_profile(pid)["photo"]["sha256"] == sha_a
     assert mgr.get_profile_photo(pid) == (png_a, "png")
+    # Unreferenced content-addressed file from the failed attempt stays private
+    # until a subsequent committed update cleans it up under _writer_lock.
+    assert (mgr._photos_dir() / f"{pid}.{sha_b}.png").is_file()
+
+    # (1b) Reproduce SOL's post-rename fsync failure: JSON already references B,
+    # so B MUST remain readable (never unlinked in rollback outside _writer_lock).
+    real_fsync = cv_manager_mod.os.fsync
+    target_parent = str(mgr.path.parent)
+
+    def fail_json_dir_fsync(fd: int) -> None:
+        if os.path.exists(f"/proc/self/fd/{fd}") and os.readlink(f"/proc/self/fd/{fd}") == target_parent:
+            raise OSError("simulated fsync failure after json rename")
+        return real_fsync(fd)
+
+    if os.path.exists("/proc/self/fd"):
+        monkeypatch.setattr(cv_manager_mod.os, "fsync", fail_json_dir_fsync)
+        with pytest.raises(ManagerError, match="No se pudo guardar"):
+            mgr.set_profile_photo(pid, png_b, expected_version=saved_a["store_version"])
+        monkeypatch.setattr(cv_manager_mod.os, "fsync", real_fsync)
+        assert mgr.get_profile(pid)["photo"]["sha256"] == sha_b
+        assert mgr.get_profile_photo(pid) == (png_b, "png")
+        saved_after_b = mgr.snapshot()["version"]
+        # Restore A before legacy check so the rest of the sequence stays identical.
+        saved_a = mgr.set_profile_photo(pid, png_a, expected_version=saved_after_b)
+        assert not (mgr._photos_dir() / f"{pid}.{sha_b}.png").exists()
+
+    # (1c) Cleanup errors after commit must not fail or roll back the committed write.
+    real_cleanup = mgr._cleanup_unreferenced_photos_unlocked
+
+    def fail_cleanup(state, profile_id):
+        raise OSError("simulated cleanup failure")
+
+    monkeypatch.setattr(mgr, "_cleanup_unreferenced_photos_unlocked", fail_cleanup)
+    committed_c = mgr.set_profile_photo(pid, png_b, expected_version=saved_a["store_version"])
+    monkeypatch.setattr(mgr, "_cleanup_unreferenced_photos_unlocked", real_cleanup)
+    assert committed_c["photo"]["sha256"] == sha_b
+    assert mgr.get_profile_photo(pid) == (png_b, "png")
+    saved_a = mgr.set_profile_photo(pid, png_a, expected_version=committed_c["store_version"])
     assert not (mgr._photos_dir() / f"{pid}.{sha_b}.png").exists()
 
     # (2) Legacy <profile_id>.<ext> file written by d665d18 stays readable and is cleaned on replace.

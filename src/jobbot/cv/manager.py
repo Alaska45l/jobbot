@@ -381,6 +381,33 @@ class ProfileManager:
                 raise VersionConflict("El CV cambió. Volvé a preparar el correo.")
             yield
 
+    @contextmanager
+    def _reader_lock(self) -> Iterator[None]:
+        if not self.path.parent.exists():
+            yield
+            return
+        lock_path = self.path.with_name(self.path.name + ".lock")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            descriptor = os.open(lock_path, flags)
+        except FileNotFoundError:
+            yield
+            return
+        except OSError:
+            yield
+            return
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode) or not _private_mode(info.st_mode):
+                raise ManagerError("El bloqueo del almacenamiento de CV debe ser un archivo privado.")
+            fcntl.flock(descriptor, fcntl.LOCK_SH)
+            yield
+        finally:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
+            finally:
+                os.close(descriptor)
+
     def _change(self, expected_version: int, callback, *, after_commit=None):
         if type(expected_version) is not int or expected_version < 0:
             raise ManagerError("La versión del editor es inválida.")
@@ -393,7 +420,11 @@ class ProfileManager:
                 state["version"] += 1
                 self._write_unlocked(state)
                 if after_commit is not None:
-                    after_commit(state)
+                    # Best-effort cleanup after commit must never roll back or fail the write.
+                    try:
+                        after_commit(state)
+                    except OSError:
+                        pass
             return deepcopy(result), state["version"]
 
     def set_shared_contact(self, contact: dict, *, expected_version: int) -> dict:
@@ -615,21 +646,16 @@ class ProfileManager:
         ext = validate_photo_bytes(data)
         digest = hashlib.sha256(data).hexdigest()
         meta = {"ext": ext, "sha256": digest, "size": len(data)}
-        written_new: Path | None = None
-        previous_meta: dict | None = None
-
         def apply(state):
-            nonlocal written_new, previous_meta
             record = self._find(state, profile_id)
             if record["archived"]:
                 raise ManagerError("No se puede cambiar la foto de un CV archivado.")
             previous = record.get("photo")
             if isinstance(previous, dict) and previous == meta:
                 return False, record
-            previous_meta = deepcopy(previous) if isinstance(previous, dict) else None
             target = self._photo_path(profile_id, ext, digest)
             if not target.exists():
-                written_new = self._write_photo_unlocked(profile_id, ext, digest, data)
+                self._write_photo_unlocked(profile_id, ext, digest, data)
             record["photo"] = meta
             record["version"] += 1
             return True, record
@@ -637,17 +663,9 @@ class ProfileManager:
         def after_commit(state):
             self._cleanup_unreferenced_photos_unlocked(state, profile_id)
 
-        try:
-            result, version = self._change(expected_version, apply, after_commit=after_commit)
-        except Exception:
-            if written_new is not None and (
-                previous_meta is None or self._photo_path(profile_id, previous_meta["ext"], previous_meta["sha256"]) != written_new
-            ):
-                try:
-                    written_new.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            raise
+        # Never unlink newly written photo files outside _writer_lock on failure:
+        # os.replace may already have committed the JSON or another writer may reference the hash.
+        result, version = self._change(expected_version, apply, after_commit=after_commit)
         return {**result, "store_version": version}
 
     def remove_profile_photo(self, profile_id: str, *, expected_version: int) -> dict:
@@ -670,8 +688,9 @@ class ProfileManager:
 
     def get_profile_photo(self, profile_id: str) -> tuple[bytes, str] | None:
         """Return ``(bytes, ext)`` for a profile's verified private photo, or None."""
-        record = self._find(self._read_unlocked(), profile_id)
-        return self._read_photo_unlocked(record)
+        with self._reader_lock():
+            record = self._find(self._read_unlocked(), profile_id)
+            return self._read_photo_unlocked(record)
 
     def duplicate_profile(self, profile_id: str, name: str | None = None, *, expected_version: int) -> dict:
         def apply(state):
@@ -809,24 +828,25 @@ class ProfileManager:
 
     def get_render_data(self, profile_id: str) -> dict:
         """Return isolated contact + validated CVProfile for a local Typst adapter."""
-        state = self._read_unlocked()
-        record = self._find(state, profile_id)
-        if record["archived"]:
-            raise ManagerError("Un CV archivado no se puede usar para una nueva preparación.")
-        contact, _, profile = _validate_payload(record.get("contact") or state["contact"], record["profile"])
-        result = {
-            "id": record["id"],
-            "name": record["name"],
-            "version": record["version"],
-            "store_version": state["version"],
-            "contact": contact,
-            "profile": profile,
-        }
-        if profile.show_photo and isinstance(record.get("photo"), dict):
-            loaded_photo = self._read_photo_unlocked(record)
-            if loaded_photo is not None:
-                result["photo"] = loaded_photo
-        return result
+        with self._reader_lock():
+            state = self._read_unlocked()
+            record = self._find(state, profile_id)
+            if record["archived"]:
+                raise ManagerError("Un CV archivado no se puede usar para una nueva preparación.")
+            contact, _, profile = _validate_payload(record.get("contact") or state["contact"], record["profile"])
+            result = {
+                "id": record["id"],
+                "name": record["name"],
+                "version": record["version"],
+                "store_version": state["version"],
+                "contact": contact,
+                "profile": profile,
+            }
+            if profile.show_photo and isinstance(record.get("photo"), dict):
+                loaded_photo = self._read_photo_unlocked(record)
+                if loaded_photo is not None:
+                    result["photo"] = loaded_photo
+            return result
 
     def default_profile(self) -> dict | None:
         state = self._read_unlocked()

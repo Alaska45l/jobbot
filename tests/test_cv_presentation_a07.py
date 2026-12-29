@@ -287,3 +287,144 @@ def test_cancel_creation_leaves_no_photo_on_disk(tmp_path: Path):
     assert mgr.snapshot()["version"] == ver_before
     assert mgr.list_profiles() == []
     assert not (cv_store.with_name(cv_store.name + ".photos")).exists()
+
+
+def test_local_copiar_editable_issues_fresh_matching_csp_nonce(tmp_path: Path, monkeypatch):
+    import asyncio
+    from jobbot.cv.builder import compilar_cv_dinamico
+    from jobbot.cv.profiles import CVProfile
+
+    fake_home = tmp_path / "home"
+    for var, subdir in (
+        ("HOME", fake_home),
+        ("XDG_CONFIG_HOME", fake_home / ".config"),
+        ("XDG_DATA_HOME", fake_home / ".local" / "share"),
+        ("XDG_CACHE_HOME", fake_home / ".cache"),
+    ):
+        subdir.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setenv(var, str(subdir))
+
+    checkout = tmp_path / "checkout"
+    cv_dir = checkout / "cvs_local"
+    cv_dir.mkdir(parents=True)
+    pdf_bytes = asyncio.run(
+        compilar_cv_dinamico(
+            "Café Demo CSP",
+            [],
+            priorizar_requisitos=True,
+            render_data={
+                "contact": {
+                    "nombre": "Persona Demo A07",
+                    "ubicacion": "Mar del Plata",
+                    "email": "a07@example.test",
+                    "telefono": "+54 223 000-0000",
+                    "portfolio": "",
+                    "github": "",
+                },
+                "profile": CVProfile(
+                    code="CV_Barista",
+                    title="Barista Demo",
+                    summary="Resumen sintético para copia editable con nonce.",
+                    accent="#234B72",
+                    experience=(),
+                    education=(),
+                    skills=("Atención",),
+                    idiomas="Español",
+                    projects=(),
+                    sections=("skills",),
+                    show_portfolio=False,
+                    show_github=False,
+                    show_photo=False,
+                    food_handling=False,
+                    emphasis=(),
+                ),
+            },
+        )
+    )
+    (cv_dir / "original_a07.typ").write_text("= Original A07\n", encoding="utf-8")
+    (cv_dir / "original_a07.pdf").write_bytes(pdf_bytes)
+
+    catalog = LocalCatalog(checkout, tmp_path / "inv" / "catalog.json")
+    catalog.refresh()
+    local_ref = next(iter(catalog.options()))
+
+    db = tmp_path / "cit.db"
+    tracking_db = tmp_path / "tracking.db"
+    cv_store = tmp_path / "cv" / "profiles.json"
+    mgr = ProfileManager(cv_store)
+    mgr.set_shared_contact(
+        {
+            "nombre": "Persona Demo A07",
+            "ubicacion": "Mar del Plata",
+            "email": "a07@example.test",
+            "telefono": "+54 223 000-0000",
+            "portfolio": "",
+            "github": "",
+        },
+        expected_version=0,
+    )
+
+    port = 8783
+    origin = f"http://127.0.0.1:{port}"
+    app = cit_web.create_app(
+        cit_store.Store(db), frozenset(), port=port, start_workers=False, manual_dispatch=True,
+        tracking_db=tracking_db, cv_store_path=cv_store, cv_local_catalog=catalog,
+    )
+
+    def _assert_csp_and_scripts(resp):
+        assert resp.status_code == 200
+        csp = resp.headers["content-security-policy"]
+        for expected in (
+            "default-src 'none'",
+            "img-src 'self'",
+            "font-src 'self'",
+            "style-src 'unsafe-inline'",
+            "form-action 'self'",
+            "frame-ancestors 'none'",
+            "base-uri 'none'",
+            "connect-src 'self'",
+        ):
+            assert expected in csp
+        assert "unsafe-eval" not in csp
+        nonces = re.findall(r"script-src 'nonce-([^']+)'", csp)
+        assert len(nonces) == 1
+        header_nonce = nonces[0]
+        assert f"script-src 'nonce-{header_nonce}'" in csp
+        assert "script-src 'unsafe-inline'" not in csp
+        script_tags = re.findall(r"<script\b[^>]*>", resp.text)
+        assert len(script_tags) >= 2  # shell + editor de CV
+        for tag in script_tags:
+            match = re.search(r'\bnonce="([^"]+)"', tag)
+            assert match and match.group(1) == header_nonce, f"Script sin nonce coincidente: {tag}"
+        assert "data-accent-swatch=" in resp.text
+        assert "Subir foto carnet" in resp.text
+        assert "data-draft-photo-framing" in resp.text
+        return header_nonce
+
+    with TestClient(app, base_url=origin, client=("127.0.0.1", 50000)) as client:
+        page = client.get("/curriculums")
+        csrf = _extract_csrf(page.text)
+
+        first = client.post(
+            "/curriculums/local-copiar-editable",
+            data={"csrf": csrf, "profile_id": local_ref},
+            headers={"origin": origin},
+        )
+        second = client.post(
+            "/curriculums/local-copiar-editable",
+            data={"csrf": csrf, "profile_id": local_ref},
+            headers={"origin": origin},
+        )
+        n1 = _assert_csp_and_scripts(first)
+        n2 = _assert_csp_and_scripts(second)
+        assert n1 != n2
+
+        # La CSP no se amplía en rutas hermanas que no devuelven el editor.
+        rename = client.post(
+            "/curriculums/local-renombrar",
+            data={"csrf": csrf, "profile_id": local_ref, "alias": "Original CSP"},
+            headers={"origin": origin},
+            follow_redirects=False,
+        )
+        assert "script-src" not in rename.headers["content-security-policy"]
+        assert "default-src 'none'" in rename.headers["content-security-policy"]

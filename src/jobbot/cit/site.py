@@ -48,6 +48,7 @@ _NONCE_PATHS = frozenset(
         "/curriculums/predeterminado",
         "/curriculums/vincular",
         "/curriculums/local-predeterminado",
+        "/curriculums/local-copiar-editable",
         "/curriculums/actualizar-catalogo",
         "/curriculums/importar",
         "/curriculums/foto",

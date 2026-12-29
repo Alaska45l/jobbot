@@ -1,5 +1,6 @@
 {% extends "shell.html" %}
 {% set status_in_content = true %}
+{% from "opportunity_card.html" import bookmark, tracking_status_cell %}
 {% block title %}Guardadas{% endblock %}
 {% block crumb %}Guardadas{% endblock %}
 {% block content %}
@@ -29,38 +30,50 @@
   </div>
   {% if items %}
     <div id="missing-anchor-note" class="flash warn" role="status" hidden>Este aviso ya no figura en esta vista (pudo haberse movido de filtro o actualizado).</div>
+    <div class="status-list">
+      <div class="status-list-head" aria-hidden="true">
+        <div class="status-list-cols">
+          <span>Puesto / empresa</span>
+          <span>Estado</span>
+          <span style="text-align:right">Acciones</span>
+        </div>
+        <span class="opp-toggle-sr">Favorita</span>
+      </div>
     {% for rec in items %}
     {% set row_id = ('opp-' ~ ((rec.target_id or '')|replace(':', '-')|replace('/', '-')|replace(' ', '-'))) if rec.target_id else ('opp-saved-' ~ loop.index) %}
     {% set guard_return = '/guardadas?filtro=' ~ filtro ~ '#' ~ row_id %}
-    <div class="list-row" id="{{ row_id }}" data-target-id="{{ rec.target_id or '' }}" data-nav-item tabindex="0">
-      <div>
-        <div style="display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap">
-          <strong>{% if rec.favorite %}★ {% endif %}{{ rec.role or rec.employer or 'Sin título' }}</strong>
-          <span class="tag mint">● {{ state_labels.get(rec.state, rec.state) }}</span>
-          {% if rec.kind == 'espontanea' %}<span class="tag">{{ kind_labels.get(rec.kind, rec.kind) }}</span>{% endif %}
-          {% if rec.reminder %}<span class="tag amber">◷ {{ rec.reminder }}</span>{% endif %}
+    <div class="list-row status-list-row" id="{{ row_id }}" data-target-id="{{ rec.target_id or '' }}" data-nav-item tabindex="0">
+      <div class="status-list-cols">
+        <div class="status-list-main">
+          <strong>{{ rec.role or rec.employer or 'Sin título' }}</strong>
+          <small style="display:block">{{ rec.employer or 'Empresa sin informar' }}{% if rec.channel %} · {{ rec.channel }}{% endif %}{% if rec.cv %} · CV {{ cv_labels.get(rec.cv, rec.cv|replace("CV_", "")|replace("_", " ")) if cv_labels is defined else rec.cv }}{% endif %}</small>
+          {% if rec.notes %}<p class="quiet preserve" style="margin-top:4px;font-size:12px">{{ rec.notes }}</p>{% endif %}
         </div>
-        <small style="display:block">{{ rec.employer or 'Empresa sin informar' }}{% if rec.channel %} · {{ rec.channel }}{% endif %}{% if rec.cv %} · CV {{ cv_labels.get(rec.cv, rec.cv|replace("CV_", "")|replace("_", " ")) if cv_labels is defined else rec.cv }}{% endif %}</small>
-        {% if rec.notes %}<p class="quiet preserve" style="margin-top:4px;font-size:12px">{{ rec.notes }}</p>{% endif %}
+        {{ tracking_status_cell(rec, state_labels, kind_labels, mint_all=true) }}
+        <div class="btn-row status-list-actions">
+          <a class="btn btn-ghost btn-sm" href="/preparar?target_id={{ (rec.target_id or '')|urlencode }}&amp;role={{ (rec.role or '')|urlencode }}&amp;employer={{ (rec.employer or '')|urlencode }}&amp;channel={{ (rec.channel or '')|urlencode }}&amp;return_to={{ guard_return|urlencode }}">Preparar CV →</a>
+          <a class="btn btn-ghost btn-sm" href="/seguimiento/detalle?target_id={{ (rec.target_id or '')|urlencode }}&amp;return_to={{ guard_return|urlencode }}">Detalle</a>
+          <a class="btn btn-ghost btn-sm" href="/oportunidades/detalle?target_id={{ (rec.target_id or '')|urlencode }}&amp;return_to={{ guard_return|urlencode }}">Ficha</a>
+          {% if tracking_available and rec.state in ('guardada', 'por_preparar') %}
+          <form method="post" action="/seguimiento" style="display:inline-flex;gap:var(--space-2);align-items:center" data-guard-submit>
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="operation_id" value="{{ op_id_factory() }}">
+            <input type="hidden" name="target_id" value="{{ rec.target_id }}">
+            <input type="hidden" name="next" value="{{ guard_return }}">
+            {% if rec.version is defined and rec.version is not none %}<input type="hidden" name="version" value="{{ rec.version }}">{% endif %}
+            <input type="hidden" name="state" value="{{ 'por_preparar' if rec.state == 'guardada' else 'guardada' }}">
+            <button type="submit" class="btn-mint btn-sm">{{ 'Por preparar' if rec.state == 'guardada' else 'Dejar guardada' }}</button>
+          </form>
+          {% endif %}
+        </div>
       </div>
-      <div class="btn-row">
-        <a class="btn btn-ghost btn-sm" href="/preparar?target_id={{ (rec.target_id or '')|urlencode }}&amp;role={{ (rec.role or '')|urlencode }}&amp;employer={{ (rec.employer or '')|urlencode }}&amp;channel={{ (rec.channel or '')|urlencode }}&amp;return_to={{ guard_return|urlencode }}">Preparar CV →</a>
-        <a class="btn btn-ghost btn-sm" href="/seguimiento/detalle?target_id={{ (rec.target_id or '')|urlencode }}&amp;return_to={{ guard_return|urlencode }}">Detalle</a>
-        <a class="btn btn-ghost btn-sm" href="/oportunidades/detalle?target_id={{ (rec.target_id or '')|urlencode }}&amp;return_to={{ guard_return|urlencode }}">Ficha</a>
-        {% if tracking_available and rec.state in ('guardada', 'por_preparar') %}
-        <form method="post" action="/seguimiento" style="display:inline-flex;gap:var(--space-2);align-items:center" data-guard-submit>
-          <input type="hidden" name="csrf" value="{{ csrf }}">
-          <input type="hidden" name="operation_id" value="{{ op_id_factory() }}">
-          <input type="hidden" name="target_id" value="{{ rec.target_id }}">
-          <input type="hidden" name="next" value="{{ guard_return }}">
-          {% if rec.version is defined and rec.version is not none %}<input type="hidden" name="version" value="{{ rec.version }}">{% endif %}
-          <input type="hidden" name="state" value="{{ 'por_preparar' if rec.state == 'guardada' else 'guardada' }}">
-          <button type="submit" class="btn-mint btn-sm">{{ 'Por preparar' if rec.state == 'guardada' else 'Dejar guardada' }}</button>
-        </form>
-        {% endif %}
+      <div class="status-list-fav">
+        {% if rec.favorite %}<span class="fav-marker" role="img" aria-label="Favorita" title="Favorita">{{ bookmark(true, true) }}</span>
+        {% else %}<span class="fav-marker" aria-hidden="true"></span>{% endif %}
       </div>
     </div>
     {% endfor %}
+    </div>
   {% else %}
     <div class="empty">
       <h3>No hay oportunidades en esta vista</h3>

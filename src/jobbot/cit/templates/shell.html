@@ -1309,10 +1309,81 @@
       margin: 0;
     }
 
-    .opportunity-table {
-      --bookmark-col: 58px;
-      --opportunity-cols: minmax(0, 40fr) minmax(0, 23fr) minmax(var(--score-w), 20fr) minmax(0, 17fr);
-      background: transparent;
+    .opportunity-table, .status-list {
+      --bookmark-col: 56px;
+      --status-col-w: 172px;
+      --main-col-fr: 1.8fr;
+      --tail-col-fr: 2.6fr;
+      --opportunity-cols: minmax(0, var(--main-col-fr)) minmax(128px, var(--status-col-w)) minmax(0, 1.05fr) minmax(var(--score-w), .85fr) minmax(88px, .7fr);
+      --status-list-cols: minmax(0, var(--main-col-fr)) minmax(128px, var(--status-col-w)) minmax(0, var(--tail-col-fr));
+    }
+    .opportunity-table { background: transparent }
+    .opp-status {
+      display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1);
+      min-width: 0; justify-content: flex-start;
+    }
+    .opp-status > .tag {
+      min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+    }
+    .opp-extra-count {
+      flex: 0 0 auto; padding-inline: 6px;
+      border-color: var(--line-strong); color: var(--quiet); background: var(--input);
+    }
+    details.status-more {
+      flex: 0 0 auto; display: inline-flex; align-items: center; min-width: 0;
+    }
+    details.status-more > summary {
+      list-style: none; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center;
+      height: var(--tag-h); min-height: var(--tag-h); padding: 0 6px;
+      border: var(--border-w) solid var(--line-strong); border-radius: var(--radius);
+      background: var(--input); color: var(--link);
+      font-family: var(--font-mono); font-size: var(--fs-xs); line-height: 1;
+      white-space: nowrap;
+    }
+    details.status-more > summary::-webkit-details-marker { display: none }
+    details.status-more > summary:hover { border-color: var(--orange); color: var(--orange-text) }
+    details.status-more[open] {
+      flex-basis: 100%; flex-direction: column; align-items: flex-start; gap: var(--space-1);
+    }
+    details.status-more[open] > summary {
+      border-color: var(--orange); background: var(--orange-bg); color: var(--orange-text);
+    }
+    .status-more-pop {
+      display: flex; flex-wrap: wrap; gap: var(--space-1);
+      padding-top: var(--space-1); min-width: 0;
+    }
+    .status-list-head {
+      display: grid; grid-template-columns: minmax(0, 1fr) var(--bookmark-col);
+      gap: 0; padding: 0; border-bottom: var(--border-w) solid var(--line);
+      background: var(--surface);
+      font-family: var(--font-mono); font-size: var(--fs-xs);
+      text-transform: uppercase; letter-spacing: .06em; color: var(--quiet);
+    }
+    .status-list-cols {
+      display: grid; grid-template-columns: var(--status-list-cols);
+      gap: var(--space-2); align-items: center; min-width: 0;
+      padding: var(--space-2) var(--space-3);
+    }
+    .list-row.status-list-row {
+      display: grid; grid-template-columns: minmax(0, 1fr) var(--bookmark-col);
+      gap: 0; padding: 0; align-items: center; flex-wrap: nowrap;
+    }
+    .status-list-row > .status-list-cols { padding-block: var(--space-3); min-width: 0 }
+    .status-list-main { min-width: 0 }
+    .status-list-main strong {
+      display: block; font-size: var(--fs-base); font-weight: 700;
+      color: var(--ink); overflow-wrap: anywhere; line-height: var(--lh-tight);
+    }
+    .status-list-main small { overflow-wrap: anywhere; margin-top: var(--space-1) }
+    .status-list-actions { justify-content: flex-end; min-width: 0 }
+    .status-list-fav {
+      display: flex; align-items: center; justify-content: center;
+      min-width: 0; padding-inline: var(--space-1);
+    }
+    .fav-marker {
+      display: grid; place-items: center; width: 36px; height: 36px;
+      color: var(--orange);
     }
     .opportunity-table .opp-list-head, .opportunity-table .opp-item {
       grid-template-columns: minmax(0, 1fr) var(--bookmark-col); padding: 0;
@@ -1354,8 +1425,11 @@
     [data-compact-rows] .opportunity-table .opp-card .opp-columns {
       min-height: 48px; padding-block: var(--space-1);
     }
+    [data-compact-rows] .status-list .status-list-row > .status-list-cols {
+      min-height: 44px; padding-block: var(--space-1);
+    }
     [data-compact-rows] .opp-list:not(.opportunity-table) .opp-card > summary,
-    [data-compact-rows] .list-row {
+    [data-compact-rows] .list-row:not(.status-list-row) {
       min-height: 44px; padding-block: var(--space-1);
     }
     .opp-split:is([data-split-deferred], [data-split-closed])[data-split-active="1"]:not(:has(.opp-item[data-selected="1"])) {
@@ -1366,31 +1440,56 @@
     }
     @media (min-width: 741px) {
       .opportunity-table { container-type: inline-size }
-      @container (max-width: 540px) {
+      @container (max-width: 680px) {
         .opportunity-table .opp-columns {
           grid-template-columns: minmax(0, 1fr) var(--score-w) minmax(64px, 20%);
         }
-        .opportunity-table .opp-head-location, .opportunity-table .opp-affinity { display: none }
+        .opportunity-table .opp-head-status,
+        .opportunity-table .opp-head-location,
+        .opportunity-table .opp-affinity { display: none }
         .opportunity-table .opp-head-location-compact { display: inline }
         .opportunity-table .opp-card .opp-columns { align-items: start; row-gap: var(--space-1) }
+        .opportunity-table .opp-main { grid-column: 1; grid-row: 1 }
+        .opportunity-table .opp-status { grid-column: 1; grid-row: 2; padding-inline-start: 0 }
+        .opportunity-table .opp-status:empty { display: none }
         .opportunity-table .opp-location {
-          grid-column: 1; grid-row: 2; font-size: var(--fs-sm); color: var(--quiet);
+          grid-column: 1; grid-row: 3; font-size: var(--fs-sm); color: var(--quiet);
         }
-        .opportunity-table .opp-score-col { grid-column: 2; grid-row: 1 / span 2; align-self: center }
-        .opportunity-table .opp-published { grid-column: 3; grid-row: 1 / span 2; align-self: center }
+        .opportunity-table .opp-score-col { grid-column: 2; grid-row: 1 / span 2; align-self: start }
+        .opportunity-table .opp-published { grid-column: 3; grid-row: 1 / span 2; align-self: start; line-height: var(--score-h) }
         .opportunity-table .opp-columns .opp-head-score { padding-right: 0 }
         .opportunity-table :is(.compat-pill, .opp-score-empty) { padding-inline: 0 }
       }
+    }
+    @media (max-width: 900px) {
+      .status-list-head { display: none }
+      .list-row.status-list-row {
+        grid-template-columns: minmax(0, 1fr) 44px;
+        align-items: start;
+      }
+      .status-list-row > .status-list-cols {
+        grid-template-columns: minmax(0, 1fr);
+        padding-block: var(--space-2); padding-inline: var(--space-3) var(--space-1);
+        gap: var(--space-2);
+      }
+      .status-list-row .opp-status { padding-inline-start: 0 }
+      .status-list-row .opp-status:empty { display: none }
+      .status-list-actions { justify-content: flex-start }
+      .status-list-fav { padding-top: var(--space-2); padding-inline: 0 var(--space-2) }
     }
     @media (max-width: 740px) {
       .opportunity-table { --bookmark-col: 46px }
       .opportunity-table .opp-item > .opp-quick-bar { grid-column: 2 }
       .opportunity-table .opp-columns {
         grid-template-columns: minmax(0, 1fr) auto; align-items: start;
+        row-gap: var(--space-1);
       }
-      .opportunity-table .opp-location { grid-row: 2 }
+      .opportunity-table .opp-main { grid-column: 1; grid-row: 1 }
+      .opportunity-table .opp-status { grid-column: 1; grid-row: 2; padding-inline-start: 0 }
+      .opportunity-table .opp-status:empty { display: none }
+      .opportunity-table .opp-location { grid-column: 1; grid-row: 3; font-size: var(--fs-sm); color: var(--quiet) }
       .opportunity-table .opp-score-col { grid-column: 2; grid-row: 1 }
-      .opportunity-table .opp-published { grid-column: 2; grid-row: 2 }
+      .opportunity-table .opp-published { grid-column: 2; grid-row: 2 / span 2; text-align: right }
     }
     @media (max-width: 530px) {
       .tero-hero {
@@ -1588,7 +1687,7 @@
         }
       }
       if (isTyping(focused)) { focused.blur(); return; }
-      const openRow = focused && focused.closest("details.opp-card[open], details.disclosure[open]");
+      const openRow = focused && focused.closest("details.status-more[open], details.opp-card[open], details.disclosure[open]");
       if (openRow) {
         openRow.open = false;
         const sum = openRow.querySelector("summary");

@@ -1,5 +1,6 @@
 {% extends "shell.html" %}
 {% set status_in_content = true %}
+{% from "opportunity_card.html" import bookmark, tracking_status_cell %}
 {% block title %}Postulaciones{% endblock %}
 {% block crumb %}Postulaciones{% endblock %}
 {% block content %}
@@ -126,32 +127,44 @@
   </div>
   {% if items %}
     <div id="missing-anchor-note" class="flash warn" role="status" hidden>Este registro ya no figura en este filtro.</div>
+    <div class="status-list">
+      <div class="status-list-head" aria-hidden="true">
+        <div class="status-list-cols">
+          <span>Puesto / empresa</span>
+          <span>Estado</span>
+          <span style="text-align:right">Acciones</span>
+        </div>
+        <span class="opp-toggle-sr">Favorita</span>
+      </div>
     {% for rec in items %}
     {% set row_id = ('opp-' ~ ((rec.target_id or '')|replace(':', '-')|replace('/', '-')|replace(' ', '-'))) if rec.target_id else ('opp-track-' ~ loop.index) %}
     {% set seg_return = '/seguimiento' ~ (('?state=' ~ state_filter ~ ('&kind=' ~ kind_filter if kind_filter else '')) if state_filter else (('?kind=' ~ kind_filter) if kind_filter else '')) ~ '#' ~ row_id %}
-    <div class="list-row" id="{{ row_id }}" data-target-id="{{ rec.target_id or '' }}" data-nav-item tabindex="0">
-      <div>
-        <div style="display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap">
-          <strong>{% if rec.favorite %}★ {% endif %}{{ rec.role or rec.employer or 'Sin título' }}</strong>
-          <span class="tag {{ 'mint' if rec.state in ['postulada','entrevista','contratada'] else '' }}">{{ state_labels.get(rec.state, rec.state) }}</span>
-          {% if rec.kind == 'espontanea' %}<span class="tag {{ 'orange' }}">{{ kind_labels.get(rec.kind, rec.kind) }}</span>{% endif %}
-          {% if rec.reminder %}<span class="tag amber">◷ {{ rec.reminder }}</span>{% endif %}
+    <div class="list-row status-list-row" id="{{ row_id }}" data-target-id="{{ rec.target_id or '' }}" data-nav-item tabindex="0">
+      <div class="status-list-cols">
+        <div class="status-list-main">
+          <strong>{{ rec.role or rec.employer or 'Sin título' }}</strong>
+          <small style="display:block">
+            {{ rec.employer or 'Empresa sin informar' }}
+            {% if rec.applied_on %} · Postulada {{ rec.applied_on }}{% endif %}
+            {% if rec.channel %} · {{ rec.channel }}{% endif %}
+            {% if rec.cv %} · CV {{ cv_labels.get(rec.cv, rec.cv|replace("CV_", "")|replace("_", " ")) }}{% endif %}
+          </small>
+          {% if rec.next_action %}<p class="quiet" style="font-size:var(--fs-sm);margin-top:var(--space-1)">Próxima acción: {{ rec.next_action }}</p>{% endif %}
+          {% if rec.notes %}<p class="quiet preserve" style="font-size:var(--fs-sm);margin-top:var(--space-1)">{{ rec.notes }}</p>{% endif %}
         </div>
-        <small style="display:block">
-          {{ rec.employer or 'Empresa sin informar' }}
-          {% if rec.applied_on %} · Postulada {{ rec.applied_on }}{% endif %}
-          {% if rec.channel %} · {{ rec.channel }}{% endif %}
-          {% if rec.cv %} · CV {{ cv_labels.get(rec.cv, rec.cv|replace("CV_", "")|replace("_", " ")) }}{% endif %}
-        </small>
-        {% if rec.next_action %}<p class="quiet" style="font-size:var(--fs-sm);margin-top:var(--space-1)">Próxima acción: {{ rec.next_action }}</p>{% endif %}
-        {% if rec.notes %}<p class="quiet preserve" style="font-size:var(--fs-sm);margin-top:var(--space-1)">{{ rec.notes }}</p>{% endif %}
+        {{ tracking_status_cell(rec, state_labels, kind_labels, mint_all=false) }}
+        <div class="btn-row status-list-actions">
+          <a class="btn btn-ghost btn-sm" href="/seguimiento/detalle?target_id={{ (rec.target_id or '')|urlencode }}&amp;return_to={{ seg_return|urlencode }}">Editar / historial →</a>
+          <a class="btn btn-ghost btn-sm" href="/preparar?target_id={{ (rec.target_id or '')|urlencode }}&amp;role={{ (rec.role or '')|urlencode }}&amp;employer={{ (rec.employer or '')|urlencode }}&amp;channel={{ (rec.channel or '')|urlencode }}&amp;return_to={{ seg_return|urlencode }}">Preparar CV</a>
+        </div>
       </div>
-      <div class="btn-row">
-        <a class="btn btn-ghost btn-sm" href="/seguimiento/detalle?target_id={{ (rec.target_id or '')|urlencode }}&amp;return_to={{ seg_return|urlencode }}">Editar / historial →</a>
-        <a class="btn btn-ghost btn-sm" href="/preparar?target_id={{ (rec.target_id or '')|urlencode }}&amp;role={{ (rec.role or '')|urlencode }}&amp;employer={{ (rec.employer or '')|urlencode }}&amp;channel={{ (rec.channel or '')|urlencode }}&amp;return_to={{ seg_return|urlencode }}">Preparar CV</a>
+      <div class="status-list-fav">
+        {% if rec.favorite %}<span class="fav-marker" role="img" aria-label="Favorita" title="Favorita">{{ bookmark(true, true) }}</span>
+        {% else %}<span class="fav-marker" aria-hidden="true"></span>{% endif %}
       </div>
     </div>
     {% endfor %}
+    </div>
   {% else %}
     <div class="empty">
       <h3>Sin registros en este filtro</h3>

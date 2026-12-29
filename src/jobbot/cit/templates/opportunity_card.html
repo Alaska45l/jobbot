@@ -21,9 +21,44 @@
 <div class="opp-list-head" aria-hidden="true">
   <div class="opp-columns">
     <span>Puesto / empresa<span class="opp-head-location-compact"> / ubicación</span></span>
+    <span class="opp-head-status">Estado</span>
     <span class="opp-head-location">Ubicación</span><span class="opp-head-score">Afinidad</span><span>Publicado</span>
   </div>
   {% if actions %}<span class="opp-toggle-sr">Guardado</span>{% endif %}
+</div>
+{% endmacro %}
+
+{% macro tracking_status_cell(rec, state_labels, kind_labels, mint_all=false) %}
+{% set st_ns = namespace(items=[]) %}
+{% if rec.overdue is defined and rec.overdue %}
+  {% set st_ns.items = st_ns.items + [{'cls': 'red', 'text': '▲ Vencido', 'label': 'Recordatorio vencido'}] %}
+{% endif %}
+{% if rec.state %}
+  {% set state_cls = 'mint' if (mint_all or rec.state in ['postulada','entrevista','contratada']) else '' %}
+  {% set st_label = state_labels.get(rec.state, rec.state) %}
+  {% set st_ns.items = st_ns.items + [{'cls': state_cls, 'text': '● ' ~ st_label, 'label': st_label}] %}
+{% endif %}
+{% if rec.reminder %}
+  {% set st_ns.items = st_ns.items + [{'cls': 'amber', 'text': '◷ ' ~ rec.reminder, 'label': 'Recordatorio ' ~ rec.reminder}] %}
+{% endif %}
+{% if rec.kind == 'espontanea' %}
+  {% set k_label = kind_labels.get(rec.kind, rec.kind) %}
+  {% set st_ns.items = st_ns.items + [{'cls': 'orange', 'text': k_label, 'label': k_label}] %}
+{% endif %}
+<div class="opp-status">
+  {% if st_ns.items %}
+    {% set primary = st_ns.items[0] %}
+    {% set extra = st_ns.items[1:] %}
+    <span class="tag {{ primary.cls }}">{{ primary.text }}</span>
+    {% if extra %}
+    <details class="status-more">
+      <summary aria-label="Ver {{ extra|length }} {{ 'estado adicional' if extra|length == 1 else 'estados adicionales' }}: {{ extra|map(attribute='label')|join(', ') }}">+{{ extra|length }}</summary>
+      <div class="status-more-pop" role="region" aria-label="Estados adicionales">
+        {% for et in extra %}<span class="tag {{ et.cls }}">{{ et.text }}</span>{% endfor %}
+      </div>
+    </details>
+    {% endif %}
+  {% endif %}
 </div>
 {% endmacro %}
 
@@ -63,9 +98,28 @@
 {% set show_discard_btn = integrated and tid and row.discard_available is defined and row.discard_available %}
 {% set detail_href = ('/oportunidades/detalle?target_id=' ~ (tid|urlencode) ~ '&return_to=' ~ (item_return_url|urlencode)) if (integrated and tid) else '' %}
 {% set opp_label = row.role or row.employer or 'oportunidad' %}
+{% set status_tags = namespace(items=[]) %}
+{% if row.status == 'Vencida' %}
+  {% set status_tags.items = status_tags.items + [{'cls': 'red', 'text': '▲ Vencida', 'label': 'Vencida', 'title': ''}] %}
+{% endif %}
+{% if sections and row.application_status in ['rechazado', 'incierto'] %}
+  {% set _alabel = app_labels.get(row.application_status, row.application_status) %}
+  {% set status_tags.items = status_tags.items + [{'cls': 'amber', 'text': 'Postulación · ' ~ _alabel, 'label': 'Postulación: ' ~ _alabel, 'title': ''}] %}
+{% endif %}
+{% if sections and row.application_status and row.application_status not in ['rechazado', 'incierto'] %}
+  {% set _alabel = app_labels.get(row.application_status, row.application_status) %}
+  {% set status_tags.items = status_tags.items + [{'cls': 'mint', 'text': 'Postulación · ' ~ _alabel, 'label': 'Postulación: ' ~ _alabel, 'title': ''}] %}
+{% endif %}
+{% if integrated and tr_state %}
+  {% set _slabel = _states.get(tr_state, tr_state) %}
+  {% set status_tags.items = status_tags.items + [{'cls': 'mint', 'text': '● ' ~ _slabel, 'label': _slabel, 'title': ''}] %}
+{% endif %}
+{% if show_favorite_tag %}
+  {% set status_tags.items = status_tags.items + [{'cls': 'orange', 'text': '★ Favorita', 'label': 'Favorita', 'title': 'Favorita'}] %}
+{% endif %}
 <div class="opp-item{% if show_save_btn %} has-save{% endif %}" id="{{ card_id }}" data-target-id="{{ tid }}"{% if detail_href %} data-detail-url="{{ detail_href }}"{% endif %} tabindex="-1">
 <details class="opp-card row">
-  <summary aria-label="Ver oportunidad: {{ opp_label }}">
+  <summary aria-label="Ver oportunidad: {{ opp_label }}{% if status_tags.items %}. Estado: {{ status_tags.items|map(attribute='label')|join(', ') }}{% endif %}">
     <div class="opp-top{% if tabular %} opp-columns{% endif %}">
       <div class="opp-main">
         <span class="opp-title">{{ row.role or row.employer }}</span>
@@ -84,22 +138,26 @@
           {% endif %}
           {{ subtitle|select|join(' · ') }}
         </span>
-        {% if (integrated and tr_state) or show_favorite_tag or row.status == 'Vencida' or (sections and row.application_status) %}
+        {% if not tabular and status_tags.items %}
         <div class="opp-meta">
-          {% if row.status == 'Vencida' %}<span class="tag red">▲ Vencida</span>{% endif %}
-          {% if integrated and tr_state %}
-            <span class="tag mint">● {{ _states.get(tr_state, tr_state) }}</span>
-          {% endif %}
-          {% if show_favorite_tag %}
-            <span class="tag orange" title="Favorita">★ Favorita</span>
-          {% endif %}
-          {% if sections and row.application_status %}
-            <span class="tag {{ 'amber' if row.application_status in ['rechazado','incierto'] else 'mint' }}">Postulación · {{ app_labels.get(row.application_status, row.application_status) }}</span>
-          {% endif %}
+          {% for st in status_tags.items %}
+            <span class="tag {{ st.cls }}"{% if st.title %} title="{{ st.title }}"{% endif %}>{{ st.text }}</span>
+          {% endfor %}
         </div>
         {% endif %}
       </div>
       {% if tabular %}
+      <div class="opp-status">
+        {% if status_tags.items %}
+          {% set primary = status_tags.items[0] %}
+          {% set extra = status_tags.items[1:] %}
+          <span class="tag {{ primary.cls }}"{% if primary.title %} title="{{ primary.title }}"{% endif %}>{{ primary.text }}</span>
+          {% if extra %}
+          <span class="tag opp-extra-count" title="Estados adicionales: {{ extra|map(attribute='label')|join(', ') }}">+{{ extra|length }}</span>
+          <span class="opp-toggle-sr">Estados adicionales: {% for et in extra %}<span{% if et.title %} title="{{ et.title }}"{% endif %}>{{ et.text }}</span>{% if not loop.last %}, {% endif %}{% endfor %}</span>
+          {% endif %}
+        {% endif %}
+      </div>
       <div class="opp-location">
         {{ row.location or unknown }}
         {% if row.modality %}<small>{{ row.modality }}</small>{% endif %}
@@ -149,10 +207,11 @@
       </div>
       {% endif %}
     </header>
-    {% if row.status == 'Vencida' or row.discarded or (integrated and tr_state) or (integrated and tr and tr.favorite) or _ov %}
+    {% if row.status == 'Vencida' or row.discarded or (sections and row.application_status) or (integrated and tr_state) or (integrated and tr and tr.favorite) or _ov %}
     <div class="opp-detail-tags opp-meta">
       {% if row.status == 'Vencida' %}<span class="tag red">▲ Vencida</span>{% endif %}
       {% if row.discarded %}<span class="tag amber">■ Descartada</span>{% endif %}
+      {% if sections and row.application_status %}<span class="tag {{ 'amber' if row.application_status in ['rechazado','incierto'] else 'mint' }}">Postulación · {{ app_labels.get(row.application_status, row.application_status) }}</span>{% endif %}
       {% if integrated and tr_state %}<span class="tag mint">● {{ _states.get(tr_state, tr_state) }}</span>{% endif %}
       {% if integrated and tr and tr.favorite %}<span class="tag orange">★ Favorita</span>{% endif %}
       {% if _ov %}<span class="edited-mark">Editado manualmente</span>{% endif %}

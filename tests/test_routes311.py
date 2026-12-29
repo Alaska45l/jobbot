@@ -132,14 +132,19 @@ def test_save_from_rendered_form_preserves_identity_and_retries(local_app, page,
         assert reposicion["target_id"] not in inicio["tracking_map"]
 
 
-def test_remove_from_saved_row_preserves_tracking(local_app):
+@pytest.mark.parametrize("favorite", [False, True])
+def test_remove_from_saved_row_preserves_tracking(local_app, favorite):
     target_id = search("caja", city="Miramar")["items"][0]["target_id"]
     seeded = tracking.save_tracking(target_id, {
         "operation_id": "seed", "state": "guardada", "employer": "Faro Demo",
-        "role": "Caja", "favorite": True, "notes": "Preservar nota", "cv": "CV_Caja_Reposicion",
+        "role": "Caja", "favorite": favorite, "notes": "Preservar nota", "cv": "CV_Caja_Reposicion",
     })
     with app_client(local_app) as client:
-        action, data = quick_save_fields(client.get("/inicio"), target_id, form_class="opp-quick-unsave")
+        row_page = client.get("/inicio")
+        label = "Quitar de guardadas: Caja (favorita)" if favorite else "Quitar de guardadas: Caja"
+        assert f'aria-label="{label}"' in row_page.text
+        assert ('fill-rule="evenodd"' in row_page.text) == favorite
+        action, data = quick_save_fields(row_page, target_id, form_class="opp-quick-unsave")
         response = client.post(action, data=data, headers=HEADERS)
         assert response.status_code == 303
         assert tracking.list_tracking() == [dict(seeded, state="revisada", favorite=False, version=2)]
@@ -166,11 +171,16 @@ def test_remove_favorite_from_row_without_changing_state(local_app, page, state)
 
         row_page = client.get(page)
         action, data = quick_save_fields(row_page, target_id, form_class="opp-quick-unsave")
-        assert re.search(
-            r'class="btn btn-sm opp-bookmarked" aria-label="Quitar de guardadas: Caja">\s*'
-            r'<svg[^>]*fill="currentColor"',
-            row_page.text,
+        in_inicio = page == "/inicio"
+        label = "Quitar de guardadas: Caja (favorita)" if in_inicio else "Quitar de guardadas: Caja"
+        marker = re.search(
+            rf'class="btn btn-sm opp-bookmarked" aria-label="{re.escape(label)}">\s*'
+            r'(<svg[^>]*fill="currentColor"[^>]*>.*?</svg>)',
+            row_page.text, re.DOTALL,
         )
+        assert marker is not None
+        assert ('fill-rule="evenodd"' in marker[1]) == in_inicio
+        assert ('title="Favorita">★ Favorita' in row_page.text) != in_inicio
         assert 'aria-label="Guardar Caja"' not in row_page.text
         assert action == "/seguimiento" and data["favorite"] == "0"
         assert "state" not in data
@@ -185,7 +195,7 @@ def test_remove_favorite_from_row_without_changing_state(local_app, page, state)
         assert f'id="{dest.fragment}" data-target-id="{target_id}"' in row_page.text
         assert all(parse_qs(dest.query).get(k) == v for k, v in parse_qs(urlsplit(page).query).items())
         reloaded = client.get(removed.headers["location"])
-        assert 'aria-label="Quitar de guardadas: Caja"' not in reloaded.text
+        assert 'aria-label="Quitar de guardadas: Caja' not in reloaded.text
         assert 'aria-label="Guardar Caja"' in reloaded.text
         assert client.get("/guardadas").context["items"] == []
         assert tracking.list_tracking() == [dict(original, favorite=False, version=2)]
@@ -197,8 +207,11 @@ def test_remove_favorite_from_row_without_changing_state(local_app, page, state)
             "operation_id": "prepare", "version": 2, "state": "por_preparar", "favorite": True,
         })
         protected_page = client.get(page)
-        assert 'aria-label="Quitar de guardadas: Caja"' not in protected_page.text
+        assert 'aria-label="Quitar de guardadas: Caja' not in protected_page.text
         assert 'aria-label="Guardar Caja"' not in protected_page.text
+        protected_label = "Guardada como favorita" if in_inicio else "Guardada"
+        assert f'role="img" aria-label="{protected_label}"' in protected_page.text
+        assert ('fill-rule="evenodd"' in protected_page.text) == in_inicio
         assert client.post(action, data=dict(data, operation_id="stale-remove"), headers=HEADERS).status_code == 409
         assert tracking.list_tracking() == [protected]
 

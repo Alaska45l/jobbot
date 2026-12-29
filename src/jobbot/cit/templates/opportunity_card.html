@@ -27,11 +27,17 @@
 </div>
 {% endmacro %}
 
-{% macro bookmark(filled=false) %}
-<svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="{{ 'currentColor' if filled else 'none' }}" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><path d="M6 3h12v18l-6-4-6 4z"/></svg>
+{% macro bookmark(filled=false, favorite=false) %}
+<svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="{{ 'currentColor' if filled else 'none' }}" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round">
+  {% if favorite %}
+  <path fill-rule="evenodd" stroke="none" d="M5.25 2.25h13.5v20L12 17.75l-6.75 4.5z M12 4.5l1.4 3.7h4l-3.2 2.5 1.2 3.8-3.4-2.3-3.4 2.3 1.2-3.8-3.2-2.5h4z"/>
+  {% else %}
+  <path d="M6 3h12v18l-6-4-6 4z"/>
+  {% endif %}
+</svg>
 {% endmacro %}
 
-{% macro opportunity_card(row, is_company=false, integrated=false, sections=None, tracking_available=false, tracking_map=None, csrf='', op_id_factory=None, return_url='/buscar', unknown='Sin informar', state_labels=None, reason_labels=None, tracking_states=None, index=1, shift_options=None, modality_options=None, channel_options=None, tabular=false) %}
+{% macro opportunity_card(row, is_company=false, integrated=false, sections=None, tracking_available=false, tracking_map=None, csrf='', op_id_factory=None, return_url='/buscar', unknown='Sin informar', state_labels=None, reason_labels=None, tracking_states=None, index=1, shift_options=None, modality_options=None, channel_options=None, tabular=false, favorite_in_bookmark=false) %}
 {% set _states = state_labels or {'nueva':'Nueva','revisada':'Revisada','guardada':'Guardada','por_preparar':'Por preparar','postulada':'Postulada','entrevista':'Entrevista','rechazada':'Rechazada','contratada':'Contratada','archivada':'Archivada'} %}
 {% set _reasons = reason_labels or {'cumplido':'Cumplido','incompatible':'No coincide','desconocido':'Sin dato','deseable':'Deseable'} %}
 {% set _tstates = tracking_states or ('nueva','revisada','guardada','por_preparar','postulada','entrevista','rechazada','contratada','archivada') %}
@@ -50,6 +56,8 @@
 {% set _ov = row.override if (row.override is defined and row.override is mapping) else {} %}
 {% set _orig = row.original_fields if (row.original_fields is defined and row.original_fields is mapping) else {} %}
 {% set is_saved = tr_state in ['guardada', 'por_preparar'] or (tr and tr.favorite) %}
+{% set bookmark_favorite = favorite_in_bookmark and tabular and integrated and tr and tr.favorite %}
+{% set show_favorite_tag = integrated and tr and tr.favorite and not bookmark_favorite %}
 {% set can_unsave = tabular and integrated and tracking_available and tid and not row.discarded and is_saved and tr_state != 'por_preparar' %}
 {% set show_save_btn = integrated and tracking_available and tid and not row.discarded and not can_unsave and tr_state in ['', 'nueva', 'revisada'] %}
 {% set show_discard_btn = integrated and tid and row.discard_available is defined and row.discard_available %}
@@ -76,13 +84,13 @@
           {% endif %}
           {{ subtitle|select|join(' · ') }}
         </span>
-        {% if (integrated and tr_state) or (integrated and tr and tr.favorite) or row.status == 'Vencida' or (sections and row.application_status) %}
+        {% if (integrated and tr_state) or show_favorite_tag or row.status == 'Vencida' or (sections and row.application_status) %}
         <div class="opp-meta">
           {% if row.status == 'Vencida' %}<span class="tag red">▲ Vencida</span>{% endif %}
           {% if integrated and tr_state %}
             <span class="tag mint">● {{ _states.get(tr_state, tr_state) }}</span>
           {% endif %}
-          {% if integrated and tr and tr.favorite %}
+          {% if show_favorite_tag %}
             <span class="tag orange" title="Favorita">★ Favorita</span>
           {% endif %}
           {% if sections and row.application_status %}
@@ -324,7 +332,7 @@
     {% if tr_state == 'guardada' %}<input type="hidden" name="state" value="revisada">{% endif %}
     <input type="hidden" name="favorite" value="0">
     <input type="hidden" name="next" value="{{ item_return_url }}">
-    <button type="submit" class="btn btn-sm opp-bookmarked" aria-label="Quitar de guardadas: {{ opp_label }}">{{ bookmark(true) }}</button>
+    <button type="submit" class="btn btn-sm opp-bookmarked" aria-label="Quitar de guardadas: {{ opp_label }}{% if bookmark_favorite %} (favorita){% endif %}">{{ bookmark(true, bookmark_favorite) }}</button>
   </form>
 </div>
 {% elif show_save_btn %}
@@ -345,7 +353,7 @@
   </form>
 </div>
 {% elif tabular and integrated and is_saved %}
-<div class="opp-quick-bar"><span class="opp-bookmarked" role="img" aria-label="Guardada">{{ bookmark(true) }}</span></div>
+<div class="opp-quick-bar"><span class="opp-bookmarked" role="img" aria-label="{{ 'Guardada como favorita' if bookmark_favorite else 'Guardada' }}">{{ bookmark(true, bookmark_favorite) }}</span></div>
 {% endif %}
 </div>
 {% endmacro %}

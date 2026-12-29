@@ -406,6 +406,8 @@ _CV_OK_MESSAGES = {
     "predeterminado": "CV predeterminado actualizado.",
     "vinculado": "CV vinculado al catálogo local.",
     "catalogo-actualizado": "Catálogo local actualizado.",
+    "local-renombrado": "Nombre del CV local actualizado. El archivo original no cambió.",
+    "local-asociado": "Asociación de perfil actualizada. El adjunto original no cambió.",
     "foto": "Foto privada del CV guardada.",
     "foto-quitada": "Foto privada del CV retirada.",
 }
@@ -2518,6 +2520,25 @@ def create_app(
             contact_form_state = contact_form
 
         local_assets, local_error = _read_local_catalog(local_catalog)
+        associable_profiles = [
+            {"ref": rec["ref"], "label": f"{rec['name']} (CV guardado)"}
+            for rec in managed_active
+        ] + [
+            {"ref": code, "label": f"{prof.title} ({code})"}
+            for code, prof in PROFILES.items()
+        ]
+        associable_labels = {entry["ref"]: entry["label"] for entry in associable_profiles}
+        enriched_local_assets = []
+        for item in local_assets.values():
+            linked_ref = item.get("linked_profile_ref", "")
+            enriched = dict(item)
+            if linked_ref:
+                enriched["linked_profile_label"] = associable_labels.get(
+                    linked_ref, "Perfil asociado no disponible"
+                )
+            else:
+                enriched["linked_profile_label"] = ""
+            enriched_local_assets.append(enriched)
         preview_url = ""
         preview_title = ""
         pdf_kind = ""
@@ -2564,8 +2585,9 @@ def create_app(
             cv_manager_enabled=cv_manager is not None,
             cv_store_error=store_error,
             local_catalog_enabled=local_catalog is not None,
-            local_assets=local_assets.values(),
+            local_assets=enriched_local_assets,
             local_catalog_error=local_error,
+            associable_profiles=associable_profiles,
             store_version=store_version,
             contact_data=contact_data,
             contact_form=contact_form_state,
@@ -3113,6 +3135,136 @@ def create_app(
         except (ManagerError, OSError):
             return _render_curriculums(request, flash_err="No se pudo guardar la selección.", status_code=422)
         return RedirectResponse("/curriculums?ok=predeterminado", status_code=303)
+
+    @app.post("/curriculums/local-renombrar")
+    async def curriculums_rename_local(request: Request):
+        fields = await parse_form_urlencoded(
+            request, csrf, max_bytes=_MAX_FORM, max_fields=6, token_field="csrf"
+        )
+        if local_catalog is None:
+            raise HTTPException(404, "Catálogo local no disponible.")
+        ref = fields.get("profile_id", [""])[0].strip()
+        alias = fields.get("alias", [""])[0]
+        try:
+            await asyncio.to_thread(local_catalog.rename, ref, alias)
+        except (CatalogError, OSError) as exc:
+            return _render_curriculums(
+                request,
+                flash_err=str(exc) if isinstance(exc, CatalogError) else "No se pudo renombrar el CV local.",
+                status_code=422,
+            )
+        return RedirectResponse("/curriculums?ok=local-renombrado#catalogo-local", status_code=303)
+
+    @app.post("/curriculums/local-asociar")
+    async def curriculums_associate_local(request: Request):
+        fields = await parse_form_urlencoded(
+            request, csrf, max_bytes=_MAX_FORM, max_fields=6, token_field="csrf"
+        )
+        if local_catalog is None:
+            raise HTTPException(404, "Catálogo local no disponible.")
+        ref = fields.get("profile_id", [""])[0].strip()
+        linked_ref = fields.get("linked_profile_ref", [""])[0].strip()
+        if linked_ref:
+            managed_id = _managed_cv_id(linked_ref)
+            if managed_id is not None:
+                if cv_manager is None:
+                    return _render_curriculums(
+                        request,
+                        flash_err="La gestión privada de CV no está habilitada para asociar ese perfil.",
+                        status_code=422,
+                    )
+                try:
+                    target_rec = await asyncio.to_thread(cv_manager.get_profile, managed_id)
+                except (ManagerError, OSError):
+                    return _render_curriculums(
+                        request,
+                        flash_err="El perfil seleccionado no existe.",
+                        status_code=422,
+                    )
+                if target_rec.get("archived"):
+                    return _render_curriculums(
+                        request,
+                        flash_err="No se puede asociar a un CV archivado.",
+                        status_code=422,
+                    )
+            elif linked_ref not in PROFILES:
+                return _render_curriculums(
+                    request,
+                    flash_err="El perfil base seleccionado no existe.",
+                    status_code=422,
+                )
+        try:
+            await asyncio.to_thread(local_catalog.associate_profile, ref, linked_ref)
+        except (CatalogError, OSError) as exc:
+            return _render_curriculums(
+                request,
+                flash_err=str(exc) if isinstance(exc, CatalogError) else "No se pudo actualizar la asociación.",
+                status_code=422,
+            )
+        return RedirectResponse("/curriculums?ok=local-asociado#catalogo-local", status_code=303)
+
+    @app.post("/curriculums/local-copiar-editable")
+    async def curriculums_copy_local_editable(request: Request):
+        fields = await parse_form_urlencoded(
+            request, csrf, max_bytes=_MAX_FORM, max_fields=4, token_field="csrf"
+        )
+        if not _allow_local_original(request, port):
+            return Response(
+                "Abrí T.E.R.O en 127.0.0.1 para crear una copia editable desde el original.",
+                status_code=403,
+                media_type="text/plain",
+            )
+        if cv_manager is None or local_catalog is None:
+            return _render_curriculums(
+                request,
+                flash_err="Se necesita gestión privada de CV y catálogo local para crear una copia editable.",
+                status_code=503,
+            )
+        ref = fields.get("profile_id", [""])[0].strip()
+        assets, _ = _read_local_catalog(local_catalog)
+        item = assets.get(ref)
+        if not item or not item.get("available"):
+            return _render_curriculums(
+                request,
+                flash_err="El PDF vinculado no está disponible para crear una copia editable.",
+                status_code=409,
+            )
+        try:
+            pdf_bytes = await asyncio.to_thread(local_catalog.pdf, ref, allow_original=True)
+            draft = await asyncio.to_thread(import_cv, pdf_bytes, kind="pdf")
+        except (CatalogError, FileNotFoundError, OSError):
+            return _render_curriculums(
+                request,
+                flash_err="No se pudo leer el PDF original para crear una copia editable.",
+                status_code=422,
+            )
+        except CVImportError as exc:
+            return _render_curriculums(
+                request,
+                flash_err=f"No se pudo extraer texto del PDF original: {exc}",
+                status_code=422,
+            )
+        form_state = _cv_form_from_import(draft)
+        if item.get("alias"):
+            form_state["name"] = f"{item['alias']} (copia)"[:120]
+        linked_ref = item.get("linked_profile_ref", "")
+        if linked_ref in PROFILES:
+            form_state["code"] = linked_ref
+        return _render_curriculums(
+            request,
+            cv_form=form_state,
+            open_editor=True,
+            import_draft={
+                "kind": "PDF ORIGINAL",
+                "warnings": [
+                    "Copia borrador en memoria: el archivo original permanece intacto.",
+                    *draft.warnings,
+                ],
+                "text": draft.text,
+            },
+            from_import=True,
+            status_code=200,
+        )
 
     @app.get("/curriculums/{code}/pdf")
     async def curriculum_pdf(

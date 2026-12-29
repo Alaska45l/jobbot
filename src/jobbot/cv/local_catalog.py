@@ -16,6 +16,8 @@ import tempfile
 
 _REF = re.compile(r"local-[a-f0-9]{24}")
 _ORIGINAL_NAME = re.compile(r"CV_[^/]+\.pdf")
+_LINKED_PROFILE_REF = re.compile(r"^(?:pm-[A-Za-z0-9_-]{1,64}|[A-Za-z0-9_-]{1,80})$")
+_METADATA_KEYS = frozenset({"alias", "linked_profile_ref"})
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _MAX_PDF = 25 * 1024 * 1024
 _MAX_INVENTORY = 4 * 1024 * 1024
@@ -29,6 +31,26 @@ class CatalogError(ValueError):
 
 def is_local_cv(ref: str) -> bool:
     return bool(_REF.fullmatch(ref))
+
+
+def _clean_alias(value: str) -> str:
+    if not isinstance(value, str):
+        raise CatalogError("El nombre del CV local debe tener entre 1 y 120 caracteres válidos.")
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > 120 or any(ord(char) < 32 or ord(char) == 127 for char in cleaned):
+        raise CatalogError("El nombre del CV local debe tener entre 1 y 120 caracteres válidos.")
+    return cleaned
+
+
+def _clean_linked_profile_ref(value: str) -> str:
+    if not isinstance(value, str):
+        raise CatalogError("El perfil asociado no es válido.")
+    cleaned = value.strip()
+    if not cleaned:
+        return ""
+    if any(ord(char) < 32 or ord(char) == 127 for char in cleaned) or not _LINKED_PROFILE_REF.fullmatch(cleaned):
+        raise CatalogError("El perfil asociado no es válido.")
+    return cleaned
 
 
 def _parts(relative: str, suffix: str) -> tuple[str, ...]:
@@ -175,6 +197,16 @@ class LocalCatalog:
                 raise ValueError
             if "shared_typ" in state:
                 _absolute_parts(state["shared_typ"], ".typ")
+            metadata = state.get("metadata", {})
+            if not isinstance(metadata, dict):
+                raise ValueError
+            for ref, entry in metadata.items():
+                if not is_local_cv(ref) or not isinstance(entry, dict) or set(entry) - _METADATA_KEYS:
+                    raise ValueError
+                if "alias" in entry and entry["alias"] != "":
+                    _clean_alias(entry["alias"])
+                if "linked_profile_ref" in entry:
+                    _clean_linked_profile_ref(entry["linked_profile_ref"])
             return state
         except (ValueError, KeyError, TypeError) as exc:
             raise CatalogError("El inventario privado no es válido.") from exc
@@ -414,6 +446,36 @@ class LocalCatalog:
             self._save(state)
             return ref
 
+    def rename(self, ref: str, alias: str) -> str:
+        """Persist a human-readable alias for a linked CV or standalone original without touching files."""
+        cleaned = _clean_alias(alias)
+        with self._locked():
+            state = self._read()
+            if ref not in state["pairs"] and ref not in state.get("originals", {}):
+                raise CatalogError("El CV local indicado no existe.")
+            meta = state.setdefault("metadata", {}).setdefault(ref, {})
+            meta["alias"] = cleaned
+            self._write(state)
+            return cleaned
+
+    def associate_profile(self, ref: str, linked_profile_ref: str) -> str:
+        """Explicitly associate (or unlink with '') a local CV with a base or managed profile."""
+        cleaned = _clean_linked_profile_ref(linked_profile_ref)
+        with self._locked():
+            state = self._read()
+            if ref not in state["pairs"] and ref not in state.get("originals", {}):
+                raise CatalogError("El CV local indicado no existe.")
+            metadata = state.setdefault("metadata", {})
+            entry = metadata.setdefault(ref, {})
+            if cleaned:
+                entry["linked_profile_ref"] = cleaned
+            else:
+                entry.pop("linked_profile_ref", None)
+                if not entry:
+                    metadata.pop(ref, None)
+            self._write(state)
+            return cleaned
+
     def _entries(self, state: dict):
         for ref, pair in state["pairs"].items():
             statuses = {
@@ -439,20 +501,38 @@ class LocalCatalog:
 
     def options(self) -> dict[str, dict]:
         state = self._initialized_state()
-        options = {
-            ref: {
-                "ref": ref, "name": f"CV local {index}", "available": statuses["pdf"] == "available",
-                "typ_status": statuses["typ"], "pdf_status": statuses["pdf"],
+        metadata = state.get("metadata", {})
+        options = {}
+        for index, (ref, _, statuses) in enumerate(self._entries(state), 1):
+            meta = metadata.get(ref, {})
+            default_name = f"CV local {index}"
+            alias = meta.get("alias", "")
+            options[ref] = {
+                "ref": ref,
+                "name": alias or default_name,
+                "alias": alias,
+                "default_name": default_name,
+                "kind_label": "Par .typ + .pdf",
+                "linked_profile_ref": meta.get("linked_profile_ref", ""),
+                "available": statuses["pdf"] == "available",
+                "typ_status": statuses["typ"],
+                "pdf_status": statuses["pdf"],
             }
-            for index, (ref, _, statuses) in enumerate(self._entries(state), 1)
-        }
-        options.update({
-            ref: {
-                "ref": ref, "name": f"PDF original {index}", "available": status == "available",
-                "pdf_status": status, "standalone": True,
+        for index, (ref, status) in enumerate(self._original_entries(state), 1):
+            meta = metadata.get(ref, {})
+            default_name = f"PDF original {index}"
+            alias = meta.get("alias", "")
+            options[ref] = {
+                "ref": ref,
+                "name": alias or default_name,
+                "alias": alias,
+                "default_name": default_name,
+                "kind_label": "PDF original",
+                "linked_profile_ref": meta.get("linked_profile_ref", ""),
+                "available": status == "available",
+                "pdf_status": status,
+                "standalone": True,
             }
-            for index, (ref, status) in enumerate(self._original_entries(state), 1)
-        })
         return options
 
     def pdf(self, ref: str, *, allow_original: bool = False) -> bytes:

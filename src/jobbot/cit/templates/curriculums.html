@@ -70,25 +70,69 @@
     {% set status_labels = {'absent': 'ausente', 'inaccessible': 'inaccesible', 'ambiguous': 'sin vínculo único'} %}
     <div class="card-grid">
       {% for item in local_assets %}
-      <article class="card">
-        <h3>{{ item.name }}{% if item.ref == default_id %} · Predeterminado{% endif %}</h3>
+      <article class="card" data-local-ref="{{ item.ref }}">
+        <div class="panel-head" style="margin-bottom:0">
+          <h3>{{ item.name }}{% if item.ref == default_id %} · Predeterminado{% endif %}</h3>
+          <span class="tag {{ 'mint' if item.available else 'amber' }}">{{ 'Disponible' if item.available else ('PDF ' ~ status_labels[item.pdf_status]) }}</span>
+        </div>
+        <p class="quiet" style="font-size:12px">
+          {{ item.kind_label }}{% if item.linked_profile_label %} · Perfil: <strong>{{ item.linked_profile_label }}</strong>{% else %} · Sin perfil asociado{% endif %} · Original
+        </p>
         {% if not item.standalone and item.typ_status != 'available' %}<p class="quiet">Fuente Typst {{ status_labels[item.typ_status] }}.</p>{% endif %}
         {% if item.available %}
         <div class="btn-row">
           <a class="btn btn-ghost btn-sm" href="/curriculums?preview={{ item.ref }}#vista-previa">Vista previa</a>
           <a class="btn btn-ghost btn-sm" href="/preparar?profile={{ item.ref }}">Usar en Preparar</a>
           {% if item.ref != default_id %}
-          <form method="post" action="/curriculums/local-predeterminado">
+          <form method="post" action="/curriculums/local-predeterminado" style="margin:0">
             <input type="hidden" name="csrf" value="{{ csrf }}">
             <input type="hidden" name="expected_version" value="{{ store_version }}">
             <input type="hidden" name="profile_id" value="{{ item.ref }}">
             <button type="submit" class="btn-ghost btn-sm">Elegir predeterminado</button>
           </form>
           {% endif %}
+          <form method="post" action="/curriculums/local-copiar-editable" style="margin:0">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="profile_id" value="{{ item.ref }}">
+            <button type="submit" class="btn-ghost btn-sm">Crear copia editable</button>
+          </form>
         </div>
         {% else %}
         <p class="quiet">PDF {{ status_labels[item.pdf_status] }}.</p>
         {% endif %}
+        <details class="disclosure" style="margin-top:var(--space-2)">
+          <summary>Renombrar</summary>
+          <div class="disclosure-body">
+            <form method="post" action="/curriculums/local-renombrar" class="btn-row" style="align-items:end">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input type="hidden" name="profile_id" value="{{ item.ref }}">
+              <label style="flex:1 1 180px">Nombre visible
+                <input name="alias" required maxlength="120" value="{{ item.alias or item.name }}" placeholder="Ej.: CV Comercio 2026">
+              </label>
+              <button type="submit" class="btn-ghost btn-sm">Guardar nombre</button>
+            </form>
+            <p class="quiet" style="font-size:var(--fs-xs);margin-top:var(--space-1)">Cambia solo el nombre visible; el archivo original y la referencia se conservan.</p>
+          </div>
+        </details>
+        <details class="disclosure" style="margin-top:var(--space-1)">
+          <summary>Asociar a perfil base</summary>
+          <div class="disclosure-body">
+            <form method="post" action="/curriculums/local-asociar" class="btn-row" style="align-items:end">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input type="hidden" name="profile_id" value="{{ item.ref }}">
+              <label style="flex:1 1 180px">Perfil asociado
+                <select name="linked_profile_ref">
+                  <option value="">Sin asociar</option>
+                  {% for prof in associable_profiles %}
+                  <option value="{{ prof.ref }}"{% if item.linked_profile_ref == prof.ref %} selected{% endif %}>{{ prof.label }}</option>
+                  {% endfor %}
+                </select>
+              </label>
+              <button type="submit" class="btn-ghost btn-sm">Guardar asociación</button>
+            </form>
+            <p class="quiet" style="font-size:var(--fs-xs);margin-top:var(--space-1)">No sustituye el PDF original ni altera postulaciones ya preparadas.</p>
+          </div>
+        </details>
       </article>
       {% else %}
       <p class="quiet">Todavía no hay CV vinculados.</p>

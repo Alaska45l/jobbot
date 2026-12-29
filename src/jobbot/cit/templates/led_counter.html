@@ -11,7 +11,7 @@
   <span class="led-missing" aria-hidden="true">—</span>
 {% else %}
   {% set digits = '%02d'|format(value) %}
-  <svg class="led-display" aria-hidden="true" focusable="false" width="{{ digits|length * 24 - 4 }}" height="28" viewBox="0 0 {{ digits|length * 24 - 4 }} 28" fill="currentColor">
+  <svg class="led-display" aria-hidden="true" focusable="false" width="{{ digits|length * 24 - 4 }}" height="28" viewBox="0 0 {{ digits|length * 24 - 4 }} 28" preserveAspectRatio="xMinYMid meet" fill="currentColor">
     {% for digit in digits %}
       {% set offset = loop.index0 * 24 %}
       {% for row in glyphs[digit|int] %}

@@ -218,15 +218,18 @@
     /* Franja de resumen con matriz sutil y escena pixelada del tero */
     .tero-hero {
       isolation: isolate; position: relative;
-      display: flex; align-items: center;
-      min-height: 188px;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, clamp(132px, 30%, 372px));
+      align-items: end;
+      min-height: 144px;
       background: radial-gradient(#393a3a .85px, transparent 1px) 0 0 / 8px 8px, var(--panel);
       border: var(--border-w) solid var(--line); border-radius: var(--radius);
       overflow: hidden; margin-bottom: var(--space-4);
     }
     .tero-scene-img {
-      display: block; height: auto; max-width: 100%;
+      display: block; width: auto; height: auto; max-width: 100%;
       image-rendering: pixelated; flex-shrink: 0;
+      object-fit: contain; object-position: right bottom;
     }
 
     /* Barra lateral instrumental T.E.R.O */
@@ -1267,7 +1270,9 @@
       .stats-4 .stat:first-child { border-top: 0 }
     }
     .daily-summary {
-      flex: 1; min-width: 0; z-index: 1;
+      grid-column: 1; grid-row: 1;
+      min-width: 0; position: relative; z-index: 1;
+      align-self: center;
       padding: var(--space-4) var(--space-5);
     }
     #daily-title {
@@ -1285,15 +1290,24 @@
       gap: var(--space-1); min-width: 0; padding: 0 var(--space-3);
       color: var(--ink); text-decoration: none;
       border-inline-start: var(--border-w) solid var(--line);
-      font: var(--fs-sm) var(--font-mono);
+      font: var(--fs-sm) var(--font-mono); overflow-wrap: anywhere;
     }
     .daily-metric:first-child { padding-inline-start: 0; border: 0 }
     .daily-metric > span:first-child { order: 1 }
     .daily-metric small { order: 2; color: var(--amber) }
     .daily-metric:first-child svg { color: var(--orange) }
-    .led-display { display: block; width: auto; max-width: 100%; height: clamp(28px, 3.7vw, 50px) }
+    .led-display { display: block; width: auto; max-width: 100%; height: clamp(28px, 3.2vw, 44px) }
     .led-missing { font-size: var(--fs-xl); color: var(--amber) }
-    .tero-hero .tero-scene-img { align-self: flex-end; width: 40% }
+    .tero-hero .tero-scene-img {
+      grid-column: 2; grid-row: 1;
+      justify-self: end; align-self: end;
+      position: relative; z-index: 0;
+      pointer-events: none;
+      width: 100%; height: auto;
+      max-width: 360px; max-height: clamp(104px, 14vw, 152px);
+      aspect-ratio: 223 / 94;
+      margin: 0;
+    }
 
     .opportunity-table {
       --bookmark-col: 58px;
@@ -1379,10 +1393,20 @@
       .opportunity-table .opp-published { grid-column: 2; grid-row: 2 }
     }
     @media (max-width: 530px) {
-      .tero-hero { flex-wrap: wrap; justify-content: flex-end }
-      .daily-summary { flex-basis: 100%; padding: var(--space-3) }
-      .daily-metric { padding-inline: var(--space-2) }
-      .tero-hero .tero-scene-img { width: 52% }
+      .tero-hero {
+        grid-template-columns: minmax(0, 1fr);
+        min-height: 0;
+      }
+      .daily-summary { grid-column: 1; grid-row: 1; padding: var(--space-3) }
+      .daily-metric { padding-inline: var(--space-2); font-size: var(--fs-xs) }
+      .led-display { height: 28px }
+      .tero-hero .tero-scene-img {
+        grid-column: 1; grid-row: 2;
+        width: min(62%, 240px);
+        max-height: 104px;
+        justify-self: end; align-self: end;
+        margin: 0;
+      }
     }
     {% block extra_css %}{% endblock %}
   </style>

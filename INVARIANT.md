@@ -185,4 +185,11 @@ Objetivo diario en Mar del Plata. Primero buscar, explicar compatibilidad, guard
 ### 3.3.1 · Integración tras dictamen de CARBON sobre e2da318
 - [x] A08 y A09 integrados en 07e5dde y e2da318. HELIUM terminó la edición. Evidencia sintética en .tmp/tero-a08-a09-20261229-helium/evidence.md.
 - [x] CARBON registró 533 aprobadas y un fallo. ASTRA actualizó el contrato de Estado, los errores locales en sólo lectura, los filtros de Ver vacantes y la fecha de lectura ante fallo total de sitios. 40 pruebas dirigidas aprobadas, un aviso de Starlette.
-- [ ] EN CURSO · Suite completa del nuevo commit, revisión independiente de correcciones y recorridos visuales de LUNA. Pendientes zoom nativo 200 % y tacto físico. Sin aprobación de entrega.
+- [x] LUNA completó los recorridos visuales y la revisión del tero en cinco anchos (.tmp/luna-tero-e53ee83-20261229/validacion.md).
+
+### 3.3.1 · Cierre local de los dos P3 · 29/12/2026
+- [x] Fuentes (a4a9960) muestra todas las localidades desde Ver empresas y respeta los filtros explícitos.
+- [x] Vacantes (17ff4bd y 6042277) deja títulos genéricos Web/ATICMA en revisión sin puntaje, conserva el origen, admite corrección manual y evita demoras con separadores repetidos. CIT verificado.
+- [x] CARBON aprobó el cambio sin defectos abiertos. Dos notas informativas sobre variantes de escritura y capitalización en CIT (.tmp/carbon-p3-6042277/dictamen.md).
+- [x] LUNA verificó 6042277 con 585 pruebas aprobadas, cero fallos y un aviso de Starlette. ASTRA cotejó el SHA-256 del archivo probado y el código de salida 0 (.tmp/luna-p3-6042277/run-meta.txt y suite.log).
+- [ ] BLOQUEADA · Verificación de zoom nativo al 200 % y tacto físico por falta de acceso a esas funciones en el entorno actual.

@@ -4,38 +4,68 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>{% block title %}Inicio{% endblock %} · JobBot</title>
+  <title>{% block title %}Inicio{% endblock %} · T.E.R.O · INVARIANT</title>
+  <link rel="icon" type="image/svg+xml" href="/static/tero/isotipo.svg">
   <style>
     :root {
       color-scheme: dark;
 
-      /* Paleta grafito industrial neutra (segunda iteración · 95296ea) */
+      /* Sistema visual T.E.R.O · INVARIANT (v2) */
+      --tero-color-panel: #191A1B;
+      --tero-color-rail: #1D1E1F;
+      --tero-color-bg: #232425;
+      --tero-color-surface: #2E3031;
+      --tero-color-hover: #3B3E40;
+      --tero-color-row-hover: #2C2E2F;
+      --tero-color-selection: #46494B;
+      --tero-color-line: #444648;
+      --tero-color-border: #505355;
+      --tero-color-primary: #EFECE7;
+      --tero-color-secondary: #C5C8CA;
+      --tero-color-meta: #B5B7B8;
+      --tero-color-orange: #ff783e;
+      --tero-color-active: #392C26;
+      --tero-color-red: #FF594F;
+      --tero-color-mint: #83d6b0;
+      --tero-color-copper: #A76C55;
+      --tero-color-ink: #1C1C1C;
+
+      /* Tokens semánticos compartidos (valores hex explícitos para lectura directa) */
+      --panel: #191A1B;
       --bg: #232425;
-      --rail: #28292A;
+      --rail: #1D1E1F;
       --surface: #2E3031;
       --surface-hover: #3B3E40;
+      --row-hover: #2C2E2F;
       --surface-selected: #46494B;
       --surface-selected-hover: #4F5356;
+      --active-bg: #392C26;
+      --active-hover: #44342C;
       --input: #202122;
-      --line: #505355;
+      --line: #444648;
+      --border: #505355;
       --line-strong: #787C80;
 
-      /* Tinta y contraste WCAG AA en todas las superficies */
+      /* Tinta y contraste WCAG AA */
       --ink: #EFECE7;
-      --ink-inverse: #18191A;
+      --ink-inverse: #1C1C1C;
       --quiet: #C5C8CA;
+      --meta: #B5B7B8;
       --link: #E2E5E7;
       --placeholder: #9EA2A6;
 
       /* Color funcional: naranja protagonista, estados con forma + color */
       --orange: #ff783e;
-      --orange-hover: #ff9160;
+      --orange-hover: #ff9868;
       --focus-ring: #ff9160;
       --orange-text: #ffbe9f;
       --orange-bg: #3a271e;
       --orange-line: #b8653f;
 
-      --mint: #84debd;
+      --tero-red: #FF594F;
+      --copper: #A76C55;
+
+      --mint: #83d6b0;
       --mint-bg: #1e332c;
       --mint-line: #4f8f77;
 
@@ -51,12 +81,14 @@
       --disabled-bg: #292B2C;
       --disabled-line: #505355;
 
-      /* Escala tipográfica mono */
-      --font-mono: "IBM Plex Mono","JetBrains Mono",ui-monospace,"Cascadia Mono",Consolas,monospace;
+      /* Escala tipográfica T.E.R.O (fuentes locales OFL) */
+      --font-heading: "Space Grotesk", "IBM Plex Sans", system-ui, sans-serif;
+      --font-body: "IBM Plex Sans", system-ui, sans-serif;
+      --font-mono: "DM Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
       --fs-xs: 11px;
       --fs-sm: 12px;
-      --fs-base: 13px;
-      --fs-md: 14px;
+      --fs-base: 14px;
+      --fs-md: 15px;
       --fs-lg: 16px;
       --fs-xl: 20px;
       --lh-tight: 1.25;
@@ -74,11 +106,12 @@
       --space-11: 44px;
 
       /* Geometría y controles normalizados */
-      --radius: 0;
+      --radius: 2px;
       --border-w: 1px;
-      --accent-bar-w: 4px;
+      --accent-bar-w: 3px;
       --control-h: 36px;
       --control-h-sm: 32px;
+      --control-h-primary: 42px;
       --control-h-touch: 44px;
       --control-pad-x: 12px;
       --control-pad-x-sm: 8px;
@@ -95,16 +128,47 @@
       --pill-h: 24px;
       --action-col-w: 96px;
 
-      /* Layout */
-      --rail-w: 216px;
-      --rail-w-md: 188px;
-      --bar-h: 44px;
-      --bar-h-mobile: 48px;
-      --container-max: 1440px;
+      /* Layout T.E.R.O */
+      --rail-w: clamp(220px, 18vw, 268px);
+      --rail-w-md: 220px;
+      --bar-h: 64px;
+      --bar-h-mobile: 52px;
+      --container-max: 1560px;
+      --motion-fast: 120ms;
+      --motion-regular: 180ms;
       --z-bar: 20;
       --z-pane-head: 5;
       --z-mobile-nav: 40;
       --z-skip: 60;
+    }
+
+    @font-face {
+      font-family: "Space Grotesk";
+      src: url("/static/fonts/SpaceGrotesk_700Bold.ttf") format("truetype");
+      font-weight: 700;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "IBM Plex Sans";
+      src: url("/static/fonts/IBMPlexSans_400Regular.ttf") format("truetype");
+      font-weight: 400;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "IBM Plex Sans";
+      src: url("/static/fonts/IBMPlexSans_700Bold.ttf") format("truetype");
+      font-weight: 700;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "DM Mono";
+      src: url("/static/fonts/DMMono_400Regular.ttf") format("truetype");
+      font-weight: 400;
+      font-style: normal;
+      font-display: swap;
     }
 
     * { box-sizing: border-box }
@@ -113,9 +177,10 @@
     body {
       color: var(--ink);
       background: var(--bg);
-      font: var(--fs-base)/var(--lh-base) var(--font-mono);
+      font: var(--fs-base)/var(--lh-base) var(--font-body);
     }
     h1, h2, h3, h4, p, dl, dd, ul, ol { margin: 0 }
+    h1, h2, h3 { font-family: var(--font-heading); letter-spacing: -.03em }
     ul, ol { padding-left: var(--space-4) }
     a { color: var(--link); text-decoration: none; overflow-wrap: anywhere }
     a:hover { text-decoration: underline; text-underline-offset: 2px; color: var(--orange-text) }
@@ -126,38 +191,43 @@
     code {
       color: var(--ink); background: var(--input); padding: 0 var(--space-1);
       border: var(--border-w) solid var(--line); border-radius: var(--radius);
-      font-size: var(--fs-sm); overflow-wrap: anywhere;
+      font-family: var(--font-mono); font-size: var(--fs-sm); overflow-wrap: anywhere;
     }
     :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: .01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: .01ms !important;
+        scroll-behavior: auto !important;
+      }
+    }
 
     .skip-link {
       position: absolute; left: -9999px; top: var(--space-2); z-index: var(--z-skip);
       background: var(--orange); color: var(--ink-inverse);
       padding: var(--space-2) var(--space-4);
       border: var(--border-w) solid var(--orange); border-radius: var(--radius);
-      font-weight: 700;
+      font-family: var(--font-mono); font-weight: 700;
     }
     .skip-link:focus { left: var(--space-2) }
 
-    /* Display pixelado instrumental fiel a JobMascot (referencia Nothing Glyph Matrix) */
+    /* Única mascota oficial: ave tero */
     .mascot {
       display: inline-flex; align-items: center; gap: var(--space-2);
       min-width: 0; vertical-align: middle;
     }
     .mascot-svg {
-      display: block; width: 32px; height: 24px; flex-shrink: 0;
+      display: block; width: 32px; height: auto; aspect-ratio: 100 / 58; flex-shrink: 0;
     }
-    .mascot-compact .mascot-svg { width: 24px; height: 18px }
-    .mascot-body { fill: var(--ink) }
-    .mascot-eyes-alert, .mascot-eyes-warn { fill: var(--orange) }
-    .mascot-eyes-sleep { fill: var(--orange); opacity: .55 }
+    .mascot-compact .mascot-svg { width: 24px; height: auto; aspect-ratio: 100 / 58 }
     .mascot-status {
-      font-size: var(--fs-xs); letter-spacing: .04em; text-transform: uppercase;
+      font-family: var(--font-mono); font-size: var(--fs-xs); letter-spacing: .04em; text-transform: uppercase;
       color: var(--quiet); line-height: var(--lh-tight); white-space: nowrap;
       display: inline-flex; align-items: center; gap: var(--space-1);
     }
     .mascot[data-mascot-state="alert"] .mascot-status::before {
-      content: "■"; font-size: .78em; color: var(--orange);
+      content: "■"; font-size: .78em; color: var(--mint);
     }
     .mascot[data-mascot-state="warn"] .mascot-status { color: var(--amber) }
     .mascot[data-mascot-state="warn"] .mascot-status::before {
@@ -168,66 +238,96 @@
     }
     .mobile-mascot { display: none; align-items: center; min-width: 0 }
 
-    /* Rail lateral instrumental (referencia Teenage Engineering OP-1) */
+    /* Franja de resumen con matriz sutil y escena pixelada del tero */
+    .tero-hero {
+      isolation: isolate; position: relative;
+      display: flex; align-items: center;
+      min-height: 188px;
+      background: radial-gradient(#393a3a .85px, transparent 1px) 0 0 / 8px 8px, var(--panel);
+      border: var(--border-w) solid var(--line); border-radius: var(--radius);
+      overflow: hidden; margin-bottom: var(--space-4);
+    }
+    .tero-scene-img {
+      display: block; height: auto; max-width: 100%;
+      image-rendering: pixelated; flex-shrink: 0;
+    }
+
+    /* Barra lateral instrumental T.E.R.O */
     aside.rail {
       position: fixed; inset: 0 auto 0 0; width: var(--rail-w); overflow-y: auto;
-      padding: var(--space-3) var(--space-2) var(--space-3);
+      padding: var(--space-6) var(--space-3) var(--space-4);
       background: var(--rail); border-right: var(--border-w) solid var(--line);
-      display: flex; flex-direction: column; gap: var(--space-3);
+      display: flex; flex-direction: column; gap: var(--space-4);
+      z-index: calc(var(--z-bar) + 1);
     }
     .logo {
-      display: flex; align-items: center; gap: var(--space-2);
-      padding: var(--space-2) var(--space-2) var(--space-3);
+      display: flex; align-items: center;
+      padding: var(--space-1) var(--space-3) var(--space-4);
       border-bottom: var(--border-w) solid var(--line);
       color: var(--ink); white-space: nowrap;
-      font-size: var(--fs-lg); font-weight: 700; letter-spacing: .06em;
     }
     .logo:hover { text-decoration: none; color: var(--ink) }
-    .logo .logo-word { display: inline-flex; align-items: center; gap: 0 }
-    .logo .logo-word em { color: var(--orange-text) }
+    .logo-img { display: block; width: 176px; max-width: 100%; height: auto }
+    .rail-nav-cap {
+      font-family: var(--font-mono); font-size: var(--fs-xs); font-weight: 400;
+      text-transform: uppercase; letter-spacing: .08em; color: var(--meta);
+      padding: var(--space-3) var(--space-3) var(--space-1);
+    }
+    .rail-nav-cap:first-child { padding-top: var(--space-1) }
     .nav-group { display: grid; gap: var(--space-1) }
     aside.rail nav a, .mobile nav a {
-      color: var(--link); height: var(--control-h); padding: 0 var(--space-2);
-      display: flex; align-items: center; gap: var(--space-2);
+      font-family: var(--font-mono); color: var(--quiet);
+      height: var(--control-h-primary); padding: 0 var(--space-3);
+      display: flex; align-items: center; gap: var(--space-3);
       border-left: var(--accent-bar-w) solid transparent; border-radius: var(--radius);
       font-size: var(--fs-sm); line-height: var(--lh-tight);
+      transition: background var(--motion-fast) ease, color var(--motion-fast) ease;
     }
     aside.rail nav a:hover, .mobile nav a:hover {
       background: var(--surface-hover); color: var(--ink); text-decoration: none;
     }
     aside.rail nav a[aria-current="page"], .mobile nav a[aria-current="page"] {
-      background: var(--surface-selected); color: var(--ink); font-weight: 700;
+      background: var(--active-bg); color: var(--orange); font-weight: 400;
       border-left-color: var(--orange);
     }
     aside.rail nav a[aria-current="page"]:hover, .mobile nav a[aria-current="page"]:hover {
-      background: var(--surface-selected-hover);
+      background: var(--active-hover); color: var(--orange-hover);
     }
     .nav-icon {
-      display: inline-block; width: 16px; text-align: center;
-      font-size: var(--fs-sm); color: var(--quiet); flex-shrink: 0;
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 18px; height: 18px; color: currentColor; flex-shrink: 0;
     }
-    aside.rail nav a[aria-current="page"] .nav-icon,
-    .mobile nav a[aria-current="page"] .nav-icon { color: var(--orange) }
+    .nav-icon svg { width: 18px; height: 18px; display: block }
 
     .rail-foot {
-      margin-top: auto; padding: var(--space-3) var(--space-2) var(--space-1);
+      margin-top: auto; padding: var(--space-3) var(--space-3) var(--space-1);
       border-top: var(--border-w) solid var(--line);
-      display: grid; gap: var(--space-2); font-size: var(--fs-xs); color: var(--quiet);
+      display: grid; gap: var(--space-2); font-size: var(--fs-xs); color: var(--meta);
     }
     .rail-mascot-box {
       padding: var(--space-2);
-      background: var(--input);
-      border: var(--border-w) solid var(--line);
+      background: var(--panel);
+      border: var(--border-w) solid var(--line); border-radius: var(--radius);
       display: grid; gap: var(--space-1);
     }
     .rail-city {
       display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
       padding-top: var(--space-2); border-top: var(--border-w) solid var(--line);
-      font-size: var(--fs-xs); color: var(--quiet);
+      font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--meta);
     }
     .rail-city a { color: var(--link); text-decoration: underline; text-underline-offset: 2px }
     .rail-city a:hover { color: var(--orange-text) }
-    .rail-foot small { display: block; color: var(--quiet); font-size: var(--fs-xs); line-height: 1.4 }
+    .rail-foot small { display: block; color: var(--meta); font-family: var(--font-mono); font-size: var(--fs-xs); line-height: 1.4 }
+    .rail-brand {
+      display: flex; align-items: center; gap: var(--space-2);
+      padding-top: var(--space-2); border-top: var(--border-w) solid var(--line);
+      font-family: var(--font-mono); font-size: var(--fs-xs); letter-spacing: .08em;
+      text-transform: uppercase; color: var(--ink);
+    }
+    .rail-brand b {
+      font-family: var(--font-heading); font-weight: 700; font-size: 15px;
+      letter-spacing: -.12em; color: var(--ink);
+    }
 
     /* Barra superior */
     .desk { margin-left: var(--rail-w); min-width: 0 }
@@ -238,19 +338,28 @@
       background: var(--bg); position: sticky; top: 0; z-index: var(--z-bar);
     }
     .crumb {
-      color: var(--quiet); font-size: var(--fs-sm); overflow: hidden;
-      text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+      font-family: var(--font-mono); color: var(--meta); font-size: var(--fs-sm);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
     }
-    .crumb strong { color: var(--ink) }
+    .crumb em { font-style: normal; padding: 0 var(--space-2); color: var(--meta) }
+    .crumb strong { color: var(--ink); font-weight: 400 }
     .bar-right {
       display: flex; align-items: center; gap: var(--space-3); min-width: 0; flex-shrink: 0;
     }
-    .status-dot { color: var(--quiet); font-size: var(--fs-xs); white-space: nowrap; flex-shrink: 0 }
+    .status-dot {
+      display: inline-flex; align-items: center; gap: var(--space-2);
+      font-family: var(--font-mono); color: var(--quiet); font-size: var(--fs-xs);
+      white-space: nowrap; flex-shrink: 0;
+    }
+    .status-led {
+      width: 8px; height: 8px; border-radius: 50%; background: var(--mint);
+      display: inline-block; flex-shrink: 0;
+    }
     .status-dot.warn { color: var(--amber) }
     .status-dot.warn a { color: var(--amber); text-decoration: underline; text-underline-offset: 2px }
     .mobile { display: none; position: relative }
     .mobile summary {
-      list-style: none; cursor: pointer; font-weight: 700; color: var(--ink);
+      list-style: none; cursor: pointer; font-family: var(--font-mono); font-weight: 400; color: var(--ink);
       height: var(--control-h); padding: 0 var(--space-3);
       border: var(--border-w) solid var(--line-strong); border-radius: var(--radius);
       background: var(--surface); font-size: var(--fs-sm);
@@ -269,30 +378,30 @@
       display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
       margin-top: var(--space-2); padding: var(--space-2) var(--space-2) var(--space-1);
       border-top: var(--border-w) solid var(--line);
-      font-size: var(--fs-xs); color: var(--quiet);
+      font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--meta);
     }
     .mobile-city a { color: var(--link); text-decoration: underline; text-underline-offset: 2px }
 
     main.board {
       max-width: var(--container-max); margin: 0 auto;
-      padding: var(--space-4) var(--space-6) var(--space-8); min-width: 0;
+      padding: var(--space-6) var(--space-6) var(--space-8); min-width: 0;
     }
 
     /* Cabecera compacta de sección */
     .page-head {
       display: flex; align-items: flex-end; justify-content: space-between;
       gap: var(--space-2) var(--space-4); flex-wrap: wrap;
-      padding: 0 0 var(--space-3); margin-bottom: var(--space-3);
+      padding: 0 0 var(--space-3); margin-bottom: var(--space-4);
       border-bottom: var(--border-w) solid var(--line);
     }
     .eyebrow {
-      display: block; letter-spacing: .08em; color: var(--quiet);
-      font-size: var(--fs-xs); font-weight: 600; text-transform: uppercase;
+      display: block; font-family: var(--font-mono); letter-spacing: .08em; color: var(--meta);
+      font-size: var(--fs-xs); font-weight: 400; text-transform: uppercase;
       margin-bottom: var(--space-1);
     }
-    h1 { font-size: clamp(18px, 1.8vw, 22px); letter-spacing: -.02em; line-height: var(--lh-tight); overflow-wrap: anywhere; color: var(--ink) }
-    h2 { font-size: var(--fs-md); letter-spacing: -.01em; line-height: var(--lh-tight); color: var(--ink) }
-    h3 { font-size: var(--fs-base); line-height: var(--lh-tight); color: var(--ink) }
+    h1 { font-size: clamp(24px, 2.2vw, 32px); font-weight: 700; letter-spacing: -.035em; line-height: 1.15; overflow-wrap: anywhere; color: var(--ink) }
+    h2 { font-size: clamp(18px, 1.5vw, 22px); font-weight: 700; letter-spacing: -.025em; line-height: var(--lh-tight); color: var(--ink) }
+    h3 { font-size: var(--fs-lg); font-weight: 700; line-height: var(--lh-tight); color: var(--ink) }
     p { overflow-wrap: anywhere }
     .page-sub { color: var(--quiet); font-size: var(--fs-sm); margin-top: var(--space-1) }
 
@@ -336,7 +445,7 @@
       text-align: right; font-variant-numeric: tabular-nums;
     }
     .stats-strip .stat strong, .stats-4 .stat strong {
-      font-size: var(--fs-lg); line-height: 1.1; font-variant-numeric: tabular-nums;
+      font-family: var(--font-mono); font-size: var(--fs-lg); line-height: 1.1; font-variant-numeric: tabular-nums;
       color: var(--ink); text-align: right;
     }
     .stats-strip .stat strong.missing { color: var(--amber); font-weight: 700 }
@@ -358,12 +467,13 @@
     /* Botones normalizados */
     .btn, button {
       display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2);
-      font: inherit; font-size: var(--fs-sm); font-weight: 700; line-height: 1.2;
+      font-family: var(--font-mono); font-size: var(--fs-sm); font-weight: 400; line-height: 1.2;
       height: var(--control-h); min-height: var(--control-h);
       padding: 0 var(--control-pad-x);
       border-radius: var(--radius); border: var(--border-w) solid var(--orange);
       background: var(--orange); color: var(--ink-inverse);
       cursor: pointer; white-space: nowrap; text-decoration: none;
+      transition: background var(--motion-fast) ease, border-color var(--motion-fast) ease;
     }
     .btn:hover, button:hover {
       background: var(--orange-hover); border-color: var(--orange-hover);
@@ -520,7 +630,7 @@
       height: var(--tag-h); min-height: var(--tag-h); padding: 0 var(--tag-pad-x);
       border-radius: var(--radius); border: var(--border-w) solid var(--line-strong);
       background: var(--input); color: var(--link);
-      font-size: var(--fs-xs); line-height: 1; white-space: nowrap; max-width: 100%;
+      font-family: var(--font-mono); font-size: var(--fs-xs); line-height: 1; white-space: nowrap; max-width: 100%;
     }
     .tag.tag-wrap {
       height: auto; min-height: var(--tag-h); padding: var(--space-1) var(--tag-pad-x);
@@ -537,7 +647,7 @@
       padding: 0 var(--space-2); border-radius: var(--radius);
       border: var(--border-w) solid var(--line-strong);
       background: var(--input); color: var(--link);
-      font-size: var(--fs-xs); font-weight: 700; line-height: 1;
+      font-family: var(--font-mono); font-size: var(--fs-xs); font-weight: 400; line-height: 1;
       white-space: nowrap; flex-shrink: 0;
     }
     .pill.cumplido { border-color: var(--mint-line); background: var(--mint-bg); color: var(--mint) }
@@ -550,7 +660,8 @@
       width: var(--score-w); min-width: var(--score-w); max-width: var(--score-w);
       height: var(--score-h); min-height: var(--score-h);
       padding: 0 var(--space-2); border-radius: var(--radius);
-      font-variant-numeric: tabular-nums; font-size: var(--fs-xs); font-weight: 700;
+      font-family: var(--font-mono); font-variant-numeric: tabular-nums;
+      font-size: var(--fs-xs); font-weight: 400;
       line-height: 1; white-space: nowrap; flex-shrink: 0; text-align: right;
     }
     .compat-pill {
@@ -571,7 +682,8 @@
     .tabs a {
       min-height: var(--control-h); padding: 0 var(--space-3);
       border: 0; border-bottom: 2px solid transparent; border-radius: var(--radius);
-      background: transparent; color: var(--quiet); font-size: var(--fs-sm);
+      background: transparent; color: var(--quiet);
+      font-family: var(--font-mono); font-size: var(--fs-sm);
       display: inline-flex; align-items: center;
     }
     .tabs a:hover { color: var(--ink); text-decoration: none; background: var(--surface-hover) }
@@ -644,8 +756,8 @@
     .opp-list-head {
       display: grid; grid-template-columns: minmax(0, 1fr) var(--score-w) var(--action-col-w);
       gap: 0; padding: var(--space-2) var(--space-3);
-      border-bottom: var(--border-w) solid var(--line); background: var(--rail);
-      font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .06em;
+      border-bottom: var(--border-w) solid var(--line); background: var(--surface);
+      font-family: var(--font-mono); font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .06em;
       color: var(--quiet);
     }
     .opp-list-head .opp-head-score { text-align: right; padding-right: var(--space-2) }
@@ -668,7 +780,7 @@
     .opp-item > .opp-quick-bar { grid-column: 2; justify-content: flex-end; background: transparent }
     .opp-item:first-child { border-top: 0 }
     .opp-item:has(details.opp-card[open]) { display: block }
-    .opp-item:hover { background: var(--surface-hover) }
+    .opp-item:hover { background: var(--row-hover) }
     .opp-item[data-selected="1"] {
       background: var(--surface-selected);
       box-shadow: inset var(--accent-bar-w) 0 0 var(--orange);
@@ -834,7 +946,7 @@
       border-bottom: var(--border-w) solid var(--line); min-width: 0;
     }
     .reasons-head {
-      font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .06em;
+      font-family: var(--font-mono); font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .06em;
       color: var(--quiet); padding: var(--space-1) 0 var(--space-2);
     }
     .reasons-row { font-size: var(--fs-sm) }
@@ -1061,7 +1173,7 @@
       .desk { margin-left: 0 }
       .mobile { display: block; flex-shrink: 0 }
       .mobile-mascot { display: inline-flex; flex-shrink: 0 }
-      .mobile-mascot .mascot-svg { width: 24px; height: 16px }
+      .mobile-mascot .mascot-svg { width: 24px; height: auto; aspect-ratio: 100 / 58 }
       .mobile-mascot .mascot-status { font-size: var(--fs-xs) }
       .crumb { display: none }
       header.bar { height: var(--bar-h-mobile); padding: 0 var(--space-2); gap: var(--space-2) }
@@ -1178,26 +1290,33 @@
 
 {% macro main_nav(nav_key, is_integrated) %}
 <nav aria-label="Navegación principal">
+  <div class="rail-nav-cap">Espacio de trabajo</div>
   <div class="nav-group">
     {% if is_integrated %}
-    <a href="/inicio"{% if nav_key == 'inicio' %} aria-current="page"{% endif %}><span class="nav-icon" aria-hidden="true">◈</span>Inicio</a>
-    <a href="/buscar"{% if nav_key == 'explorar' %} aria-current="page"{% endif %}><span class="nav-icon" aria-hidden="true">⌕</span>Explorar</a>
-    <a href="/guardadas"{% if nav_key == 'guardadas' %} aria-current="page"{% endif %}><span class="nav-icon" aria-hidden="true">★</span>Guardadas</a>
-    <a href="/seguimiento"{% if nav_key == 'postulaciones' %} aria-current="page"{% endif %}><span class="nav-icon" aria-hidden="true">≡</span>Postulaciones</a>
-    <a href="/curriculums"{% if nav_key == 'curriculums' %} aria-current="page"{% endif %}><span class="nav-icon" aria-hidden="true">◫</span>Mis CV</a>
-    <a href="/configuracion"{% if nav_key == 'configuracion' %} aria-current="page"{% endif %}><span class="nav-icon" aria-hidden="true">⚙</span>Configuración</a>
+    <a href="/inicio"{% if nav_key == 'inicio' %} aria-current="page"{% endif %}><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h7v8H3zM14 3h7v5h-7zM3 15h7v6H3zM14 12h7v9h-7z"/></svg></span>Inicio</a>
+    <a href="/buscar"{% if nav_key == 'explorar' %} aria-current="page"{% endif %}><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5"/></svg></span>Explorar</a>
+    <a href="/guardadas"{% if nav_key == 'guardadas' %} aria-current="page"{% endif %}><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h14v18l-7-5-7 5z"/></svg></span>Guardadas</a>
+    <a href="/seguimiento"{% if nav_key == 'postulaciones' %} aria-current="page"{% endif %}><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h18v13H3zM8 7V4h8v3M3 12q9 3 18 0M12 12v3"/></svg></span>Postulaciones</a>
+    <a href="/curriculums"{% if nav_key == 'curriculums' %} aria-current="page"{% endif %}><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h6"/></svg></span>Mis CV</a>
     {% else %}
-    <a href="/buscar?section=jobs"{% if active_nav|default('buscar') == 'buscar' %} aria-current="page"{% endif %}><span class="nav-icon" aria-hidden="true">▤</span>Vacantes</a>
-    <a href="/buscar?section=companies"{% if active_nav|default('') == 'companies' %} aria-current="page"{% endif %}><span class="nav-icon" aria-hidden="true">▦</span>Empresas</a>
-    <a href="#fuentes"><span class="nav-icon" aria-hidden="true">⌁</span>Fuentes</a>
+    <a href="/buscar?section=jobs"{% if active_nav|default('buscar') == 'buscar' %} aria-current="page"{% endif %}><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5"/></svg></span>Vacantes</a>
+    <a href="/buscar?section=companies"{% if active_nav|default('') == 'companies' %} aria-current="page"{% endif %}><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18M5 21V7l8-4v18M19 21V11l-6-4M9 9h1M9 13h1M9 17h1"/></svg></span>Empresas</a>
+    {% endif %}
+  </div>
+  <div class="rail-nav-cap">Sistema</div>
+  <div class="nav-group">
+    {% if is_integrated %}
+    <a href="/configuracion"{% if nav_key == 'configuracion' %} aria-current="page"{% endif %}><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h3m4 0h11M3 12h11m4 0h3M3 18h5m4 0h9M6 4h4v4H6zM14 10h4v4h-4zM8 16h4v4H8z"/></svg></span>Configuración</a>
+    {% else %}
+    <a href="#fuentes"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9M17 12a5 5 0 1 1-5-5M12 12l8-8M13 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0"/></svg></span>Fuentes</a>
     {% endif %}
   </div>
 </nav>
 {% endmacro %}
 
 <aside class="rail">
-  <a class="logo" href="{{ '/inicio' if integrated|default(false) else '/buscar' }}">
-    <span class="logo-word">JOB<em>BOT</em></span>
+  <a class="logo" href="{{ '/inicio' if integrated|default(false) else '/buscar' }}" aria-label="Inicio de T.E.R.O">
+    <img src="/static/tero/logo-horizontal.svg" alt="T.E.R.O" class="logo-img" width="176" height="30">
   </a>
   {{ main_nav(_nav, integrated|default(false)) }}
   <div class="rail-foot">
@@ -1211,6 +1330,7 @@
     </div>
     {% endif %}
     <small>■ Confirmación manual antes de enviar</small>
+    <div class="rail-brand" aria-label="INVARIANT"><b>///</b> INVARIANT</div>
   </div>
 </aside>
 
@@ -1218,10 +1338,10 @@
   <header class="bar">
     <details class="mobile"><summary><span aria-hidden="true">≡</span> Menú</summary>{{ main_nav(_nav, integrated|default(false)) }}{% if _current_city %}<div class="mobile-city"><span>Ubicación: {{ _current_city }}</span>{% if integrated|default(false) %}<a href="/configuracion">Cambiar</a>{% endif %}</div>{% endif %}</details>
     <div class="mobile-mascot">{{ job_mascot(state=_mascot_state, status_text=_mascot_label, compact=true) }}</div>
-    <span class="crumb">~ / jobbot / <strong>{% block crumb %}{{ _nav }}{% endblock %}</strong></span>
+    <span class="crumb">T.E.R.O <em>/</em> <strong>{% block crumb %}{{ _nav }}{% endblock %}</strong></span>
     <div class="bar-right">
       {% block bar_status %}
-      <span class="status-dot{% if _warn_list or not _search_ok %} warn{% endif %}">{% if _warn_list or not _search_ok %}▲ <a href="{{ '/fuentes#diagnostico' if integrated|default(false) else '#fuentes' }}">{{ 'Sin lectura' if not _search_ok else (_warn_list|length ~ ' aviso' ~ ('s' if _warn_list|length != 1 else '')) }}</a>{% else %}■ Modo local{% endif %}</span>
+      <span class="status-dot{% if _warn_list or not _search_ok %} warn{% endif %}">{% if _warn_list or not _search_ok %}▲ <a href="{{ '/fuentes#diagnostico' if integrated|default(false) else '#fuentes' }}">{{ 'Sin lectura' if not _search_ok else (_warn_list|length ~ ' aviso' ~ ('s' if _warn_list|length != 1 else '')) }}</a>{% else %}<span class="status-led" aria-hidden="true"></span>Modo local{% endif %}</span>
       {% endblock %}
     </div>
   </header>
@@ -1270,7 +1390,12 @@
       if (box) { event.preventDefault(); box.focus(); box.select(); }
     } else if (event.key === "Escape") {
       const mobile = document.querySelector("details.mobile[open]");
-      if (mobile) { mobile.open = false; return; }
+      if (mobile) {
+        mobile.open = false;
+        const msum = mobile.querySelector("summary");
+        if (msum) { try { msum.focus({ preventScroll: true }); } catch (_err) { msum.focus(); } }
+        return;
+      }
       const focused = document.activeElement;
       const paneMatch = focused && paneState.find((s) => s.root.getAttribute("data-split-active") === "1" && s.pane.contains(focused));
       if (paneMatch) {
@@ -1436,7 +1561,9 @@
     if (vh > 0 && typeof pane.getBoundingClientRect === "function") {
       const rect = pane.getBoundingClientRect();
       if (rect && rect.height > 0) {
-        const stickyTop = 56;
+        const barEl = document.querySelector("header.bar");
+        const barH = barEl && typeof barEl.getBoundingClientRect === "function" ? barEl.getBoundingClientRect().height : 0;
+        const stickyTop = Math.round((barH || 64) + 12);
         const visTop = Math.max(rect.top, stickyTop);
         const visBottom = Math.min(rect.bottom, vh);
         const inViewport = Math.max(0, visBottom - visTop);

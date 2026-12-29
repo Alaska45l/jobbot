@@ -149,14 +149,25 @@ def test_unified_six_destination_shell_and_cit_consistency(tmp_path: Path, monke
             assert _nav_labels(html) == expected_labels, f"Wrong nav on {path}"
             assert "Bandeja CIT" not in html.split("</aside>")[0]
             assert "BANDEJA CIT" not in html.split("</aside>")[0]
+            assert "· T.E.R.O · INVARIANT</title>" in html
+            assert 'rel="icon" type="image/svg+xml" href="/static/tero/isotipo.svg"' in html
+            assert 'src="/static/tero/logo-horizontal.svg"' in html
+            assert 'src="/static/tero/isotipo.svg"' in html
+            assert "///</b> INVARIANT" in html
+            assert "JOB<em>BOT</em>" not in html
+            assert "M5 0h2v1h-2z" not in html
             assert f'href="{active_href}" aria-current="page"' in html, f"{active_href} not active on {path}"
             assert 'class="hero"' not in html
             assert 'class="coast"' not in html
             assert '<em>_</em>' not in html
             assert 'class="mascot-svg"' in html
-            assert "#ff783e" in html and "#84debd" in html
+            assert "#ff783e" in html and "#83d6b0" in html
+            assert "img-src 'self'" in resp.headers["content-security-policy"]
+            assert "font-src 'self'" in resp.headers["content-security-policy"]
             assert "Saltar al contenido" in html
             assert 'class="mobile"' in html
+            assert "Rastreo activo" not in html
+            assert "Pausar rastreo" not in html
 
         # CIT detail preserves controls and structure
         notice = client.get("/avisos/1").text
@@ -305,12 +316,56 @@ def test_standalone_explorar_stays_isolated(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("JOBBOT_DB_PATH", str(tmp_path / "catalog.db"))
     with TestClient(search_web.create_search_app(), base_url=ORIGIN) as client:
         routes = {(r.path, tuple(sorted(r.methods))) for r in client.app.routes}
-        assert routes == {("/", ("GET",)), ("/buscar", ("GET",)), ("/buscar/actualizar", ("POST",))}
+        assert routes == {
+            ("/", ("GET",)),
+            ("/buscar", ("GET",)),
+            ("/buscar/actualizar", ("POST",)),
+            ("/static/{asset_path:path}", ("GET",)),
+        }
         html = client.get("/buscar").text
         assert 'href="/seguimiento"' not in html
         assert 'href="/historial"' not in html
         assert 'href="/avisos/1"' not in html
         assert 'id="fuentes"' in html
+        assert "· T.E.R.O · INVARIANT</title>" in html
+        assert 'src="/static/tero/logo-horizontal.svg"' in html
+
+        # Strict allowlisted T.E.R.O assets work on standalone search with strict CSP & nosniff
+        expected_assets = {
+            "/static/tero/logo-horizontal.svg": "image/svg+xml",
+            "/static/tero/logo-claro.svg": "image/svg+xml",
+            "/static/tero/logo-monocromo.svg": "image/svg+xml",
+            "/static/tero/isotipo.svg": "image/svg+xml",
+            "/static/tero/isotipo-claro.svg": "image/svg+xml",
+            "/static/tero/tero-pixel.svg": "image/svg+xml",
+            "/static/fonts/SpaceGrotesk_700Bold.ttf": "font/ttf",
+            "/static/fonts/IBMPlexSans_400Regular.ttf": "font/ttf",
+            "/static/fonts/IBMPlexSans_700Bold.ttf": "font/ttf",
+            "/static/fonts/DMMono_400Regular.ttf": "font/ttf",
+            "/static/fonts/space-grotesk-OFL.txt": "text/plain",
+            "/static/fonts/ibm-plex-sans-OFL.txt": "text/plain",
+            "/static/fonts/dm-mono-OFL.txt": "text/plain",
+        }
+        for asset_url, mime in expected_assets.items():
+            res = client.get(asset_url)
+            assert res.status_code == 200, asset_url
+            assert res.headers["content-type"].startswith(mime), (asset_url, res.headers["content-type"])
+            assert res.headers["x-content-type-options"] == "nosniff"
+            assert res.headers["cache-control"] == "no-store"
+            assert "default-src 'none'" in res.headers["content-security-policy"]
+            assert "script-src" not in res.headers["content-security-policy"]
+
+        # Reject traversal, backslashes, unknown files, wrong methods, and foreign Host
+        for bad in (
+            "/static/../site.py",
+            "/static/tero/../../site.py",
+            "/static/tero/unknown.svg",
+            "/static/fonts\\DMMono_400Regular.ttf",
+            "/static/",
+        ):
+            assert client.get(bad).status_code == 404, bad
+        assert client.post("/static/tero/isotipo.svg", headers=HEADERS).status_code == 405
+        assert client.get("/static/tero/isotipo.svg", headers={"Host": "evil.example"}).status_code == 400
 
 
 def test_opp_quick_save_version_and_state_guards(tmp_path: Path, monkeypatch):

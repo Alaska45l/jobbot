@@ -36,7 +36,13 @@ jobbot = "jobbot.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-jobbot = ["cv/templates/*.typ", "cit/templates/*.html"]
+jobbot = [
+    "cv/templates/*.typ",
+    "cit/templates/*.html",
+    "cit/static/fonts/*.ttf",
+    "cit/static/fonts/*-OFL.txt",
+    "cit/static/tero/*.svg",
+]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

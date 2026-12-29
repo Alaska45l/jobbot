@@ -85,11 +85,19 @@ def _luminance(color):
         ("disabled-ink", "disabled-bg", 4.5),
         ("focus-ring", "surface-selected-hover", 3),
         ("orange", "surface-selected", 3),
+        ("orange", "active-bg", 4.5),
+        ("orange-hover", "active-hover", 4.5),
         ("orange-hover", "surface-selected-hover", 3),
+        ("mint", "bg", 4.5),
+        ("mint", "surface", 4.5),
+        ("meta", "rail", 4.5),
+        ("meta", "surface", 4.5),
+        ("tero-red", "bg", 4.5),
         ("line-strong", "input", 3),
     ],
 )
 def test_design_token_contrast(stylesheet, foreground, background, minimum):
-    tokens = dict(re.findall(r"--([\w-]+):\s*(#[\da-fA-F]{6});", stylesheet))
+    root_block = re.search(r":root\s*\{([^}]*)\}", stylesheet)[1]
+    tokens = dict(re.findall(r"--([\w-]+):\s*(#[\da-fA-F]{6});", root_block))
     low, high = sorted((_luminance(tokens[foreground]), _luminance(tokens[background])))
     assert (high + 0.05) / (low + 0.05) >= minimum

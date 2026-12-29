@@ -72,7 +72,7 @@ from jobbot.cit.store import MOVE_SECTIONS, Conflict, DiscardDecision, Store
 from jobbot.cv.builder import CVCompilationError, compilar_cv_dinamico
 from jobbot.cv.importer import CVImportError, MAX_DOCX_BYTES, MAX_PDF_BYTES, import_cv, pdf_page_count
 from jobbot.cv.local_catalog import CatalogError, LocalCatalog, is_local_cv
-from jobbot.cv.manager import MAX_PHOTO_BYTES, ManagerError, ProfileManager, VersionConflict, detect_photo_ext
+from jobbot.cv.manager import MAX_PHOTO_BYTES, ManagerError, ProfileManager, VersionConflict, validate_photo_bytes
 from jobbot.cv.profiles import (
     CONTACT, DEFAULT_SECTIONS, PROFILE_ALIASES, PROFILES, perfil_configurado, validate_candidate_payload,
 )
@@ -194,10 +194,11 @@ async def _parse_cv_photo_multipart(request: Request, csrf_token: str) -> dict:
     if accion == "subir":
         if not photo_bytes:
             raise _ImportRequestError(422, "Elegí una imagen PNG, JPG o WebP.")
-        if len(photo_bytes) > MAX_PHOTO_BYTES:
-            raise _ImportRequestError(413, "La foto supera el límite máximo de 2 MiB.")
-        if detect_photo_ext(photo_bytes) is None:
-            raise _ImportRequestError(422, "La foto debe ser una imagen PNG, JPG o WebP válida.")
+        try:
+            validate_photo_bytes(photo_bytes)
+        except ManagerError as exc:
+            status = 413 if "2 MiB" in str(exc) else 422
+            raise _ImportRequestError(status, str(exc)) from None
     return {
         "profile_id": fields.get("profile_id", ""),
         "expected_version": fields.get("expected_version", ""),

@@ -32,19 +32,22 @@ _PNG_1X1 = base64.b64decode(
 )
 
 
-def _webp_bytes() -> bytes:
-    """Minimal syntactically valid RIFF/WEBP header for magic-bytes tests."""
-    vp8x = b"VP8X" + struct.pack("<I", 10) + b"\x00" * 10
-    body = b"WEBP" + vp8x
-    return b"RIFF" + struct.pack("<I", len(body)) + body
+def _webp_bytes(width: int = 8, height: int = 8, color=(32, 96, 160)) -> bytes:
+    """Real valid WebP encoded via Pillow."""
+    from io import BytesIO
+    from PIL import Image
+
+    buf = BytesIO()
+    Image.new("RGB", (width, height), color).save(buf, format="WEBP")
+    return buf.getvalue()
 
 
-def _make_png(width: int = 8, height: int = 8) -> bytes:
+def _make_png(width: int = 8, height: int = 8, rgb: bytes = b"\x20\x60\xa0") -> bytes:
     def chunk(tag: bytes, data: bytes) -> bytes:
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
 
     ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    raw = b"".join(b"\x00" + b"\x20\x60\xa0" * width for _ in range(height))
+    raw = b"".join(b"\x00" + rgb * width for _ in range(height))
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
 
 
@@ -183,12 +186,14 @@ def test_manager_private_photo_lifecycle_and_builder_isolation(tmp_path: Path, m
     with pytest.raises(ManagerError, match="PNG, JPG o WebP"):
         mgr.set_profile_photo(pid, b"not-an-image", expected_version=created["store_version"])
 
-    # Store real PNG photo and verify private permissions.
+    # Store real PNG photo and verify content-addressed file with private permissions.
+    import hashlib
     png_data = _make_png(12, 12)
+    png_sha = hashlib.sha256(png_data).hexdigest()
     with_photo = mgr.set_profile_photo(pid, png_data, expected_version=created["store_version"])
     assert with_photo["photo"]["ext"] == "png"
     assert with_photo["photo"]["size"] == len(png_data)
-    photo_file = mgr._photos_dir() / f"{pid}.png"
+    photo_file = mgr._photos_dir() / f"{pid}.{png_sha}.png"
     assert stat.S_IMODE(mgr._photos_dir().stat().st_mode) == 0o700
     assert stat.S_IMODE(photo_file.stat().st_mode) == 0o600
 
@@ -203,21 +208,134 @@ def test_manager_private_photo_lifecycle_and_builder_isolation(tmp_path: Path, m
     # Duplicate copies its own independent private photo file.
     dup = mgr.duplicate_profile(pid, "CV Foto Copia", expected_version=with_photo["store_version"])
     assert dup["photo"] == with_photo["photo"]
-    dup_file = mgr._photos_dir() / f"{dup['id']}.png"
+    dup_file = mgr._photos_dir() / f"{dup['id']}.{png_sha}.png"
     assert dup_file.is_file() and dup_file != photo_file
 
-    # Replace with WebP removes previous .png file.
+    # Replace with WebP removes previous hashed .png file.
     webp = _webp_bytes()
+    webp_sha = hashlib.sha256(webp).hexdigest()
     replaced = mgr.set_profile_photo(pid, webp, expected_version=dup["store_version"])
     assert replaced["photo"]["ext"] == "webp"
     assert not photo_file.exists()
-    assert (mgr._photos_dir() / f"{pid}.webp").is_file()
+    assert (mgr._photos_dir() / f"{pid}.{webp_sha}.webp").is_file()
 
     # Removing photo deletes metadata and file; duplicate keeps its own copy intact.
     removed = mgr.remove_profile_photo(pid, expected_version=replaced["store_version"])
     assert "photo" not in removed
-    assert not (mgr._photos_dir() / f"{pid}.webp").exists()
+    assert not (mgr._photos_dir() / f"{pid}.{webp_sha}.webp").exists()
     assert dup_file.is_file()
+
+
+def test_photo_failed_replace_preserves_previous_and_concurrent_cleanup(tmp_path: Path, monkeypatch):
+    import hashlib
+    import threading
+
+    mgr = ProfileManager(tmp_path / "private" / "profiles.json")
+    mgr2 = ProfileManager(tmp_path / "private" / "profiles.json")
+    contact = {
+        "nombre": "Foto Segura",
+        "ubicacion": "",
+        "email": "segura@example.com",
+        "telefono": "",
+        "portfolio": "",
+        "github": "",
+    }
+    created = mgr.create_profile(
+        "CV Foto Segura",
+        {"code": "CV_IT_QA", "title": "QA Tester Junior", "show_photo": True},
+        expected_version=0,
+        independent_contact=contact,
+    )
+    pid = created["id"]
+    png_a = _make_png(8, 8, rgb=b"\x10\x20\x30")
+    png_b = _make_png(8, 8, rgb=b"\xaa\x22\x44")
+    webp_b = _webp_bytes(color=(10, 120, 40))
+    png_c = _make_png(8, 8, rgb=b"\x01\xfe\x80")
+
+    sha_a = hashlib.sha256(png_a).hexdigest()
+    sha_b = hashlib.sha256(png_b).hexdigest()
+    sha_c = hashlib.sha256(png_c).hexdigest()
+
+    saved_a = mgr.set_profile_photo(pid, png_a, expected_version=created["store_version"])
+    assert mgr.get_profile_photo(pid) == (png_a, "png")
+
+    # (1) Reproduce SOL's bug: fail _write_unlocked while replacing PNG A with PNG B.
+    real_write = mgr._write_unlocked
+
+    def fail_write(state):
+        raise ManagerError("Fallo simulado al escribir JSON.")
+
+    monkeypatch.setattr(mgr, "_write_unlocked", fail_write)
+    with pytest.raises(ManagerError, match="Fallo simulado"):
+        mgr.set_profile_photo(pid, png_b, expected_version=saved_a["store_version"])
+    monkeypatch.setattr(mgr, "_write_unlocked", real_write)
+
+    assert mgr.get_profile(pid)["photo"]["sha256"] == sha_a
+    assert mgr.get_profile_photo(pid) == (png_a, "png")
+    assert not (mgr._photos_dir() / f"{pid}.{sha_b}.png").exists()
+
+    # (2) Legacy <profile_id>.<ext> file written by d665d18 stays readable and is cleaned on replace.
+    legacy_path = mgr._photos_dir() / f"{pid}.png"
+    (mgr._photos_dir() / f"{pid}.{sha_a}.png").replace(legacy_path)
+    assert mgr.get_profile_photo(pid) == (png_a, "png")
+
+    # (3) A.png -> B.webp -> C.png across two manager instances keeps C intact under lock cleanup.
+    ver_after_b = mgr.set_profile_photo(pid, webp_b, expected_version=saved_a["store_version"])["store_version"]
+    assert not legacy_path.exists()
+    errors: list[Exception] = []
+
+    def write_c():
+        try:
+            mgr2.set_profile_photo(pid, png_c, expected_version=ver_after_b)
+        except Exception as exc:
+            errors.append(exc)
+
+    def stale_a():
+        try:
+            mgr.set_profile_photo(pid, png_a, expected_version=saved_a["store_version"])
+        except Exception as exc:
+            errors.append(exc)
+
+    t1 = threading.Thread(target=write_c)
+    t2 = threading.Thread(target=stale_a)
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+    assert any(isinstance(e, cv_manager_mod.VersionConflict) for e in errors)
+    assert mgr.get_profile(pid)["photo"]["sha256"] == sha_c
+    assert mgr.get_profile_photo(pid) == (png_c, "png")
+    assert (mgr._photos_dir() / f"{pid}.{sha_c}.png").is_file()
+
+
+def test_corrupt_truncated_and_oversized_pixel_photo_rejected(tmp_path: Path, monkeypatch):
+    mgr = ProfileManager(tmp_path / "private" / "profiles.json")
+    contact = {
+        "nombre": "Imagen Mala",
+        "ubicacion": "",
+        "email": "mala@example.com",
+        "telefono": "",
+        "portfolio": "",
+        "github": "",
+    }
+    created = mgr.create_profile(
+        "CV Imagen",
+        {"code": "CV_IT_QA", "title": "QA Tester Junior", "show_photo": True},
+        expected_version=0,
+        independent_contact=contact,
+    )
+    pid = created["id"]
+
+    # Valid PNG signature, truncated body must be rejected by Pillow decode.
+    truncated_png = _make_png(24, 24)[:40]
+    assert truncated_png.startswith(b"\x89PNG\r\n\x1a\n")
+    with pytest.raises(ManagerError, match="dañada|truncada|inválida"):
+        mgr.set_profile_photo(pid, truncated_png, expected_version=created["store_version"])
+
+    # Exceeding pixel cap must be rejected before full decode.
+    monkeypatch.setattr(cv_manager_mod, "MAX_PHOTO_PIXELS", 16)
+    with pytest.raises(ManagerError, match="píxeles"):
+        mgr.set_profile_photo(pid, _make_png(8, 8), expected_version=created["store_version"])
 
 
 @pytest.mark.skipif(not TYPST_OK or not PDFTOTEXT_OK, reason="Requires Typst and pdftotext")
@@ -291,6 +409,8 @@ def test_editor_sections_order_photo_conflict_and_smtp_invalidation(tmp_path: Pa
         assert edit_page.status_code == 200
         assert "data-saved-rev-note" in edit_page.text
         assert "data-dirty-badge" in edit_page.text
+        assert "data-photo-form" in edit_page.text
+        assert "data-photo-dirty-msg" in edit_page.text
         assert "v1" in edit_page.text
 
         # Non-loopback photo upload is rejected (403).

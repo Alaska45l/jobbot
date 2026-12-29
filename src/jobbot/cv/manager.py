@@ -13,6 +13,7 @@ from copy import deepcopy
 from dataclasses import asdict
 import fcntl
 import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -29,7 +30,9 @@ _SCHEMA_VERSION = 1
 _MAX_STORE_BYTES = 4_000_000
 _MAX_RECORDS = 100
 MAX_PHOTO_BYTES = 2 * 1024 * 1024
+MAX_PHOTO_PIXELS = 16_000_000
 _PHOTO_EXTS = frozenset({"png", "jpg", "webp"})
+_PHOTO_FORMAT_BY_EXT = {"png": "PNG", "jpg": "JPEG", "webp": "WEBP"}
 _PHOTO_KEYS = frozenset({"ext", "sha256", "size"})
 _CONTACT_FIELDS = ("nombre", "ubicacion", "email", "telefono", "portfolio", "github")
 _SOURCE_KINDS = frozenset({"pdf", "docx", "local_catalog"})
@@ -131,6 +134,35 @@ def detect_photo_ext(data: bytes) -> str | None:
     if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "webp"
     return None
+
+
+def validate_photo_bytes(data: bytes) -> str:
+    """Validate bounded image bytes by magic signature, pixel cap and full Pillow decode."""
+    if not isinstance(data, bytes) or not data:
+        raise ManagerError("Elegí una imagen PNG, JPG o WebP válida.")
+    if len(data) > MAX_PHOTO_BYTES:
+        raise ManagerError("La foto supera el límite máximo de 2 MiB.")
+    ext = detect_photo_ext(data)
+    if ext is None:
+        raise ManagerError("La foto debe ser una imagen PNG, JPG o WebP válida.")
+    from PIL import Image, UnidentifiedImageError
+
+    expected_format = _PHOTO_FORMAT_BY_EXT[ext]
+    try:
+        with Image.open(BytesIO(data)) as img:
+            if (img.format or "").upper() != expected_format:
+                raise ManagerError("La foto debe ser una imagen PNG, JPG o WebP válida.")
+            width, height = img.size
+            if width < 1 or height < 1 or width * height > MAX_PHOTO_PIXELS:
+                raise ManagerError("La foto supera el límite permitido de píxeles.")
+            img.load()
+    except ManagerError:
+        raise
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning):
+        raise ManagerError("La foto supera el límite permitido de píxeles.") from None
+    except (UnidentifiedImageError, OSError, SyntaxError, ValueError):
+        raise ManagerError("La foto está dañada, truncada o no es una imagen válida.") from None
+    return ext
 
 
 def _is_hex_sha256(value: object) -> bool:
@@ -349,7 +381,7 @@ class ProfileManager:
                 raise VersionConflict("El CV cambió. Volvé a preparar el correo.")
             yield
 
-    def _change(self, expected_version: int, callback):
+    def _change(self, expected_version: int, callback, *, after_commit=None):
         if type(expected_version) is not int or expected_version < 0:
             raise ManagerError("La versión del editor es inválida.")
         with self._writer_lock():
@@ -360,6 +392,8 @@ class ProfileManager:
             if changed:
                 state["version"] += 1
                 self._write_unlocked(state)
+                if after_commit is not None:
+                    after_commit(state)
             return deepcopy(result), state["version"]
 
     def set_shared_contact(self, contact: dict, *, expected_version: int) -> dict:
@@ -451,10 +485,15 @@ class ProfileManager:
             raise ManagerError("Identificador de CV inválido para la foto.")
         return profile_id
 
-    def _photo_path(self, profile_id: str, ext: str) -> Path:
+    def _photo_path(self, profile_id: str, ext: str, sha256: str | None = None) -> Path:
         if ext not in _PHOTO_EXTS:
             raise ManagerError("Formato de foto no compatible.")
-        return self._photos_dir() / f"{self._safe_photo_id(profile_id)}.{ext}"
+        safe_id = self._safe_photo_id(profile_id)
+        if sha256 is not None:
+            if not _is_hex_sha256(sha256):
+                raise ManagerError("Huella de foto inválida.")
+            return self._photos_dir() / f"{safe_id}.{sha256}.{ext}"
+        return self._photos_dir() / f"{safe_id}.{ext}"
 
     def _check_photos_dir(self, *, create: bool) -> None:
         photos_dir = self._photos_dir()
@@ -467,10 +506,17 @@ class ProfileManager:
         if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode) or not _private_mode(info.st_mode):
             raise ManagerError("El directorio privado de fotos debe tener permisos seguros.")
 
-    def _write_photo_unlocked(self, profile_id: str, ext: str, data: bytes) -> None:
+    def _write_photo_unlocked(self, profile_id: str, ext: str, sha256: str, data: bytes) -> Path:
         self._check_directory(create=True)
         self._check_photos_dir(create=True)
-        target = self._photo_path(profile_id, ext)
+        target = self._photo_path(profile_id, ext, sha256)
+        if target.is_file() and not target.is_symlink():
+            try:
+                existing = target.read_bytes()
+                if len(existing) == len(data) and hashlib.sha256(existing).hexdigest() == sha256:
+                    return target
+            except OSError:
+                pass
         descriptor, temp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
         try:
             os.fchmod(descriptor, 0o600)
@@ -490,6 +536,7 @@ class ProfileManager:
             except FileNotFoundError:
                 pass
             raise ManagerError("No se pudo guardar la foto privada del CV.") from exc
+        return target
 
     def _read_photo_unlocked(self, record: dict) -> tuple[bytes, str] | None:
         photo_meta = record.get("photo")
@@ -499,13 +546,22 @@ class ProfileManager:
         if not self._photos_dir().exists():
             return None
         self._check_photos_dir(create=False)
-        target = self._photo_path(record["id"], meta["ext"])
-        try:
-            descriptor = os.open(target, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        except FileNotFoundError:
+        candidates = (
+            self._photo_path(record["id"], meta["ext"], meta["sha256"]),
+            # Backwards compatibility with legacy <profile_id>.<ext> files written by d665d18.
+            self._photo_path(record["id"], meta["ext"]),
+        )
+        descriptor = None
+        for target in candidates:
+            try:
+                descriptor = os.open(target, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+                break
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise ManagerError("No se pudo leer la foto privada del CV.") from exc
+        if descriptor is None:
             return None
-        except OSError as exc:
-            raise ManagerError("No se pudo leer la foto privada del CV.") from exc
         try:
             info = os.fstat(descriptor)
             if not stat.S_ISREG(info.st_mode) or not _private_mode(info.st_mode):
@@ -518,67 +574,98 @@ class ProfileManager:
             raise ManagerError("La foto privada del CV no coincide con su huella registrada.")
         return raw, meta["ext"]
 
-    def _remove_photo_file(self, profile_id: str, ext: str) -> None:
-        if not self._photos_dir().exists():
+    def _cleanup_unreferenced_photos_unlocked(self, state: dict, profile_id: str) -> None:
+        """Delete stale photo files for ``profile_id`` while holding ``_writer_lock``."""
+        photos_dir = self._photos_dir()
+        if not photos_dir.is_dir() or photos_dir.is_symlink():
             return
-        try:
-            self._photo_path(profile_id, ext).unlink(missing_ok=True)
-        except OSError:
-            pass
+        safe_id = self._safe_photo_id(profile_id)
+        keep_names: set[str] = set()
+        for rec in state["profiles"]:
+            if rec.get("id") != safe_id:
+                continue
+            meta = rec.get("photo")
+            if isinstance(meta, dict):
+                ext = meta.get("ext")
+                sha = meta.get("sha256")
+                if ext in _PHOTO_EXTS and _is_hex_sha256(sha):
+                    keep_names.add(f"{safe_id}.{sha}.{ext}")
+                    # Keep legacy filename only if no content-addressed file exists for this hash.
+                    if not (photos_dir / f"{safe_id}.{sha}.{ext}").is_file():
+                        keep_names.add(f"{safe_id}.{ext}")
+        for entry in photos_dir.iterdir():
+            name = entry.name
+            if name in keep_names:
+                continue
+            is_legacy = any(name == f"{safe_id}.{ext}" for ext in _PHOTO_EXTS)
+            is_hashed = (
+                name.startswith(f"{safe_id}.")
+                and len(parts := name[len(safe_id) + 1:].split(".")) == 2
+                and _is_hex_sha256(parts[0])
+                and parts[1] in _PHOTO_EXTS
+            )
+            if is_legacy or is_hashed:
+                try:
+                    entry.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def set_profile_photo(self, profile_id: str, data: bytes, *, expected_version: int) -> dict:
         """Store or replace a private raster photo for one managed CV profile."""
-        if not isinstance(data, bytes) or not data:
-            raise ManagerError("Elegí una imagen PNG, JPG o WebP válida.")
-        if len(data) > MAX_PHOTO_BYTES:
-            raise ManagerError("La foto supera el límite máximo de 2 MiB.")
-        ext = detect_photo_ext(data)
-        if ext is None:
-            raise ManagerError("La foto debe ser una imagen PNG, JPG o WebP válida.")
+        ext = validate_photo_bytes(data)
         digest = hashlib.sha256(data).hexdigest()
         meta = {"ext": ext, "sha256": digest, "size": len(data)}
-        old_ext: str | None = None
+        written_new: Path | None = None
+        previous_meta: dict | None = None
 
         def apply(state):
-            nonlocal old_ext
+            nonlocal written_new, previous_meta
             record = self._find(state, profile_id)
             if record["archived"]:
                 raise ManagerError("No se puede cambiar la foto de un CV archivado.")
             previous = record.get("photo")
             if isinstance(previous, dict) and previous == meta:
                 return False, record
-            self._write_photo_unlocked(profile_id, ext, data)
-            if isinstance(previous, dict) and previous.get("ext") != ext:
-                old_ext = previous.get("ext")
+            previous_meta = deepcopy(previous) if isinstance(previous, dict) else None
+            target = self._photo_path(profile_id, ext, digest)
+            if not target.exists():
+                written_new = self._write_photo_unlocked(profile_id, ext, digest, data)
             record["photo"] = meta
             record["version"] += 1
             return True, record
 
-        result, version = self._change(expected_version, apply)
-        if old_ext in _PHOTO_EXTS:
-            self._remove_photo_file(profile_id, old_ext)
+        def after_commit(state):
+            self._cleanup_unreferenced_photos_unlocked(state, profile_id)
+
+        try:
+            result, version = self._change(expected_version, apply, after_commit=after_commit)
+        except Exception:
+            if written_new is not None and (
+                previous_meta is None or self._photo_path(profile_id, previous_meta["ext"], previous_meta["sha256"]) != written_new
+            ):
+                try:
+                    written_new.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
         return {**result, "store_version": version}
 
     def remove_profile_photo(self, profile_id: str, *, expected_version: int) -> dict:
-        """Remove a profile's private photo metadata and delete its local file."""
-        removed_ext: str | None = None
-
+        """Remove a profile's private photo metadata and delete its unreferenced files."""
         def apply(state):
-            nonlocal removed_ext
             record = self._find(state, profile_id)
             if record["archived"]:
                 raise ManagerError("No se puede quitar la foto de un CV archivado.")
             previous = record.pop("photo", None)
             if previous is None:
                 return False, record
-            if isinstance(previous, dict):
-                removed_ext = previous.get("ext")
             record["version"] += 1
             return True, record
 
-        result, version = self._change(expected_version, apply)
-        if removed_ext in _PHOTO_EXTS:
-            self._remove_photo_file(profile_id, removed_ext)
+        def after_commit(state):
+            self._cleanup_unreferenced_photos_unlocked(state, profile_id)
+
+        result, version = self._change(expected_version, apply, after_commit=after_commit)
         return {**result, "store_version": version}
 
     def get_profile_photo(self, profile_id: str) -> tuple[bytes, str] | None:
@@ -607,7 +694,7 @@ class ProfileManager:
                 loaded = self._read_photo_unlocked(original)
                 if loaded is not None:
                     raw_photo, photo_ext = loaded
-                    self._write_photo_unlocked(new_id, photo_ext, raw_photo)
+                    self._write_photo_unlocked(new_id, photo_ext, original["photo"]["sha256"], raw_photo)
                     copy_record["photo"] = deepcopy(original["photo"])
             state["profiles"].append(copy_record)
             return True, copy_record

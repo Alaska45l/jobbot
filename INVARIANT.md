@@ -179,3 +179,5 @@ Objetivo diario en Mar del Plata. Primero buscar, explicar compatibilidad, guard
 - [ ] EN CURSO P1 · A08–A10. Encuadre del tero, Estado y concordancia de indicadores con listas. Conservar la cohorte de nuevas de hoy y explicitar «De las nuevas, guardadas».
 - [ ] AUTORIZADA P2 · A11–A12. Aislamiento de caché, coherencia de ejecución y versión, revisión independiente y suite completa sobre el mismo commit final. Registrar límites visuales.
 - [x] A10 · ASTRA repitió tests/test_search.py y tests/test_visual311.py en 7ffbe84. 48 aprobadas y un aviso de Starlette. Quedan A08 y A09 a cargo de HELIUM y la revisión visual independiente.
+- [x] A11 y versionado de A12 · SOL entregó e339305 y 285e2e7 e informó 72 pruebas dirigidas aprobadas en copia aislada con un aviso de Starlette. ASTRA verificó 3.3.1 en paquete, módulo y lanzador y git diff --check entre 9bc9fad y 285e2e7.
+- [ ] EN CURSO · HELIUM mantiene la edición exclusiva de A08–A09. LUNA valida con datos sintéticos y registra la revisión observada. CARBON debe ejecutar la suite completa sobre el commit integrado que incluya A08–A09.

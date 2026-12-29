@@ -174,6 +174,7 @@ Objetivo diario en Mar del Plata. Primero buscar, explicar compatibilidad, guard
 - [x] ASTRA verificó la base local 8c2d924. Las 484 pruebas documentadas corresponden a 228116a. Se reabre la validación de 3.3.
 - [ ] EN CURSO P0 · A01–A05. Diagnóstico por fuente y etapa, actualización efectiva, aislamiento de errores CIT, títulos útiles y navegación PDF multipágina.
 - [x] P0 · SOL implementó A01–A04 en `cbe54b0`. 130 pruebas dirigidas aprobadas. El POST de Inicio vuelve al panel con CAUSAS abierto. CIT conservó dos imágenes válidas de tres ante una falla intermedia y recuperó el tercer aviso sin duplicados. El segundo ciclo ejecutó OCR en las tres imágenes, incluidas las dos ya leídas. ATICMA sin sitios registró una empresa importada y cero vacantes frescas. Web siguió consultando el sitio manual cuando falló el descubrimiento.
-- [ ] EN CURSO P0 · HELIUM tiene A05 en cola nativa. Quedan la revisión independiente de CAUSAS, la validación de PDF con el diagnóstico de Poppler de la auditoría y la suite sobre el commit integrado.
-- [ ] AUTORIZADA P1 · A06–A10. Identidad y creación de CV, encuadre T.E.R.O, Estado y correspondencia entre indicadores y listas.
+- [x] Implementación A05–A07 de HELIUM integrada en d28de24, f220f81 y 3bb8240. ASTRA repitió las 18 regresiones específicas sobre 3bb8240, todas aprobadas con un aviso de Starlette. La advertencia exacta de Poppler se simuló.
+- [ ] EN CURSO · Validación independiente de CAUSAS, paginación, vista previa demorada, identidad de originales, color y foto de borrador.
+- [ ] EN CURSO P1 · A08–A10. Encuadre del tero, Estado y concordancia de indicadores con listas. Conservar la cohorte de nuevas de hoy y explicitar «De las nuevas, guardadas».
 - [ ] AUTORIZADA P2 · A11–A12. Aislamiento de caché, coherencia de ejecución y versión, revisión independiente y suite completa sobre el mismo commit final. Registrar límites visuales.

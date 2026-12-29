@@ -193,3 +193,8 @@ Objetivo diario en Mar del Plata. Primero buscar, explicar compatibilidad, guard
 - [x] CARBON aprobó el cambio sin defectos abiertos. Dos notas informativas sobre variantes de escritura y capitalización en CIT (.tmp/carbon-p3-6042277/dictamen.md).
 - [x] LUNA verificó 6042277 con 585 pruebas aprobadas, cero fallos y un aviso de Starlette. ASTRA cotejó el SHA-256 del archivo probado y el código de salida 0 (.tmp/luna-p3-6042277/run-meta.txt y suite.log).
 - [ ] BLOQUEADA · Verificación de zoom nativo al 200 % y tacto físico por falta de acceso a esas funciones en el entorno actual.
+
+### 2026-12-29 · Auditoría real local 3.3.1
+- [x] ASTRA auditó f19b582 en copias efímeras de las bases locales. Dos hallazgos P2 en CIT y ranking comercial. Evidencia local en .tmp/auditoria-real-FEckmPNN/informe.md. Sin cambios de producto ni de datos originales.
+- [ ] P2 · Revisar fragmentos OCR de CIT que reciben puntaje y la discrepancia singular/plural en compatibilidad comercial. Pendientes de corrección.
+- [ ] Validación real de Web y ATICMA pendiente por ausencia de registros locales.

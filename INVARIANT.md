@@ -139,3 +139,6 @@ Objetivo diario en Mar del Plata. Primero buscar, explicar compatibilidad, guard
 - [x] P1-A · Implementación sintética ba93ef2 y 879a9ab. ASTRA verificó las 9 pruebas de importación y diff limpio. SOL informó 459 pruebas totales. En la copia de 12 CV, tras dos confirmaciones quedaron 8 vinculados, 3 por revisar y 1 sin texto. No se validaron ni migraron CV reales.
 - [ ] EN CURSO P0 · ASTRA comprobó Inicio, Barista de Café Sintético y acceso a Preparar en Browser sobre una copia local aislada de 879a9ab. PDF de prueba de dos páginas y transporte simulado. Falta revisión visual independiente.
 - [ ] EN CURSO P1-B · Editor de Mis CV con vista previa Typst en vivo, separado de la copia de validación P0.
+- [x] P0 · LUNA entregó cuatro capturas sintéticas de 879a9ab a 1280 × 720. ASTRA cotejó la primera página en las tres vistas y el PDF abierto. Las seis entradas llegaron a Preparar según LUNA. Falta verificar descarga completa y los cinco anchos.
+- [x] P1-B · Implementación local hasta a4a128e. SOL informó 464 pruebas en 7eb22ec y 63 focalizadas en a4a128e. ASTRA verificó diff limpio y estado de previsualización actualizado en marco de 390 px con Typst sintético.
+- [ ] EN CURSO P0 y P1-B · Validar los cinco anchos en copia aislada de a4a128e. Distinguir geometría de marcos de prueba, interacción real y descarga a archivo.

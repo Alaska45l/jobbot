@@ -169,3 +169,9 @@ Objetivo diario en Mar del Plata. Primero buscar, explicar compatibilidad, guard
 - [x] P3 · cfe437b. ASTRA verificó que se leen los 100 archivos de imagen de .tmp/tero-luna-cfe437b/ y cotejó las cuatro capturas de favorita, Inicio, ficha, Mis CV y Preparar por muestreo. LUNA registró nueve vistas en siete anchos CSS sin desborde horizontal, teclado y filas de 89 a 73 px. A 320 px Mis CV requiere dos capturas.
 - [x] 29/12 · Entrega funcional local P2-B y auditoría P3 en [ENTREGA-TERO-3.3.md](ENTREGA-TERO-3.3.md). Las anotaciones anteriores documentan etapas. P0 y P1 con evidencia sintética. Preparar y borrador CIT comparten keywords_for_profile en web.py y application.py según revisión estática. P2-A asistido sin abrir chat. Sin defectos abiertos de la auditoría de CARBON.
 - [ ] BLOQUEADA · Verificación de zoom nativo al 200 % y tacto físico por capacidades del entorno. La ampliación del visor A4 es independiente. No repetir pruebas de marcos CSS para suplirlas.
+
+## 3.3.1 · Estabilización funcional · 29/12/2026
+- [x] ASTRA verificó la base local 8c2d924. Las 484 pruebas documentadas corresponden a 228116a. Se reabre la validación de 3.3.
+- [ ] EN CURSO P0 · A01–A05. Diagnóstico por fuente y etapa, actualización efectiva, aislamiento de errores CIT, títulos útiles y navegación PDF multipágina.
+- [ ] AUTORIZADA P1 · A06–A10. Identidad y creación de CV, encuadre T.E.R.O, Estado y correspondencia entre indicadores y listas.
+- [ ] AUTORIZADA P2 · A11–A12. Aislamiento de caché, coherencia de ejecución y versión, revisión independiente y suite completa sobre el mismo commit final. Registrar límites visuales.

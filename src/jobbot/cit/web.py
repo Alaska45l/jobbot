@@ -91,6 +91,50 @@ _MAX_PHOTO_REQUEST_BYTES = MAX_PHOTO_BYTES + 64 * 1024
 _MAX_IMPORT_PARTS = 8
 _BOUNDARY_RE = re.compile(rb"^[A-Za-z0-9'()+_,-./:=? ]{1,70}$")
 _DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+_CV_DEFAULT_ACCENT = "#234B72"
+_CV_ACCENT_SWATCHES = (
+    ("#234B72", "Azul petróleo"),
+    ("#1F5C4A", "Verde pino"),
+    ("#7A2E3A", "Bordó"),
+    ("#333A42", "Grafito"),
+    ("#8C5A1E", "Ocre"),
+    ("#39407A", "Índigo"),
+)
+_PHOTO_MIME_BY_EXT = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
+_PHOTO_FORMAT_BY_EXT = {"png": "PNG", "jpg": "JPEG", "webp": "WEBP"}
+_PHOTO_FRAMINGS = frozenset({"original", "arriba", "centro", "abajo"})
+
+
+def _apply_photo_framing(data: bytes, ext: str, framing: str) -> tuple[bytes, str]:
+    """Validate photo bytes and optionally crop to square anchored vertically."""
+    framing = (framing or "original").strip().lower()
+    if framing not in _PHOTO_FRAMINGS:
+        raise _ImportRequestError(422, "El encuadre vertical seleccionado no es válido.")
+    if framing == "original":
+        return data, ext
+    from io import BytesIO
+    from PIL import Image
+
+    with Image.open(BytesIO(data)) as img:
+        width, height = img.size
+        side = min(width, height)
+        if width == height:
+            return data, ext
+        left = (width - side) // 2
+        if framing == "arriba":
+            top = 0
+        elif framing == "abajo":
+            top = height - side
+        else:
+            top = (height - side) // 2
+        cropped = img.crop((left, top, left + side, top + side))
+        if ext == "jpg" and cropped.mode not in ("RGB", "L"):
+            cropped = cropped.convert("RGB")
+        buf = BytesIO()
+        cropped.save(buf, format=_PHOTO_FORMAT_BY_EXT[ext])
+        out = buf.getvalue()
+    new_ext = validate_photo_bytes(out)
+    return out, new_ext
 
 
 class _ImportRequestError(ValueError):
@@ -175,7 +219,7 @@ async def _parse_cv_photo_multipart(request: Request, csrf_token: str) -> dict:
             if photo_bytes is not None:
                 raise _ImportRequestError(422, "Subí una sola foto por vez.")
             photo_bytes = payload
-        elif field_name in ("csrf", "profile_id", "expected_version", "accion"):
+        elif field_name in ("csrf", "profile_id", "expected_version", "accion", "draft_photo_token", "encuadre"):
             if field_name in fields:
                 raise _ImportRequestError(400, "Campo duplicado.")
             try:
@@ -192,6 +236,9 @@ async def _parse_cv_photo_multipart(request: Request, csrf_token: str) -> dict:
     accion = fields.get("accion", "subir")
     if accion not in ("subir", "quitar"):
         raise _ImportRequestError(422, "Acción de foto inválida.")
+    framing = (fields.get("encuadre", "original") or "original").strip().lower()
+    if framing not in _PHOTO_FRAMINGS:
+        raise _ImportRequestError(422, "El encuadre vertical seleccionado no es válido.")
     if accion == "subir":
         if not photo_bytes:
             raise _ImportRequestError(422, "Elegí una imagen PNG, JPG o WebP.")
@@ -204,6 +251,8 @@ async def _parse_cv_photo_multipart(request: Request, csrf_token: str) -> dict:
         "profile_id": fields.get("profile_id", ""),
         "expected_version": fields.get("expected_version", ""),
         "accion": accion,
+        "draft_photo_token": fields.get("draft_photo_token", ""),
+        "encuadre": framing,
         "photo_bytes": photo_bytes or b"",
     }
 
@@ -596,6 +645,8 @@ def _cv_form_from_fields(fields: dict[str, list[str]]) -> dict:
         "sections": [s for s in fields.get("sections", []) if s in allowed_sections],
         "sections_order": _ordered_section_keys(order_list) if order_list else [],
         "photo_meta": None,
+        "draft_photo_token": val("draft_photo_token"),
+        "draft_photo_removed": checked("draft_photo_removed"),
         "show_portfolio": checked("show_portfolio"),
         "show_github": checked("show_github"),
         "show_photo": checked("show_photo"),
@@ -1020,6 +1071,54 @@ def create_app(
 
     def cv_catalog(*, preserve_ref: str = ""):
         return _build_cv_catalog(cv_manager, preserve_ref=preserve_ref, local_catalog=local_catalog)
+
+    # Short-lived, bounded cache for unsaved draft photos (never written to disk until saved).
+    _draft_photos: OrderedDict[str, dict] = OrderedDict()
+    _draft_photos_lock = threading.Lock()
+    _DRAFT_PHOTO_CACHE_MAX = 8
+    _DRAFT_PHOTO_TTL = 1800.0
+
+    def _prune_draft_photos(now: float) -> None:
+        expired = [k for k, v in _draft_photos.items() if v["expires_at"] <= now]
+        for k in expired:
+            _draft_photos.pop(k, None)
+
+    def _store_draft_photo(data: bytes, ext: str, *, replace_token: str = "") -> dict:
+        now = time.monotonic()
+        token = secrets.token_urlsafe(24)
+        digest = hashlib.sha256(data).hexdigest()
+        entry = {
+            "data": data,
+            "ext": ext,
+            "sha256": digest,
+            "size": len(data),
+            "expires_at": now + _DRAFT_PHOTO_TTL,
+        }
+        with _draft_photos_lock:
+            _prune_draft_photos(now)
+            if replace_token:
+                _draft_photos.pop(replace_token, None)
+            while len(_draft_photos) >= _DRAFT_PHOTO_CACHE_MAX:
+                _draft_photos.popitem(last=False)
+            _draft_photos[token] = entry
+        return {"token": token, "ext": ext, "sha256": digest, "size": len(data)}
+
+    def _get_draft_photo(token: str) -> dict | None:
+        if not token:
+            return None
+        now = time.monotonic()
+        with _draft_photos_lock:
+            _prune_draft_photos(now)
+            entry = _draft_photos.get(token)
+            if entry is not None:
+                _draft_photos.move_to_end(token)
+            return entry
+
+    def _drop_draft_photo(token: str) -> None:
+        if not token:
+            return
+        with _draft_photos_lock:
+            _draft_photos.pop(token, None)
 
     # Short-lived, bounded cache binding HTML preview page counts to exact compiled PDF bytes.
     _pdf_previews: OrderedDict[str, dict] = OrderedDict()
@@ -2605,6 +2704,18 @@ def create_app(
             import_draft=import_draft,
             from_import=from_import or bool(import_draft),
             section_options=ordered_section_options,
+            accent_swatches=_CV_ACCENT_SWATCHES,
+            default_accent=_CV_DEFAULT_ACCENT,
+            draft_photo_meta=(
+                {
+                    "token": cv_form_state["draft_photo_token"],
+                    "ext": dp["ext"],
+                    "size": dp["size"],
+                    "sha256": dp["sha256"],
+                }
+                if (dp := _get_draft_photo(str(cv_form_state.get("draft_photo_token") or "")))
+                else None
+            ),
             preview_ref=preview_ref,
             preview_url=preview_url,
             preview_title=preview_title,
@@ -2733,7 +2844,7 @@ def create_app(
     async def curriculums_save_profile(request: Request):
         is_edit = request.url.path.endswith("/editar")
         fields = await parse_form_urlencoded(
-            request, csrf, max_bytes=_MAX_FORM, max_fields=40, token_field="csrf"
+            request, csrf, max_bytes=_MAX_FORM, max_fields=48, token_field="csrf"
         )
         if cv_manager is None:
             return _render_curriculums(
@@ -2742,6 +2853,28 @@ def create_app(
                 status_code=503,
             )
         form_state = _cv_form_from_fields(fields)
+        draft_photo_token = str(form_state.get("draft_photo_token") or "")
+        draft_photo_removed = bool(form_state.get("draft_photo_removed"))
+        draft_photo_entry = None
+        if draft_photo_token:
+            if not _allow_local_original(request, port):
+                return _render_curriculums(
+                    request,
+                    cv_form=form_state,
+                    open_editor=True,
+                    flash_err="Abrí T.E.R.O en 127.0.0.1 para guardar un CV con foto privada.",
+                    status_code=403,
+                )
+            draft_photo_entry = _get_draft_photo(draft_photo_token)
+            if draft_photo_entry is None:
+                form_state["draft_photo_token"] = ""
+                return _render_curriculums(
+                    request,
+                    cv_form=form_state,
+                    open_editor=True,
+                    flash_err="La foto del borrador venció. Volvé a subirla o continuá sin foto.",
+                    status_code=422,
+                )
         from_import = not is_edit and fields.get("from_import", [""])[0] == "1"
         confirm_import = fields.get("confirm_import", [""])[0] == "1"
         if not is_edit:
@@ -2773,7 +2906,7 @@ def create_app(
                 previous_sections = list((existing_rec.get("profile") or {}).get("sections") or [])
             payload = _cv_payload_from_form(form_state, previous_sections=previous_sections)
             if is_edit:
-                await asyncio.to_thread(
+                saved = await asyncio.to_thread(
                     cv_manager.edit_profile,
                     form_state["profile_id"],
                     payload,
@@ -2782,14 +2915,36 @@ def create_app(
                     independent_contact=form_state["contact"] if form_state["independent_contact"] else None,
                     use_shared_contact=not form_state["independent_contact"],
                 )
+                if draft_photo_entry is not None:
+                    await asyncio.to_thread(
+                        cv_manager.set_profile_photo,
+                        saved["id"],
+                        draft_photo_entry["data"],
+                        expected_version=saved["store_version"],
+                    )
+                    _drop_draft_photo(draft_photo_token)
+                elif draft_photo_removed:
+                    await asyncio.to_thread(
+                        cv_manager.remove_profile_photo,
+                        saved["id"],
+                        expected_version=saved["store_version"],
+                    )
                 return RedirectResponse("/curriculums?ok=editado", status_code=303)
-            await asyncio.to_thread(
+            saved = await asyncio.to_thread(
                 cv_manager.create_profile,
                 form_state["name"],
                 payload,
                 expected_version=expected_version,
                 independent_contact=form_state["contact"] if form_state["independent_contact"] else None,
             )
+            if draft_photo_entry is not None:
+                await asyncio.to_thread(
+                    cv_manager.set_profile_photo,
+                    saved["id"],
+                    draft_photo_entry["data"],
+                    expected_version=saved["store_version"],
+                )
+                _drop_draft_photo(draft_photo_token)
             return RedirectResponse("/curriculums?ok=creado", status_code=303)
         except VersionConflict as exc:
             return _render_curriculums(
@@ -2921,6 +3076,60 @@ def create_app(
                 status_code=422,
             )
 
+    @app.post("/curriculums/borrador-foto")
+    async def curriculums_draft_photo(request: Request):
+        if not _allow_local_original(request, port):
+            return JSONResponse(
+                {"ok": False, "error": "Abrí T.E.R.O en 127.0.0.1 para subir la foto del borrador."},
+                status_code=403,
+            )
+        if cv_manager is None:
+            return JSONResponse(
+                {"ok": False, "error": "La gestión privada de CV no está habilitada."},
+                status_code=503,
+            )
+        try:
+            payload = await _parse_cv_photo_multipart(request, csrf)
+        except _ImportRequestError as exc:
+            return JSONResponse({"ok": False, "error": exc.message}, status_code=exc.status_code)
+        old_token = payload.get("draft_photo_token", "")
+        if payload["accion"] == "quitar":
+            _drop_draft_photo(old_token)
+            return JSONResponse({"ok": True, "token": "", "removed": True})
+        try:
+            raw_bytes = payload["photo_bytes"]
+            ext = await asyncio.to_thread(validate_photo_bytes, raw_bytes)
+            framed_bytes, framed_ext = await asyncio.to_thread(
+                _apply_photo_framing, raw_bytes, ext, payload.get("encuadre", "original"),
+            )
+        except _ImportRequestError as exc:
+            return JSONResponse({"ok": False, "error": exc.message}, status_code=exc.status_code)
+        except (ManagerError, OSError) as exc:
+            msg = str(exc) if isinstance(exc, ManagerError) else "No se pudo procesar la foto del borrador."
+            return JSONResponse({"ok": False, "error": msg}, status_code=422)
+        stored = _store_draft_photo(framed_bytes, framed_ext, replace_token=old_token)
+        return JSONResponse({
+            "ok": True,
+            "token": stored["token"],
+            "ext": stored["ext"],
+            "size": stored["size"],
+            "sha12": stored["sha256"][:12],
+            "thumb_url": f"/curriculums/borrador-foto/{stored['token']}",
+        })
+
+    @app.get("/curriculums/borrador-foto/{token}")
+    async def curriculums_draft_photo_get(request: Request, token: str):
+        if not _allow_local_original(request, port):
+            raise HTTPException(403, "Abrí T.E.R.O en 127.0.0.1 para ver la foto del borrador.")
+        entry = _get_draft_photo(token)
+        if entry is None:
+            raise HTTPException(404, "La foto del borrador no está disponible o venció.")
+        return Response(
+            entry["data"],
+            media_type=_PHOTO_MIME_BY_EXT.get(entry["ext"], "application/octet-stream"),
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.post("/curriculums/preview")
     async def curriculums_live_preview(request: Request):
         if not _allow_local_original(request, port):
@@ -2972,10 +3181,16 @@ def create_app(
                 "contact": normalized_contact,
                 "profile": validated_profile,
             }
-            if validated_profile.show_photo and existing_rec is not None:
-                loaded_photo = await asyncio.to_thread(cv_manager.get_profile_photo, existing_rec["id"])
-                if loaded_photo is not None:
-                    render_data["photo"] = loaded_photo
+            draft_photo_token = str(form_state.get("draft_photo_token") or "")
+            draft_photo_removed = bool(form_state.get("draft_photo_removed"))
+            if validated_profile.show_photo:
+                draft_photo = _get_draft_photo(draft_photo_token)
+                if draft_photo is not None:
+                    render_data["photo"] = (draft_photo["data"], draft_photo["ext"])
+                elif existing_rec is not None and not draft_photo_removed:
+                    loaded_photo = await asyncio.to_thread(cv_manager.get_profile_photo, existing_rec["id"])
+                    if loaded_photo is not None:
+                        render_data["photo"] = loaded_photo
             pdf_bytes = await compilar_cv_dinamico(
                 "Vista previa",
                 [],

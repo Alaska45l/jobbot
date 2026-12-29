@@ -276,6 +276,8 @@
             <input type="hidden" name="csrf" value="{{ csrf }}">
             <input type="hidden" name="expected_version" value="{{ store_version }}">
             <input type="hidden" name="sections_order" id="cv-sections-order" value="{{ cv_form.sections_order|join(',') if cv_form.sections_order else 'experience,education,projects,skills,idiomas' }}">
+            <input type="hidden" name="draft_photo_token" id="cv-draft-photo-token" value="{{ cv_form.draft_photo_token or '' }}">
+            <input type="hidden" name="draft_photo_removed" id="cv-draft-photo-removed" value="{{ '1' if cv_form.draft_photo_removed else '0' }}">
             {% if from_import %}<input type="hidden" name="from_import" value="1">{% endif %}
             {% if is_editing %}<input type="hidden" name="profile_id" value="{{ cv_form.profile_id }}">{% endif %}
 
@@ -294,9 +296,6 @@
                 </label>
                 <label>Título profesional <span class="req">*</span>
                   <input name="title" required maxlength="120" value="{{ cv_form.title }}" placeholder="Ej.: Cajera y repositora">
-                </label>
-                <label>Color de acento (#RRGGBB)
-                  <input name="accent" maxlength="7" value="{{ cv_form.accent }}" placeholder="#234B72">
                 </label>
               </div>
               <details class="disclosure" style="margin-top:var(--space-3)"{% if cv_form.independent_contact or from_import or not contact_data %} open{% endif %}>
@@ -370,13 +369,81 @@
               </div>
             </div>
 
-            <div class="cv-editor-group">
+            <div class="cv-editor-group" id="presentacion-cv">
               <div class="cv-editor-group-title">Presentación</div>
-              <div style="display:flex;flex-wrap:wrap;gap:var(--space-2) var(--space-4)">
-                <label class="check-inline"><input type="checkbox" name="show_portfolio" value="1"{% if cv_form.show_portfolio %} checked{% endif %}> Mostrar portfolio</label>
-                <label class="check-inline"><input type="checkbox" name="show_github" value="1"{% if cv_form.show_github %} checked{% endif %}> Mostrar GitHub</label>
-                <label class="check-inline"><input type="checkbox" name="food_handling" value="1"{% if cv_form.food_handling %} checked{% endif %}> Manipulación de alimentos</label>
-                <label class="check-inline"><input type="checkbox" name="show_photo" value="1"{% if cv_form.show_photo %} checked{% endif %}> Incluir foto privada de este CV</label>
+              <div style="display:grid;gap:var(--space-3)">
+                <div style="display:grid;gap:var(--space-2)">
+                  <div class="quiet" style="font-size:var(--fs-xs)">Color de acento sobre papel blanco</div>
+                  <div class="cv-accent-swatches" role="group" aria-label="Muestras de color">
+                    {% for hex_val, label in accent_swatches %}
+                    <button type="button" class="cv-swatch-btn" data-accent-swatch="{{ hex_val }}" aria-pressed="{{ 'true' if (cv_form.accent or default_accent)|upper == hex_val|upper else 'false' }}">
+                      <span class="cv-swatch-dot" style="background:{{ hex_val }}" aria-hidden="true"></span>
+                      <span>{{ label }}</span>
+                    </button>
+                    {% endfor %}
+                  </div>
+                  <div class="cv-accent-controls">
+                    <label style="display:inline-flex;align-items:center;gap:var(--space-2)">
+                      <span>Selector</span>
+                      <input type="color" value="{{ cv_form.accent or default_accent }}" data-accent-picker aria-label="Selector visual de color de acento">
+                    </label>
+                    <label style="display:inline-flex;align-items:center;gap:var(--space-2)">
+                      <span>Hex</span>
+                      <input name="accent" maxlength="7" value="{{ cv_form.accent or default_accent }}" placeholder="{{ default_accent }}" data-accent-hex style="width:110px">
+                    </label>
+                    <button type="button" class="btn-ghost btn-sm" data-accent-reset data-default-accent="{{ default_accent }}">Restaurar predeterminado</button>
+                  </div>
+                  <div class="cv-paper-sample" data-accent-sample aria-label="Muestra sobre papel blanco">
+                    <span class="cv-paper-sample-title" data-accent-sample-title style="color:{{ cv_form.accent or default_accent }}">Perfil profesional</span>
+                    <span class="cv-paper-sample-line" data-accent-sample-line style="background:{{ cv_form.accent or default_accent }}"></span>
+                    <span style="font-size:11px;color:#484848">Vista previa del color sobre papel A4 blanco.</span>
+                  </div>
+                </div>
+
+                <div style="display:flex;flex-wrap:wrap;gap:var(--space-2) var(--space-4)">
+                  <label class="check-inline"><input type="checkbox" name="show_portfolio" value="1"{% if cv_form.show_portfolio %} checked{% endif %}> Mostrar portfolio</label>
+                  <label class="check-inline"><input type="checkbox" name="show_github" value="1"{% if cv_form.show_github %} checked{% endif %}> Mostrar GitHub</label>
+                  <label class="check-inline"><input type="checkbox" name="food_handling" value="1"{% if cv_form.food_handling %} checked{% endif %}> Manipulación de alimentos</label>
+                  <label class="check-inline"><input type="checkbox" name="show_photo" value="1"{% if cv_form.show_photo %} checked{% endif %}> Incluir foto privada de este CV</label>
+                </div>
+
+                <div class="cv-photo-panel" data-draft-photo-panel data-enabled="{{ 'true' if live_preview_enabled else 'false' }}">
+                  <div style="display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap">
+                    <img class="cv-photo-thumb" data-draft-photo-thumb alt="Miniatura de foto carnet"{% if draft_photo_meta %} src="/curriculums/borrador-foto/{{ draft_photo_meta.token }}"{% else %} hidden{% endif %}>
+                    <div style="min-width:0;flex:1 1 200px">
+                      <strong style="font-size:var(--fs-sm)">Foto carnet (opcional)</strong>
+                      <p class="quiet" style="font-size:var(--fs-xs);margin:2px 0 0" data-draft-photo-status>
+                        {% if draft_photo_meta %}
+                          Foto lista para guardar: <strong>{{ draft_photo_meta.ext|upper }}</strong> · {{ (draft_photo_meta.size / 1024)|round(1) }} KB · huella <code>{{ draft_photo_meta.sha256[:12] }}</code>.
+                        {% elif cv_form.photo_meta %}
+                          Foto guardada: <strong>{{ cv_form.photo_meta.ext|upper }}</strong> · {{ (cv_form.photo_meta.size / 1024)|round(1) }} KB · huella <code>{{ cv_form.photo_meta.sha256[:12] }}</code>. Podés reemplazarla o quitarla desde acá.
+                        {% else %}
+                          Subí una imagen PNG, JPG o WebP (máx. 2 MiB). No se guarda en disco hasta confirmar el CV.
+                        {% endif %}
+                      </p>
+                    </div>
+                  </div>
+                  <div class="flash err" role="alert" data-draft-photo-err hidden style="margin:0;font-size:var(--fs-xs)"></div>
+                  {% if live_preview_enabled %}
+                  <div class="btn-row" style="align-items:end">
+                    <label style="flex:1 1 200px;font-size:var(--fs-xs)">Imagen PNG, JPG o WebP
+                      <input type="file" accept="image/png,image/jpeg,image/webp" data-draft-photo-input aria-label="Elegir foto carnet del borrador">
+                    </label>
+                    <label style="font-size:var(--fs-xs)">Encuadre vertical
+                      <select data-draft-photo-framing>
+                        <option value="original">Original</option>
+                        <option value="arriba">Arriba</option>
+                        <option value="centro">Centro</option>
+                        <option value="abajo">Abajo</option>
+                      </select>
+                    </label>
+                    <button type="button" class="btn-ghost btn-sm" data-draft-photo-upload>Subir foto carnet</button>
+                    <button type="button" class="btn-ghost btn-sm" data-draft-photo-remove{% if not draft_photo_meta and not cv_form.photo_meta %} hidden{% endif %}>Quitar foto</button>
+                  </div>
+                  {% else %}
+                  <p class="quiet" style="font-size:var(--fs-xs);margin:0">Abrí T.E.R.O en <code>127.0.0.1</code> para cargar la foto privada en el borrador.</p>
+                  {% endif %}
+                </div>
               </div>
             </div>
 
@@ -861,6 +928,146 @@
   editor.addEventListener("toggle", () => {
     if (editor.open && !lastValid.url && enabled) schedulePreview();
   });
+
+  // A07: selector visual de color sincronizado con hexadecimal y muestra sobre papel blanco.
+  const accentHex = form.querySelector("[data-accent-hex]");
+  const accentPicker = form.querySelector("[data-accent-picker]");
+  const accentReset = form.querySelector("[data-accent-reset]");
+  const accentSwatches = Array.from(form.querySelectorAll("[data-accent-swatch]"));
+  const sampleTitle = form.querySelector("[data-accent-sample-title]");
+  const sampleLine = form.querySelector("[data-accent-sample-line]");
+  const HEX_RE = /^#[0-9a-fA-F]{6}$/;
+
+  function applyAccentUI(raw, { triggerPreview = false } = {}) {
+    const val = String(raw || "").trim();
+    if (!HEX_RE.test(val)) return;
+    const upper = val.toUpperCase();
+    if (accentHex && accentHex.value.trim().toUpperCase() !== upper) accentHex.value = upper;
+    if (accentPicker && accentPicker.value.toUpperCase() !== upper) accentPicker.value = upper.toLowerCase();
+    if (sampleTitle) sampleTitle.style.color = upper;
+    if (sampleLine) sampleLine.style.background = upper;
+    accentSwatches.forEach((btn) => {
+      btn.setAttribute("aria-pressed", btn.dataset.accentSwatch.toUpperCase() === upper ? "true" : "false");
+    });
+    if (triggerPreview) {
+      updateDirty();
+      schedulePreview();
+    }
+  }
+
+  if (accentHex) {
+    accentHex.addEventListener("input", () => applyAccentUI(accentHex.value));
+    applyAccentUI(accentHex.value);
+  }
+  if (accentPicker) {
+    accentPicker.addEventListener("input", () => applyAccentUI(accentPicker.value, { triggerPreview: true }));
+  }
+  accentSwatches.forEach((btn) => {
+    btn.addEventListener("click", () => applyAccentUI(btn.dataset.accentSwatch, { triggerPreview: true }));
+  });
+  if (accentReset) {
+    accentReset.addEventListener("click", () => applyAccentUI(accentReset.dataset.defaultAccent || "#234B72", { triggerPreview: true }));
+  }
+
+  // A07: foto carnet en borrador (en memoria hasta guardar, conserva texto y foto previa ante errores).
+  const draftPhotoTokenInput = document.getElementById("cv-draft-photo-token");
+  const draftPhotoRemovedInput = document.getElementById("cv-draft-photo-removed");
+  const draftPhotoInput = form.querySelector("[data-draft-photo-input]");
+  const draftPhotoFraming = form.querySelector("[data-draft-photo-framing]");
+  const draftPhotoUploadBtn = form.querySelector("[data-draft-photo-upload]");
+  const draftPhotoRemoveBtn = form.querySelector("[data-draft-photo-remove]");
+  const draftPhotoThumb = form.querySelector("[data-draft-photo-thumb]");
+  const draftPhotoStatus = form.querySelector("[data-draft-photo-status]");
+  const draftPhotoErr = form.querySelector("[data-draft-photo-err]");
+  const csrfInput = form.querySelector('input[name="csrf"]');
+  const showPhotoCheck = form.querySelector('input[name="show_photo"]');
+
+  function showDraftPhotoError(msg) {
+    if (!draftPhotoErr) return;
+    if (msg) {
+      draftPhotoErr.textContent = msg;
+      draftPhotoErr.hidden = false;
+    } else {
+      draftPhotoErr.textContent = "";
+      draftPhotoErr.hidden = true;
+    }
+  }
+
+  if (draftPhotoUploadBtn && draftPhotoInput) {
+    draftPhotoUploadBtn.addEventListener("click", async () => {
+      showDraftPhotoError("");
+      const file = draftPhotoInput.files && draftPhotoInput.files[0];
+      if (!file) {
+        showDraftPhotoError("Elegí una imagen PNG, JPG o WebP antes de subir.");
+        return;
+      }
+      const fd = new FormData();
+      fd.append("csrf", csrfInput ? csrfInput.value : "");
+      fd.append("accion", "subir");
+      fd.append("encuadre", draftPhotoFraming ? draftPhotoFraming.value : "original");
+      fd.append("draft_photo_token", draftPhotoTokenInput ? draftPhotoTokenInput.value : "");
+      fd.append("foto", file);
+      draftPhotoUploadBtn.disabled = true;
+      try {
+        const resp = await fetch("/curriculums/borrador-foto", {
+          method: "POST",
+          body: fd,
+          credentials: "same-origin",
+        });
+        const data = await resp.json().catch(() => null);
+        if (!resp.ok || !data || !data.ok) {
+          showDraftPhotoError((data && data.error) || "No se pudo subir la foto. Se conservan tu texto y la foto válida anterior.");
+          return;
+        }
+        if (draftPhotoTokenInput) draftPhotoTokenInput.value = data.token;
+        if (draftPhotoRemovedInput) draftPhotoRemovedInput.value = "0";
+        if (showPhotoCheck) showPhotoCheck.checked = true;
+        if (draftPhotoThumb) {
+          draftPhotoThumb.src = data.thumb_url;
+          draftPhotoThumb.hidden = false;
+        }
+        if (draftPhotoRemoveBtn) draftPhotoRemoveBtn.hidden = false;
+        if (draftPhotoStatus) {
+          draftPhotoStatus.textContent = `Foto lista para guardar: ${String(data.ext).toUpperCase()} · ${(data.size / 1024).toFixed(1)} KB · huella ${data.sha12}.`;
+        }
+        draftPhotoUploadBtn.textContent = "Reemplazar foto";
+        draftPhotoInput.value = "";
+        updateDirty();
+        schedulePreview();
+      } catch (_) {
+        showDraftPhotoError("No se pudo conectar para validar la foto. Se conservan tu texto y la foto válida anterior.");
+      } finally {
+        draftPhotoUploadBtn.disabled = false;
+      }
+    });
+  }
+
+  if (draftPhotoRemoveBtn) {
+    draftPhotoRemoveBtn.addEventListener("click", async () => {
+      showDraftPhotoError("");
+      const token = draftPhotoTokenInput ? draftPhotoTokenInput.value : "";
+      if (token) {
+        const fd = new FormData();
+        fd.append("csrf", csrfInput ? csrfInput.value : "");
+        fd.append("accion", "quitar");
+        fd.append("draft_photo_token", token);
+        await fetch("/curriculums/borrador-foto", { method: "POST", body: fd, credentials: "same-origin" }).catch(() => null);
+      }
+      if (draftPhotoTokenInput) draftPhotoTokenInput.value = "";
+      if (draftPhotoRemovedInput) draftPhotoRemovedInput.value = "1";
+      if (draftPhotoThumb) {
+        draftPhotoThumb.removeAttribute("src");
+        draftPhotoThumb.hidden = true;
+      }
+      draftPhotoRemoveBtn.hidden = true;
+      if (draftPhotoStatus) {
+        draftPhotoStatus.textContent = "Sin foto seleccionada. Podés continuar sin foto o subir una imagen PNG, JPG o WebP.";
+      }
+      if (draftPhotoUploadBtn) draftPhotoUploadBtn.textContent = "Subir foto carnet";
+      updateDirty();
+      schedulePreview();
+    });
+  }
 
   window.addEventListener("beforeunload", (event) => {
     if (!submitting && updateDirty()) {

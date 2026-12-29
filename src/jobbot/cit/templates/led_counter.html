@@ -1,0 +1,26 @@
+{% macro led_counter(value) %}
+{# Cinco columnas por siete filas, representadas como máscaras de izquierda a derecha. #}
+{% set glyphs = [
+  [14,17,17,17,17,17,14], [4,12,4,4,4,4,14], [14,17,1,2,4,8,31],
+  [30,1,1,14,1,1,30], [2,6,10,18,31,2,2], [31,16,16,30,1,1,30],
+  [14,16,16,30,17,17,14], [31,1,2,4,8,8,8], [14,17,17,14,17,17,14],
+  [14,17,17,15,1,1,14]
+] %}
+<strong class="opp-toggle-sr">{{ '—' if value is none else value }}</strong>
+{% if value is none %}
+  <span class="led-missing" aria-hidden="true">—</span>
+{% else %}
+  {% set digits = '%02d'|format(value) %}
+  <svg class="led-display" aria-hidden="true" focusable="false" width="{{ digits|length * 24 - 4 }}" height="28" viewBox="0 0 {{ digits|length * 24 - 4 }} 28" fill="currentColor">
+    {% for digit in digits %}
+      {% set offset = loop.index0 * 24 %}
+      {% for row in glyphs[digit|int] %}
+        {% set y = loop.index0 * 4 + 2 %}
+        {% for bit in [16,8,4,2,1] %}
+          {% if row // bit % 2 %}<circle cx="{{ offset + loop.index0 * 4 + 2 }}" cy="{{ y }}" r="1.6"/>{% endif %}
+        {% endfor %}
+      {% endfor %}
+    {% endfor %}
+  </svg>
+{% endif %}
+{% endmacro %}

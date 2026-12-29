@@ -17,7 +17,7 @@ ORIGIN = "http://127.0.0.1:8766"
 HEADERS = {"Origin": ORIGIN}
 
 
-def quick_save_fields(response, target_id):
+def quick_save_fields(response, target_id, *, form_class="opp-quick-save"):
     class Forms(HTMLParser):
         def __init__(self):
             super().__init__()
@@ -26,7 +26,7 @@ def quick_save_fields(response, target_id):
 
         def handle_starttag(self, tag, attrs):
             attributes = dict(attrs)
-            if tag == "form" and "opp-quick-save" in attributes.get("class", "").split():
+            if tag == "form" and form_class in attributes.get("class", "").split():
                 assert attributes.get("method") == "post"
                 self.current = {}
                 self.forms.append((attributes.get("action"), self.current))
@@ -129,6 +129,21 @@ def test_save_from_rendered_form_preserves_identity_and_retries(local_app, page,
             assert record == advanced
         reposicion = next(row for row in inicio["top_items"] if row["role"] == "Reposición")
         assert reposicion["target_id"] not in inicio["tracking_map"]
+
+
+def test_remove_from_saved_row_preserves_tracking(local_app):
+    target_id = search("caja", city="Miramar")["items"][0]["target_id"]
+    seeded = tracking.save_tracking(target_id, {
+        "operation_id": "seed", "state": "guardada", "employer": "Faro Demo",
+        "role": "Caja", "favorite": True, "notes": "Preservar nota", "cv": "CV_Caja_Reposicion",
+    })
+    with app_client(local_app) as client:
+        action, data = quick_save_fields(client.get("/inicio"), target_id, form_class="opp-quick-unsave")
+        response = client.post(action, data=data, headers=HEADERS)
+        assert response.status_code == 303
+        assert tracking.list_tracking() == [dict(seeded, state="revisada", favorite=False, version=2)]
+        assert 'class="opp-quick-unsave"' not in client.get(response.headers["location"]).text
+        assert len(tracking.history(target_id)) == 2
 
 
 @pytest.mark.parametrize("state", ["revisada", "por_preparar", "postulada", "archivada"])
@@ -249,7 +264,7 @@ def test_application_filters_and_source_diagnostics(local_app, monkeypatch):
             assert {item["state"] for item in board.context["items"]} == expected
         assert client.get("/seguimiento?state=inexistente").status_code == 400
         inicio = client.get("/inicio")
-        assert inicio.context["applied_count"] == 2
+        assert 'href="/seguimiento"' in inicio.text
         for state in ("activas", "finalizadas"):
             response = client.post("/seguimiento", headers=HEADERS, data={
                 "csrf": inicio.context["csrf"], "operation_id": state,

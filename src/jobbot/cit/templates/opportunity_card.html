@@ -17,7 +17,20 @@
   {% endfor %}
 {% endmacro %}
 
-{% macro opportunity_card(row, is_company=false, integrated=false, sections=None, tracking_available=false, tracking_map=None, csrf='', op_id_factory=None, return_url='/buscar', unknown='Sin informar', state_labels=None, reason_labels=None, tracking_states=None, index=1, shift_options=None, modality_options=None, channel_options=None) %}
+{% macro opportunity_columns(actions) %}
+<div class="opp-list-head" aria-hidden="true">
+  <div class="opp-columns">
+    <span>Puesto / empresa</span><span>Ubicación</span><span>Afinidad</span><span>Publicado</span>
+  </div>
+  {% if actions %}<span class="opp-toggle-sr">Guardado</span>{% endif %}
+</div>
+{% endmacro %}
+
+{% macro bookmark(filled=false) %}
+<svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="{{ 'currentColor' if filled else 'none' }}" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><path d="M6 3h12v18l-6-4-6 4z"/></svg>
+{% endmacro %}
+
+{% macro opportunity_card(row, is_company=false, integrated=false, sections=None, tracking_available=false, tracking_map=None, csrf='', op_id_factory=None, return_url='/buscar', unknown='Sin informar', state_labels=None, reason_labels=None, tracking_states=None, index=1, shift_options=None, modality_options=None, channel_options=None, tabular=false) %}
 {% set _states = state_labels or {'nueva':'Nueva','revisada':'Revisada','guardada':'Guardada','por_preparar':'Por preparar','postulada':'Postulada','entrevista':'Entrevista','rechazada':'Rechazada','contratada':'Contratada','archivada':'Archivada'} %}
 {% set _reasons = reason_labels or {'cumplido':'Cumplido','incompatible':'No coincide','desconocido':'Sin dato','deseable':'Deseable'} %}
 {% set _tstates = tracking_states or ('nueva','revisada','guardada','por_preparar','postulada','entrevista','rechazada','contratada','archivada') %}
@@ -35,6 +48,8 @@
 {% set age_text = ('Hoy' if age_days == 0 else ('Hace 1 día' if age_days == 1 else 'Hace ' ~ age_days ~ ' días')) if age_days is not none else (row.published or 'Sin fecha') %}
 {% set _ov = row.override if (row.override is defined and row.override is mapping) else {} %}
 {% set _orig = row.original_fields if (row.original_fields is defined and row.original_fields is mapping) else {} %}
+{% set is_saved = tr_state in ['guardada', 'por_preparar'] or (tr and tr.favorite) %}
+{% set can_unsave = tabular and integrated and tracking_available and tid and not row.discarded and is_saved and tr_state != 'por_preparar' %}
 {% set show_save_btn = integrated and tracking_available and tid and not row.discarded and tr_state in ['', 'nueva', 'revisada'] %}
 {% set show_discard_btn = integrated and tid and row.discard_available is defined and row.discard_available %}
 {% set detail_href = ('/oportunidades/detalle?target_id=' ~ (tid|urlencode) ~ '&return_to=' ~ (item_return_url|urlencode)) if (integrated and tid) else '' %}
@@ -42,7 +57,7 @@
 <div class="opp-item{% if show_save_btn %} has-save{% endif %}" id="{{ card_id }}" data-target-id="{{ tid }}"{% if detail_href %} data-detail-url="{{ detail_href }}"{% endif %} tabindex="-1">
 <details class="opp-card row">
   <summary aria-label="Ver oportunidad: {{ opp_label }}">
-    <div class="opp-top">
+    <div class="opp-top{% if tabular %} opp-columns{% endif %}">
       <div class="opp-main">
         <span class="opp-title">{{ row.role or row.employer }}</span>
         <span class="opp-sub">
@@ -51,9 +66,9 @@
             {% set review %}<em>Revisar coincidencia</em>{% endset %}
             {% set subtitle = subtitle + [review] %}
           {% endif %}
-          {% if row.location and row.location != unknown %}{% set subtitle = subtitle + [row.location] %}{% endif %}
-          {% if not is_company and row.shift and row.shift != unknown %}{% set subtitle = subtitle + [row.shift] %}{% endif %}
-          {% set subtitle = subtitle + [age_text] %}
+          {% if not tabular and row.location and row.location != unknown %}{% set subtitle = subtitle + [row.location] %}{% endif %}
+          {% if not tabular and not is_company and row.shift and row.shift != unknown %}{% set subtitle = subtitle + [row.shift] %}{% endif %}
+          {% if not tabular %}{% set subtitle = subtitle + [age_text] %}{% endif %}
           {% if _ov %}
             {% set edited %}<span class="edited-mark">Editado manualmente</span>{% endset %}
             {% set subtitle = subtitle + [edited] %}
@@ -75,13 +90,30 @@
         </div>
         {% endif %}
       </div>
+      {% if tabular %}
+      <div class="opp-location">
+        {{ row.location or unknown }}
+        {% if row.modality %}<small>{{ row.modality }}</small>{% endif %}
+      </div>
+      {% endif %}
       <div class="opp-score-col">
         {% if sc is number %}
+          {% if tabular %}
+          <span class="opp-affinity" aria-hidden="true" style="--affinity:{{ sc|int }}%"></span>
+          <span class="compat-pill" title="Compatibilidad estimada según tus preferencias">{{ sc|int }}/100</span>
+          {% else %}
           <span class="compat-pill{% if sc >= 70 %} high{% endif %}" title="Compatibilidad estimada según tus preferencias">{{ sc|int }}/100</span>
+          {% endif %}
         {% else %}
           <span class="opp-score-empty" aria-label="Sin puntaje">—</span>
         {% endif %}
       </div>
+      {% if tabular %}
+      <div class="opp-published">
+        {% if row.published %}<time datetime="{{ row.published }}">{{ age_text }}</time>
+        {% else %}<span>Sin fecha</span>{% endif %}
+      </div>
+      {% endif %}
     </div>
   </summary>
 
@@ -275,7 +307,20 @@
     {% endif %}
   </div>
 </details>
-{% if show_save_btn %}
+{% if can_unsave and not show_save_btn %}
+<div class="opp-quick-bar">
+  <form method="post" action="/seguimiento" class="opp-quick-unsave" data-guard-submit>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="operation_id" value="{{ op_id_factory() }}">
+    <input type="hidden" name="target_id" value="{{ tid }}">
+    <input type="hidden" name="version" value="{{ tr.version }}">
+    {% if tr_state == 'guardada' %}<input type="hidden" name="state" value="revisada">{% endif %}
+    <input type="hidden" name="favorite" value="0">
+    <input type="hidden" name="next" value="{{ item_return_url }}">
+    <button type="submit" class="btn btn-sm opp-bookmarked" aria-label="Quitar de guardadas: {{ opp_label }}">{{ bookmark(true) }}</button>
+  </form>
+</div>
+{% elif show_save_btn %}
 <div class="opp-quick-bar" role="group" aria-label="Guardado rápido para {{ opp_label }}">
   <form method="post" action="/seguimiento" class="opp-quick-save" data-guard-submit>
     <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -289,9 +334,11 @@
     {% endif %}
     <input type="hidden" name="state" value="guardada">
     <input type="hidden" name="next" value="{{ item_return_url }}">
-    <button type="submit" class="btn btn-mint btn-sm" aria-label="Guardar {{ opp_label }}">Guardar</button>
+    <button type="submit" class="btn btn-mint btn-sm" aria-label="Guardar {{ opp_label }}">{% if tabular %}{{ bookmark(is_saved) }}{% else %}Guardar{% endif %}</button>
   </form>
 </div>
+{% elif tabular and integrated and is_saved %}
+<div class="opp-quick-bar"><span class="opp-bookmarked" role="img" aria-label="Guardada">{{ bookmark(true) }}</span></div>
 {% endif %}
 </div>
 {% endmacro %}

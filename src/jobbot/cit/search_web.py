@@ -255,17 +255,17 @@ def override_problem(message: str, status: int, *, back: str = "/buscar") -> HTM
     return HTMLResponse(
         '<!doctype html><html lang="es-AR"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        '<title>Corrección de datos · JobBot</title>'
-        '<body style="margin:0;background:#111214;color:#efece7;'
+        '<title>Corrección de datos · T.E.R.O · INVARIANT</title>'
+        '<body style="margin:0;background:#232425;color:#efece7;'
         'font:14px/1.55 ui-monospace,Consolas,monospace;padding:20px">'
-        '<main style="max-width:620px;margin:24px auto;background:#1b1c20;'
-        'border:1px solid #303238;border-radius:10px;padding:18px 20px">'
+        '<main style="max-width:620px;margin:24px auto;background:#2e3031;'
+        'border:1px solid #505355;border-radius:2px;padding:18px 20px">'
         '<div style="color:#ff783e;font-size:11px;font-weight:700;letter-spacing:1.2px">// CORRECCIÓN MANUAL</div>'
         '<h1 style="margin:4px 0 10px;font-size:20px">No se pudo guardar la corrección</h1>'
         f'<p role="alert" style="color:#f08078;background:#351d1b;border:1px solid #6b3430;'
-        f'border-radius:7px;padding:10px 12px">{escape(message)}</p>'
-        f'<p style="margin-top:14px"><a href="{escape(safe_back)}" style="color:#84debd">← {escape(return_label(safe_back))}</a></p>'
-        '<p style="font-size:12px;color:#a8a7ae">El aviso original, tu historial y tus decisiones no fueron modificados.</p>'
+        f'border-radius:2px;padding:10px 12px">{escape(message)}</p>'
+        f'<p style="margin-top:14px"><a href="{escape(safe_back)}" style="color:#83d6b0">← {escape(return_label(safe_back))}</a></p>'
+        '<p style="font-size:12px;color:#c5c8ca">El aviso original, tu historial y tus decisiones no fueron modificados.</p>'
         '</main></body></html>',
         status_code=status,
     )
@@ -470,24 +470,24 @@ def discard_problem(message, status, *, action=None, fields=None, back="/buscar"
         retry_form = (
             f'<form method="post" action="{escape(action)}" style="margin:14px 0">{inputs}'
             '<button type="submit" style="background:#ff783e;color:#111214;border:1px solid #ff783e;'
-            'padding:8px 14px;border-radius:6px;font:inherit;font-weight:700;cursor:pointer">'
+            'padding:8px 14px;border-radius:2px;font:inherit;font-weight:700;cursor:pointer">'
             'Reintentar la sincronización</button></form>'
         )
     return HTMLResponse(
         '<!doctype html><html lang="es-AR"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        '<title>Descartes CIT · JobBot</title>'
-        '<body style="margin:0;background:#111214;color:#efece7;'
+        '<title>Descartes CIT · T.E.R.O · INVARIANT</title>'
+        '<body style="margin:0;background:#232425;color:#efece7;'
         'font:14px/1.55 ui-monospace,Consolas,monospace;padding:20px">'
-        '<main style="max-width:620px;margin:24px auto;background:#1b1c20;'
-        'border:1px solid #303238;border-radius:10px;padding:18px 20px">'
+        '<main style="max-width:620px;margin:24px auto;background:#2e3031;'
+        'border:1px solid #505355;border-radius:2px;padding:18px 20px">'
         '<div style="color:#ff783e;font-size:11px;font-weight:700;letter-spacing:1.2px">// DESCARTES CIT</div>'
         '<h1 style="margin:4px 0 10px;font-size:20px">Descartes CIT</h1>'
         f'<p role="alert" style="color:#f08078;background:#351d1b;border:1px solid #6b3430;'
-        f'border-radius:7px;padding:10px 12px">{escape(message)}</p>{retry_form}'
-        f'<p style="margin-top:14px"><a href="{escape(safe_back)}" style="color:#84debd">← {escape(return_label(safe_back))}</a></p>'
-        '<p style="font-size:12px;color:#a8a7ae"><a href="/buscar" style="color:#84debd">Ver Explorar</a> · '
-        '<a href="/buscar?discarded=1" style="color:#84debd">Ver descartadas en Explorar</a></p></main></body></html>',
+        f'border-radius:2px;padding:10px 12px">{escape(message)}</p>{retry_form}'
+        f'<p style="margin-top:14px"><a href="{escape(safe_back)}" style="color:#83d6b0">← {escape(return_label(safe_back))}</a></p>'
+        '<p style="font-size:12px;color:#c5c8ca"><a href="/buscar" style="color:#83d6b0">Ver Explorar</a> · '
+        '<a href="/buscar?discarded=1" style="color:#83d6b0">Ver descartadas en Explorar</a></p></main></body></html>',
         status_code=status,
     )
 
@@ -690,7 +690,7 @@ def install_search(
                 channel_options=CHANNEL_OPTIONS,
                 undo=undo,
                 tracking_map=tracking_map,
-                flash_ok="Oportunidad guardada." if ok else "",
+                flash_ok="Cambios guardados." if ok else "",
                 tracking_states=TRACKING_STATES,
                 state_labels=STATE_LABELS,
                 reason_labels=REASON_LABELS,

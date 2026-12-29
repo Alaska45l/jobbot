@@ -2,6 +2,10 @@
 {% from "pdf_viewer.html" import pdf_viewer %}
 {% block cit_title %}Vista previa{% endblock %}
 {% block main %}
+{% if preview_error %}
+<div class="flash warn" role="alert"><strong>Vista previa no disponible.</strong> {{ preview_error }}</div>
+<a class="btn" href="{{ notice_url }}">Volver al aviso</a>
+{% else %}
 <p style="margin-bottom:var(--space-3)"><a class="back-link" href="{{ edit_url or ('/avisos/' ~ notice.id) }}">← Volver a editar borrador</a></p>
 <div class="flash warn" role="status">
   <strong>Revisión humana obligatoria.</strong> Verificá destinatario, asunto, texto y PDF antes de confirmar el envío.
@@ -36,4 +40,5 @@
     {{ pdf_viewer(url=pdf_url, title=draft_cv_label or draft.filename, kind=pdf_kind, version=pdf_version, pages=pdf_pages, restricted=pdf_restricted|default(false)) }}
   </section>
 </div>
+{% endif %}
 {% endblock %}

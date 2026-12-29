@@ -1388,23 +1388,21 @@ def create_app(
     ):
         profile, profile_error = read_profile_safe(db_path=tracking_db)
         city = (profile or {}).get("city", CITY)
-        snapshot = _safe_search_snapshot(section="jobs", sort="score", city=city)
+        snapshot = _safe_search_snapshot(section="jobs", sort="date", city=city)
         tracked, tracking_error = read_tracking_safe(db_path=tracking_db)
         tracking_map = tracking_by_target(tracked)
         rows = tracked or []
         today_iso = datetime.now(_ZONE).date().isoformat()
 
-        def tracked_state(item):
-            return tracking_map.get(item.get("target_id"), {}).get("state", "nueva")
+        matches = [item for item in snapshot["items"] if item.get("status") != "Vencida"]
+        today_items = [item for item in matches if item.get("first_published") == today_iso]
 
-        matches = [
-            item for item in snapshot["items"]
-            if item.get("status") != "Vencida" and not item.get("score_blocked")
-            and tracked_state(item) in (*_SAVE_STATES, "por_preparar")
-        ]
+        def is_saved(record):
+            return record.get("favorite") or record.get("state") in ("guardada", "por_preparar")
+
         discard_records, discard_error = read_discards_safe(db_path=tracking_db)
         override_records, override_error = read_overrides_safe(db_path=tracking_db)
-        top_items = annotate_overrides(annotate_discards(matches[:6], discard_records), override_records)
+        top_items = annotate_overrides(annotate_discards(matches[:5], discard_records), override_records)
         undo = None
         if undo_target and undo_operation and discard_records is not None:
             decision = discard_records.get(undo_target)
@@ -1426,12 +1424,23 @@ def create_app(
             if rem:
                 reminders.append({**rec, "reminder": rem, "overdue": rem < today_iso})
         reminders.sort(key=lambda r: r["reminder"])
-        saved_count = sum(1 for r in rows if r.get("favorite") or r.get("state") in ("guardada", "por_preparar"))
-        applied_count = sum(r.get("state") in ACTIVE_STATES for r in rows)
         search_available = snapshot.get("search_available", True)
         warnings = list(dict.fromkeys(
             warning for warning in (*snapshot["warnings"], profile_error) if warning and warning != tracking_error
         ))
+        dates_partial = any(not item.get("first_published") for item in matches)
+        scores = [item["score"] for item in today_items if item.get("score") is not None]
+        metrics = (
+            ("/buscar?sort=date", "Nuevas hoy", len(today_items) if search_available else None, dates_partial),
+            ("/buscar?sort=score", "Afinidad ≥ 90 %", (
+                sum(score >= 90 for score in scores)
+                if search_available and not profile_error and (scores or not today_items) else None
+            ), dates_partial or len(scores) != len(today_items)),
+            ("/guardadas", "Guardadas de hoy", (
+                sum(bool(is_saved(tracking_map.get(item.get("target_id"), {}))) for item in today_items)
+                if search_available and tracked is not None else None
+            ), dates_partial),
+        )
         counts = store.status_counts()
         return view(
             request,
@@ -1444,14 +1453,9 @@ def create_app(
             warnings=warnings,
             top_items=top_items,
             search_available=search_available,
-            new_today=(
-                sum(item.get("first_published") == today_iso and tracked_state(item) == "nueva" for item in matches)
-                if search_available and tracked is not None else None
-            ),
-            interviews=sum(r.get("state") == "entrevista" for r in rows),
+            metrics=metrics,
+            refresh_enabled=bool(enabled()),
             reminder_count=len(reminders),
-            saved_count=saved_count,
-            applied_count=applied_count,
             reminders=reminders[:6],
             tracking_map=tracking_map,
             tracking_available=tracked is not None,
@@ -1477,7 +1481,7 @@ def create_app(
                 else OVERRIDE_NOTICE_MESSAGES.get(override_notice, "")
             ),
             undo=undo,
-            flash_ok="Oportunidad guardada." if ok else "",
+            flash_ok="Cambios guardados." if ok else "",
             counts=counts,
         )
 
@@ -2372,7 +2376,7 @@ def create_app(
     @app.post("/preparar/whatsapp", response_class=HTMLResponse)
     async def prepare_whatsapp(request: Request):
         if not _allow_local_original(request, port):
-            raise HTTPException(403, "Abrí JobBot en 127.0.0.1 para preparar WhatsApp.")
+            raise HTTPException(403, "Abrí T.E.R.O en 127.0.0.1 para preparar WhatsApp.")
         values = await form(request)
         recipient = values.get("recipient", "").strip()
         body = _normalize_multiline(values.get("body", ""))
@@ -2393,7 +2397,7 @@ def create_app(
     async def prepare_import_cit(request: Request):
         values = await form(request)
         if not _allow_local_original(request, port):
-            raise HTTPException(403, "Abrí JobBot en 127.0.0.1 para vincular un aviso.")
+            raise HTTPException(403, "Abrí T.E.R.O en 127.0.0.1 para vincular un aviso.")
         target_id = values.get("target_id", "")
         fingerprint = values.get("fingerprint", "")
         opportunity = await asyncio.to_thread(
@@ -2820,7 +2824,7 @@ def create_app(
     @app.post("/curriculums/foto")
     async def curriculums_save_photo(request: Request):
         if not _allow_local_original(request, port):
-            return Response("Abrí JobBot en 127.0.0.1 para gestionar la foto privada.", status_code=403, media_type="text/plain")
+            return Response("Abrí T.E.R.O en 127.0.0.1 para gestionar la foto privada.", status_code=403, media_type="text/plain")
         if cv_manager is None:
             return _render_curriculums(
                 request,
@@ -2889,7 +2893,7 @@ def create_app(
     @app.post("/curriculums/preview")
     async def curriculums_live_preview(request: Request):
         if not _allow_local_original(request, port):
-            return JSONResponse({"ok": False, "error": "Abrí JobBot en 127.0.0.1 para previsualizar el borrador."}, status_code=403)
+            return JSONResponse({"ok": False, "error": "Abrí T.E.R.O en 127.0.0.1 para previsualizar el borrador."}, status_code=403)
         if cv_manager is None:
             return JSONResponse({"ok": False, "error": "La gestión privada de CV no está habilitada."}, status_code=503)
         fields = await parse_form_urlencoded(
@@ -2980,7 +2984,7 @@ def create_app(
     @app.get("/curriculums/preview-pdf/{preview_token}")
     async def curriculums_live_preview_pdf(request: Request, preview_token: str):
         if not _allow_local_original(request, port):
-            raise HTTPException(403, "Abrí JobBot en 127.0.0.1 para ver esta vista previa privada.")
+            raise HTTPException(403, "Abrí T.E.R.O en 127.0.0.1 para ver esta vista previa privada.")
         entry = _take_pdf_preview(
             preview_token,
             code="live-draft",
@@ -3098,7 +3102,7 @@ def create_app(
         )
         allow_local = _allow_local_original(request, port)
         if private_pdf and not allow_local:
-            raise HTTPException(403, "Abrí JobBot en 127.0.0.1 para ver este PDF privado.")
+            raise HTTPException(403, "Abrí T.E.R.O en 127.0.0.1 para ver este PDF privado.")
         if is_local_cv(code):
             if local_catalog is None:
                 raise HTTPException(404, "CV local inexistente.")
@@ -3471,7 +3475,7 @@ def create_app(
             raise HTTPException(404, "Este aviso no tiene un CV para entrega directa")
         profile = select_profile(notice, perfil)
         if perfil_configurado(profile) and not _allow_local_original(request, port):
-            raise HTTPException(403, "Abrí JobBot en 127.0.0.1 para ver este PDF privado.")
+            raise HTTPException(403, "Abrí T.E.R.O en 127.0.0.1 para ver este PDF privado.")
         try:
             pdf = await compile_application_cv(notice, profile)
         except (CVCompilationError, OSError) as exc:
@@ -3491,7 +3495,7 @@ def create_app(
         ):
             raise HTTPException(409, "El aviso CIT seleccionado ya no pertenece a esta oportunidad.")
         if not _allow_local_original(request, port):
-            raise HTTPException(403, "Abrí JobBot en 127.0.0.1 para preparar un PDF privado.")
+            raise HTTPException(403, "Abrí T.E.R.O en 127.0.0.1 para preparar un PDF privado.")
         profile = select_profile(notice, values.get("profile"))
         requested_cv_ref = values.get("cv_ref", "").strip()
         allow_original = _allow_local_original(request, port)
@@ -3522,11 +3526,14 @@ def create_app(
                 request, notice, requested=profile, values=values, error=message, status_code=422,
                 return_to=safe_internal_return(values.get("return_to", ""), ""),
             )
-        return RedirectResponse(f"/avisos/{notice_id}/previa/{token}", status_code=303)
+        destination = f"/avisos/{notice_id}/previa/{token}"
+        if clean_return := safe_internal_return(values.get("return_to", ""), ""):
+            destination += "?" + urlencode({"return_to": clean_return})
+        return RedirectResponse(destination, status_code=303)
 
     def _validated_draft(request: Request, notice_id: int, token: str):
         if not _allow_local_original(request, port):
-            raise HTTPException(403, "Abrí JobBot en 127.0.0.1 para revisar el correo y su PDF privado.")
+            raise HTTPException(403, "Abrí T.E.R.O en 127.0.0.1 para revisar el correo y su PDF privado.")
         draft = store.preview(notice_id, token)
         if draft is None:
             raise HTTPException(409, "La vista previa cambió, venció o ya fue confirmada.")
@@ -3561,9 +3568,21 @@ def create_app(
         return _validated_draft(request, notice_id, token)[0]
 
     @app.get("/avisos/{notice_id}/previa/{token}", response_class=HTMLResponse)
-    def preview(request: Request, notice_id: int, token: str):
+    def preview(request: Request, notice_id: int, token: str, return_to: str = ""):
         notice = get_notice(notice_id)
-        draft, pdf_version = _validated_draft(request, notice_id, token)
+        clean_return = safe_internal_return(return_to, "")
+        notice_url = f"/avisos/{notice_id}"
+        if clean_return:
+            notice_url += "?" + urlencode({"return_to": clean_return})
+        try:
+            draft, pdf_version = _validated_draft(request, notice_id, token)
+        except HTTPException as exc:
+            if exc.status_code != 409:
+                raise
+            return view(
+                request, "preview.html", status_code=409, notice=notice,
+                preview_error=exc.detail, notice_url=notice_url, section=notice["section"],
+            )
         draft_cv_ref = (draft["cv_ref"] if "cv_ref" in draft.keys() else "") or ""
         return view(
             request, "preview.html", notice=notice, draft=draft,
@@ -3576,6 +3595,7 @@ def create_app(
             edit_url="/preparar?" + urlencode({
                 "target_id": draft["target_id"], "notice_id": notice_id, "channel": "Correo",
                 "profile": draft_cv_ref or draft["profile"],
+                **({"return_to": clean_return} if clean_return else {}),
             }),
             smtp_unavailable_reason=smtp_issue(),
             section=notice["section"],

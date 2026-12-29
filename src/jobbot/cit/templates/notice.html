@@ -90,7 +90,7 @@
       <label>Mensaje sugerido
         <textarea rows="5" readonly>{{ whatsapp_body }}</textarea>
       </label>
-      <p class="quiet" style="margin:var(--space-2) 0;font-size:var(--fs-xs)">Revisá el mensaje y adjuntá el PDF en el chat.</p>
+      <p class="quiet" style="margin:var(--space-2) 0;font-size:var(--fs-xs)">Adjuntá el CV en el chat y revisalo junto con el mensaje antes de enviarlo.</p>
       <div class="btn-row">
         <a class="btn btn-sm" href="{{ whatsapp_link }}" target="_blank" rel="noopener noreferrer">Abrir WhatsApp ↗</a>
         <a class="btn btn-mint btn-sm" href="/avisos/{{ notice.id }}/cv?perfil={{ selected_profile }}&amp;descargar=true">Descargar CV</a>
@@ -144,8 +144,8 @@
           <div class="btn-row" style="margin-top:4px">
             <button type="submit">Previsualizar correo</button>
             {% if saved %}
-              <a class="btn btn-ghost btn-sm" href="/avisos/{{ notice.id }}/previa/{{ saved.token }}">Vista previa guardada</a>
-              {% if not regenerated %}<a class="link-u" href="/avisos/{{ notice.id }}?perfil={{ selected_profile }}&amp;sugerencia=true">Regenerar asunto y mensaje</a>{% endif %}
+              <a class="btn btn-ghost btn-sm" href="/avisos/{{ notice.id }}/previa/{{ saved.token }}{% if return_to %}?return_to={{ return_to|urlencode }}{% endif %}">Vista previa guardada</a>
+              {% if not regenerated %}<a class="link-u" href="/avisos/{{ notice.id }}?perfil={{ selected_profile }}&amp;sugerencia=true{% if return_to %}&amp;return_to={{ return_to|urlencode }}{% endif %}">Regenerar asunto y mensaje</a>{% endif %}
             {% endif %}
           </div>
         </form>

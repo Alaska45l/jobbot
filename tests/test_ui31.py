@@ -193,13 +193,16 @@ def _extract_csrf(html: str) -> str:
     raise AssertionError("No CSRF token found")
 
 
-def test_standalone_search_app_keeps_exact_three_routes(tmp_path: Path, monkeypatch):
+def test_standalone_search_app_exposes_only_search_and_assets(tmp_path: Path, monkeypatch):
     _seed_synthetic_dbs(tmp_path)
     monkeypatch.setenv("CIT_DB_PATH", str(tmp_path / "cit.db"))
     monkeypatch.setenv("JOBBOT_DB_PATH", str(tmp_path / "catalog.db"))
     with TestClient(search_web.create_search_app(), base_url=ORIGIN) as client:
         routes = {(r.path, tuple(sorted(r.methods))) for r in client.app.routes}
-        assert routes == {("/", ("GET",)), ("/buscar", ("GET",)), ("/buscar/actualizar", ("POST",))}
+        assert routes == {
+            ("/", ("GET",)), ("/buscar", ("GET",)), ("/buscar/actualizar", ("POST",)),
+            ("/static/{asset_path:path}", ("GET",)),
+        }
         page = client.get("/buscar?q=cajera")
         assert page.status_code == 200
         assert 'href="/historial"' not in page.text

@@ -115,14 +115,14 @@ def _extract_csrf(html: str) -> str:
     raise AssertionError("No CSRF token found")
 
 
-def test_unified_six_destination_shell_and_cit_consistency(tmp_path: Path, monkeypatch):
+def test_unified_workspace_and_cit_consistency(tmp_path: Path, monkeypatch):
     store, cit_db, catalog_db = _seed(tmp_path, vacancy_count=3)
     monkeypatch.setenv("CIT_DB_PATH", str(cit_db))
     monkeypatch.setenv("JOBBOT_DB_PATH", str(catalog_db))
     monkeypatch.delenv("JOBBOT_SEARCH_SOURCES", raising=False)
     app = cit_web.create_app(store, frozenset(), port=8766, start_workers=False)
 
-    expected_labels = ["Inicio", "Explorar", "Guardadas", "Postulaciones", "Mis CV", "Configuración"]
+    expected_labels = ["Panel general", "Explorar", "Guardadas", "Postulaciones", "Mis CV", "Fuentes", "Configuración"]
     route_active = [
         ("/inicio", "/inicio"),
         ("/buscar", "/buscar"),
@@ -131,7 +131,7 @@ def test_unified_six_destination_shell_and_cit_consistency(tmp_path: Path, monke
         ("/seguimiento", "/seguimiento"),
         ("/curriculums", "/curriculums"),
         ("/configuracion", "/configuracion"),
-        ("/fuentes", "/configuracion"),
+        ("/fuentes", "/fuentes"),
         ("/", "/seguimiento"),
         ("/telefono", "/seguimiento"),
         ("/presenciales", "/seguimiento"),
@@ -190,9 +190,10 @@ def test_inicio_and_buscar_share_opportunity_ficha_and_simplify_controls(tmp_pat
         assert "¿Qué trabajo buscás?" in inicio
         assert "Localidad" in inicio
         assert "Nuevas hoy" in inicio
-        assert "Guardadas" in inicio
-        assert "Postulaciones activas" in inicio
-        assert "Entrevistas" in inicio
+        assert "Guardadas de hoy" in inicio
+        assert "Afinidad ≥ 90 %" in inicio
+        assert "Últimas oportunidades" in inicio
+        assert 'src="/static/tero/tero-pixel.svg"' in inicio
         assert "Accesos rápidos" not in inicio
         # No reminders yet -> Próximas acciones hidden
         assert "Próximas acciones" not in inicio
@@ -225,7 +226,7 @@ def test_inicio_and_buscar_share_opportunity_ficha_and_simplify_controls(tmp_pat
             assert html.count('href="#opp-detail-pane" data-skip-pane hidden') == 1
             assert html.count('id="opp-detail-pane"') == 1
             assert re.search(r'<aside id="opp-detail-pane"[^>]*tabindex="-1" hidden>', html)
-            assert 'class="opp-head-score"' in html
+            assert re.search(r'<div class="opp-columns">\s*<span>Puesto / empresa</span><span>Ubicación</span><span>Afinidad</span><span>Publicado</span>', html)
 
         # Active secondary filter auto-opens Más filtros
         filtered = client.get("/buscar?shift=Parcial").text
@@ -422,7 +423,7 @@ def test_inicio_simplification_activas_link_and_reminders_layout(tmp_path: Path,
     with TestClient(app, base_url=ORIGIN) as client:
         html = client.get("/inicio").text
         assert "Buscá oportunidades locales, guardalas y prepará tu CV" not in html
-        assert 'href="/seguimiento?state=activas"' in html
+        assert 'href="/seguimiento"' in html
         assert 'class="grid-2"' not in html
         assert "Canales y vistas secundarias" in html
         tail = html.split("Canales y vistas secundarias", 1)[1]
@@ -452,9 +453,9 @@ def test_inicio_simplification_activas_link_and_reminders_layout(tmp_path: Path,
     ("warnings", "available", "expected_value", "expected_flag"),
     [
         ([], True, "0", ""),
-        (["Una fuente quedó sin lectura."], True, "0", "parcial"),
-        (["No se pudo leer el índice de búsqueda local."], False, "—", "sin dato"),
-        ([], False, "—", "sin dato"),
+        (["Una fuente quedó sin lectura."], True, "0", "Parcial"),
+        (["No se pudo leer el índice de búsqueda local."], False, "—", "Sin dato"),
+        ([], False, "—", "Sin dato"),
     ],
 )
 def test_inicio_distinguishes_zero_partial_and_unavailable(
@@ -474,10 +475,11 @@ def test_inicio_distinguishes_zero_partial_and_unavailable(
     app = cit_web.create_app(store, frozenset(), port=8766, start_workers=False, tracking_db=catalog_db)
     with TestClient(app, base_url=ORIGIN) as client:
         html = client.get("/inicio").text
-    summary = html.split('class="stats-strip"', 1)[1].split("</nav>", 1)[0]
+    summary = html.split('class="daily-metrics"', 1)[1].split("</section>", 1)[0]
     new_today = summary.split("Nuevas hoy", 1)[1].split("</a>", 1)[0]
-    assert re.findall(r"<strong[^>]*>([^<]+)</strong>", new_today) == [expected_value]
-    assert re.findall(r'class="stat-flag">([^<]+)</span>', new_today) == ([expected_flag] if expected_flag else [])
+    assert re.findall(r'<strong class="opp-toggle-sr">([^<]+)</strong>', new_today) == [expected_value]
+    assert re.findall(r'<small>([^<]+)</small>', new_today) == ([expected_flag] if expected_flag else [])
+    assert ('class="led-display" aria-hidden="true"' in new_today) is available
     assert html.count('class="notice-diag"') == int(bool(warnings) or not available)
     if warnings:
         assert html.count(warnings[0]) == 1
@@ -489,6 +491,45 @@ def test_inicio_distinguishes_zero_partial_and_unavailable(
         assert warnings[0] in expanded.split("</details>", 1)[0]
     if not available and not warnings:
         assert "Motivo no informado" in html
+
+
+
+def test_panel_uses_five_recent_opportunities_and_daily_counts(tmp_path, monkeypatch):
+    from datetime import datetime
+
+    store, cit_db, catalog_db = _seed(tmp_path, vacancy_count=1)
+    monkeypatch.setenv("CIT_DB_PATH", str(cit_db))
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(catalog_db))
+    today = datetime.now(cit_web._ZONE).date().isoformat()
+    snapshot = cit_web.call_search(params={"q": ""}, hide_expired=False, cit_path=cit_db, tracking_db=catalog_db)
+    base = snapshot["items"][0]
+    snapshot["items"] = [
+        {
+            **base, "target_id": f"demo-{i}", "role": f"Sintética {i}",
+            "first_published": today if i < 4 else "2025-06-01",
+            "status": "Vigente", "score": (90, 89, 96, None, 99, 99)[i],
+        }
+        for i in range(6)
+    ]
+    snapshot["warnings"] = []
+
+    def date_search(**kwargs):
+        assert kwargs["sort"] == "date"
+        return snapshot
+
+    monkeypatch.setattr(cit_web, "call_search", date_search)
+    monkeypatch.setattr(cit_web, "read_tracking_safe", lambda **_: ([
+        {"target_id": "demo-1", "state": "guardada"},
+        {"target_id": "demo-4", "state": "guardada"},
+    ], None))
+    app = cit_web.create_app(store, frozenset(), port=8766, start_workers=False, tracking_db=catalog_db)
+    with TestClient(app, base_url=ORIGIN) as client:
+        page = client.get("/inicio")
+    assert page.status_code == 200
+    assert [value for _, _, value, _ in page.context["metrics"]] == [4, 2, 1]
+    assert [partial for _, _, _, partial in page.context["metrics"]] == [False, True, False]
+    assert re.findall(r'data-target-id="demo-(\d)"', page.text) == ["0", "1", "2", "3", "4"]
+    assert 'aria-label="Quitar de guardadas: Sintética 1"' in page.text
 
 
 def test_opportunity_card_filters_unsafe_urls_and_contextual_channel_actions(tmp_path: Path, monkeypatch):

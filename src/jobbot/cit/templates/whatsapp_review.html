@@ -8,10 +8,11 @@
   <p class="flash warn" role="alert">{{ error }}</p>
   <p>Corregí los datos en la pestaña Preparar postulación.</p>
   {% else %}
-  <p>Destinatario <strong>{{ recipient }}</strong></p>
-  <p class="preserve">{{ body }}</p>
-  <p class="quiet">WhatsApp abre el chat con el texto listo para revisar. Si descargaste el CV, adjuntalo desde el chat y decidí ahí si querés enviarlo.</p>
-  <a class="btn btn-mint" href="{{ chat_url }}" rel="noreferrer">Abrir chat ↗</a>
+  <dl class="facts"><dt>Destinatario</dt><dd>{{ recipient }}</dd></dl>
+  <h2>Mensaje para revisar</h2>
+  <p class="preserve muted-box">{{ body }}</p>
+  <p class="flash warn"><strong>Adjuntá el CV en WhatsApp.</strong> Si todavía no lo descargaste, volvé a Preparar para descargarlo. Revisá el texto y el adjunto en el chat antes de enviarlos.</p>
+  <a class="btn" href="{{ chat_url }}" rel="noreferrer">Abrir chat ↗</a>
   {% endif %}
 </section>
 {% endblock %}

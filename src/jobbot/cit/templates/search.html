@@ -1,5 +1,5 @@
 {% extends "shell.html" %}
-{% from "opportunity_card.html" import opportunity_card %}
+{% from "opportunity_card.html" import opportunity_card, opportunity_columns %}
 {% block title %}{{ 'Empresas' if params.section=='companies' else 'Explorar' }}{% endblock %}
 {% block crumb %}{{ 'explorar / empresas' if params.section=='companies' else 'explorar' }}{% endblock %}
 {% block content %}
@@ -105,12 +105,14 @@
   <div id="missing-anchor-note" class="flash warn" role="status" hidden>Este aviso ya no figura en esta vista (pudo haberse descartado, filtrado o cambiado de página).</div>
   <div class="opp-split" data-split-root>
     <a class="skip-pane-link" href="#opp-detail-pane" data-skip-pane hidden>Ir al detalle de la oportunidad seleccionada</a>
-    <div class="opp-list{% if not integrated %} opp-list-no-action{% endif %}">
+    <div class="opp-list{% if not integrated %} opp-list-no-action{% endif %}{% if not is_company %} opportunity-table{% endif %}">
+      {% if not is_company %}{{ opportunity_columns(integrated) }}{% else %}
       <div class="opp-list-head" aria-hidden="true">
         <span>{{ 'Empresa · ubicación · condiciones' if is_company else 'Puesto · empresa · condiciones' }}</span>
         <span class="opp-head-score">Puntaje</span>
         {% if integrated %}<span class="opp-head-action">Acción</span>{% endif %}
       </div>
+      {% endif %}
       {% for row in rows %}
         {{ opportunity_card(
           row,
@@ -129,7 +131,8 @@
           shift_options=shift_options|default(None),
           modality_options=modality_options|default(None),
           channel_options=channel_options|default(None),
-          index=loop.index
+          index=loop.index,
+          tabular=not is_company
         ) }}
       {% endfor %}
     </div>

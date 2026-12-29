@@ -216,7 +216,7 @@ def test_listing_quick_save_and_detail_discard_restore(env):
     assert "min-height: var(--control-h-touch)" in buscar.text
     assert ".opp-quick-bar .btn" in buscar.text
     assert 'class="coast"' not in buscar.text
-    assert "#ff783e" in buscar.text and "#84debd" in buscar.text
+    assert "#ff783e" in buscar.text and "#83d6b0" in buscar.text
     assert ".opp-quick-save { position: absolute" not in buscar.text
 
     # Direct Guardar preserves filters & #opp-<id>
@@ -225,12 +225,13 @@ def test_listing_quick_save_and_detail_discard_restore(env):
     loc = urlsplit(saved.headers["location"])
     assert loc.path == "/buscar" and loc.fragment == anchor
 
-    # Saving removes Guardar from the row and keeps Descartar in the detail.
+    # Saving switches the row bookmark to removal and keeps discard in the detail.
     after_save = client.get(saved.headers["location"])
-    assert not any(
-        f["action"] == "/seguimiento" and f["in_quick_bar"] and _field_values(f, "target_id") == [tid]
-        for f in _parse(after_save.text).forms
-    )
+    remove_form = _find_form(after_save.text, "/seguimiento", target_id=tid, in_quick_bar=True)
+    remove_fields = _field_map(remove_form)
+    assert remove_fields["state"] == ["revisada"]
+    assert remove_fields["favorite"] == ["0"]
+    assert remove_fields["next"] == _field_values(save_form, "next")
     discard_form2 = _find_form(after_save.text, "/oportunidades/descarte", target_id=tid, intent="discard")
     assert discard_form2["inside_details"] and not discard_form2["in_quick_bar"]
 

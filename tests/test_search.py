@@ -121,7 +121,10 @@ def test_cli_and_web_use_identical_readonly_data(sample):
         assert client.post("/enviar").status_code in (403, 404)
         assert {
             (route.path, tuple(sorted(route.methods))) for route in client.app.routes
-        } == {("/", ("GET",)), ("/buscar", ("GET",)), ("/buscar/actualizar", ("POST",))}
+        } == {
+            ("/", ("GET",)), ("/buscar", ("GET",)), ("/buscar/actualizar", ("POST",)),
+            ("/static/{asset_path:path}", ("GET",)),
+        }
     assert len(output["items"]) == 2
     assert output["jobs"] == 3 and output["companies"] == 1
     by_ref = {r["reference"]: r for r in output["items"]}

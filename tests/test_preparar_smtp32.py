@@ -302,6 +302,7 @@ def test_preparar_whatsapp_reviews_edited_message_without_dispatch(tmp_path, mon
         assert parse_qs(parsed.query) == {"text": [edited.replace("\r\n", "\n")]}
         assert "%0A" in link and "%2B" in link and "%26" in link
         assert "&lt;CV&gt;" in review.text
+        assert review.text.index("Adjuntá el CV en WhatsApp") < review.text.index("Abrir chat ↗")
 
         for bad_values in (
             {"recipient": ""}, {"recipient": "https://example.invalid/"},
@@ -1333,8 +1334,10 @@ def test_typst_dynamic_preview_single_compile_pages_and_smtp_profile_version(tmp
         post = client.post(f"/avisos/{nid}/preparar", data=form, headers=HEADERS, follow_redirects=False)
         assert post.status_code == 303
         preview_url = post.headers["location"]
-        review = client.get(preview_url)
+        return_path = "/buscar?q=barista#opp-prueba"
+        review = client.get(preview_url, params={"return_to": return_path})
         assert review.status_code == 200
+        assert parse_qs(urlsplit(review.context["edit_url"]).query)["return_to"] == [return_path]
         assert 'data-pdf-pages="2">2 páginas</span>' in review.text
         assert ">v2</span>" in review.text
         assert f">v{store_ver}</span>" not in review.text
@@ -1346,7 +1349,12 @@ def test_typst_dynamic_preview_single_compile_pages_and_smtp_profile_version(tmp
         #    reopening Preparar produces a fresh vista showing 1 página.
         current_pdf = one_page_pdf
         pm.rename_profile(pm_id, "Barista Editado v3", expected_version=pm.snapshot()["version"])
-        assert client.get(preview_url).status_code == 409
+        stale_review = client.get(preview_url, params={"return_to": return_path})
+        assert stale_review.status_code == 409
+        assert parse_qs(urlsplit(stale_review.context["notice_url"]).query)["return_to"] == [return_path]
+        assert "Vista previa no disponible" in stale_review.text
+        assert "Volver al aviso" in stale_review.text
+        assert "Confirmar envío" not in stale_review.text
         assert client.get(f"{preview_url}/cv").status_code == 409
         stale_edit = client.get(src_prep)
         assert stale_edit.status_code == 409

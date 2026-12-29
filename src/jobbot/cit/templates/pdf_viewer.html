@@ -1,7 +1,7 @@
 {% macro pdf_viewer(url='', title='Documento PDF', kind='', version=none, pages=none, restricted=false, download=true) %}
   {% if restricted %}
     <div class="flash warn" role="alert" data-pdf-restricted>
-      <strong>Acceso local restringido.</strong> Abrí JobBot en <code>127.0.0.1</code> para ver este PDF privado.
+      <strong>Acceso local restringido.</strong> Abrí T.E.R.O en <code>127.0.0.1</code> para ver este PDF privado.
     </div>
   {% elif url %}
     {% set dl_url = url ~ ('&' if '?' in url else '?') ~ 'descargar=true' %}

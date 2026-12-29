@@ -291,7 +291,7 @@ def test_list_detail_anchors_returns_and_fallback(tmp_path: Path, monkeypatch):
         assert f'id="{anchor}"' in html
         assert 'id="missing-anchor-note"' in html
         assert 'class="coast"' not in html
-        assert "#ff783e" in html and "#84debd" in html
+        assert "#ff783e" in html and "#83d6b0" in html
         assert "Ver oportunidad" in html
         assert '<span class="tag Vigente">' not in html
 

@@ -24,8 +24,8 @@
 
 {% if notice_id %}
 <div class="flash warn" style="display:flex;align-items:center;justify-content:space-between;gap:var(--space-3);flex-wrap:wrap">
-  <span>Este resultado tiene un aviso CIT vinculado (#{{ notice_id }}) con vista previa y confirmación manual.</span>
-  <a class="btn btn-sm" href="/avisos/{{ notice_id }}{% if return_to %}?return_to={{ return_to|urlencode }}{% endif %}">Abrir gestión CIT →</a>
+  <span>Aviso CIT vinculado (#{{ notice_id }}).</span>
+  <a class="btn btn-ghost btn-sm" href="/avisos/{{ notice_id }}{% if return_to %}?return_to={{ return_to|urlencode }}{% endif %}">Abrir gestión CIT →</a>
 </div>
 {% endif %}
 
@@ -127,7 +127,7 @@
           <button type="submit"{% if cit_submit_blocked %} disabled{% endif %}>Revisar correo y PDF</button>
           <button type="button" class="btn-ghost" data-copy-target="draft-body" data-copy-status="copy-status">Copiar borrador</button>
           {% if cit_saved %}
-          <a class="btn btn-ghost btn-sm" href="/avisos/{{ notice_id }}/previa/{{ cit_saved.token }}">Vista previa guardada</a>
+          <a class="btn btn-ghost btn-sm" href="/avisos/{{ notice_id }}/previa/{{ cit_saved.token }}{% if return_to %}?return_to={{ return_to|urlencode }}{% endif %}">Vista previa guardada</a>
           {% endif %}
           <span id="copy-status" role="status" class="mint" hidden></span>
         </div>

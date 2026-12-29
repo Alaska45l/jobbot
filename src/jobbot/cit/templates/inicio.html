@@ -1,73 +1,45 @@
 {% extends "shell.html" %}
-{% from "opportunity_card.html" import opportunity_card %}
-{% block title %}Inicio{% endblock %}
-{% block crumb %}inicio{% endblock %}
-{% block bar_status %}<span class="status-dot">■ Modo local</span>{% endblock %}
+{% from "opportunity_card.html" import opportunity_card, opportunity_columns %}
+{% from "mascot.html" import tero_scene %}
+{% from "led_counter.html" import led_counter %}
+{% block title %}Panel general{% endblock %}
+{% block crumb %}Panel general{% endblock %}
 {% block content %}
 {% include "discard_feedback.html" %}
 {% if override_notice %}<div class="flash {{ 'err' if override_error or override_notice_kind in ('read', 'conflict') else 'ok' }}" role="status">{{ override_notice }}</div>{% endif %}
 {% if flash_ok %}<div class="flash ok" role="status">{{ flash_ok }}</div>{% endif %}
 
-<h1 class="opp-toggle-sr">Inicio</h1>
-<form class="panel search-panel" method="get" action="/buscar" aria-label="Buscar oportunidades">
-  <div class="search-bar">
-    <label>¿Qué trabajo buscás?
-      <input type="search" name="q" placeholder="Caja, reposición" maxlength="240">
-    </label>
-    <label>Localidad
-      <input name="city" value="{{ default_city }}" maxlength="240">
-    </label>
-    <input type="hidden" name="sort" value="score">
-    <button type="submit">⌕ Buscar</button>
-  </div>
-</form>
+<header class="page-head">
+  <h1>Panel general</h1>
+  <a class="btn{{ '' if refresh_enabled else ' btn-ghost' }}" href="/fuentes">{{ 'Actualizar fuentes' if refresh_enabled else 'Ver fuentes' }}</a>
+</header>
 
-{% set _tr_ok = tracking_available|default(false) %}
 {% set _search_ok = search_available if search_available is defined else true %}
 {% set _warn_list = warnings|default([]) %}
 {% set _has_warn = _warn_list|length > 0 %}
-{% set _new_today = new_today if (new_today is defined) else None %}
-<nav class="stats-strip" aria-label="Resumen de estado">
-  <a class="stat" href="/buscar?sort=date">
-    <span class="stat-label">Nuevas hoy</span>
-    <span class="stat-val">
-      {% if _new_today is none or (not _search_ok) or (not _tr_ok) %}
-        <strong class="missing" title="Sin lectura completa de búsqueda o seguimiento">—</strong>
-        <span class="stat-flag">sin dato</span>
-      {% elif _has_warn %}
-        <strong class="missing" title="Hay avisos de fuentes; el conteo puede estar incompleto">{{ _new_today }}</strong>
-        <span class="stat-flag">parcial</span>
-      {% else %}
-        <strong>{{ _new_today }}</strong>
-      {% endif %}
-    </span>
-  </a>
-  <a class="stat" href="/guardadas">
-    <span class="stat-label">Guardadas</span>
-    <span class="stat-val">
-      {% if _tr_ok %}<strong>{{ saved_count }}</strong>{% else %}<strong class="missing" title="Sin lectura de seguimiento local">—</strong><span class="stat-flag">sin dato</span>{% endif %}
-    </span>
-  </a>
-  <a class="stat" href="/seguimiento?state=activas">
-    <span class="stat-label">Postulaciones activas</span>
-    <span class="stat-val">
-      {% if _tr_ok %}<strong>{{ applied_count }}</strong>{% else %}<strong class="missing" title="Sin lectura de seguimiento local">—</strong><span class="stat-flag">sin dato</span>{% endif %}
-    </span>
-  </a>
-  <a class="stat" href="/seguimiento?state=entrevista">
-    <span class="stat-label">Entrevistas</span>
-    <span class="stat-val">
-      {% if _tr_ok %}<strong>{{ interviews }}</strong>{% else %}<strong class="missing" title="Sin lectura de seguimiento local">—</strong><span class="stat-flag">sin dato</span>{% endif %}
-    </span>
-  </a>
-</nav>
+<section class="tero-hero" aria-labelledby="daily-title">
+  <div class="daily-summary">
+    <h2 id="daily-title">Resumen de hoy</h2>
+    <div class="daily-metrics">
+      {% for href, label, value, partial in metrics %}
+      <a class="daily-metric" href="{{ href }}">
+        <span>{{ label }}</span>
+        {{ led_counter(value) }}
+        {% if value is none %}<small>Sin dato</small>
+        {% elif partial or _has_warn %}<small>Parcial</small>{% endif %}
+      </a>
+      {% endfor %}
+    </div>
+  </div>
+  {{ tero_scene('') }}
+</section>
 
 {% if tracking_error or _has_warn or (not _search_ok) %}
 {% set _reason_count = (1 if tracking_error else 0) + (_warn_list|reject('equalto', tracking_error|default(''))|list|length) %}
 <div class="flash {{ 'err' if (tracking_error or not _search_ok) else 'warn' }} notice-box notice-compact" role="{{ 'alert' if (tracking_error or not _search_ok) else 'status' }}">
   <details class="notice-details">
     <summary class="notice-summary">
-      <span class="notice-impact">▲ {% if (not _search_ok) and tracking_error %}Sin índice ni seguimiento local.{% elif not _search_ok %}Sin índice local («Nuevas hoy» = «—»).{% elif tracking_error and _has_warn %}Sin seguimiento y avisos en fuentes.{% elif tracking_error %}Sin seguimiento local (contadores = «—»).{% else %}Resultados posiblemente incompletos ({{ _warn_list|length }} aviso{{ 's' if _warn_list|length != 1 else '' }}).{% endif %}</span>
+      <span class="notice-impact">▲ {% if (not _search_ok) and tracking_error %}Sin índice ni seguimiento local.{% elif not _search_ok %}Sin índice local («Nuevas hoy» = «—»).{% elif tracking_error and _has_warn %}Sin seguimiento y avisos en fuentes.{% elif tracking_error %}Sin seguimiento local (guardadas de hoy sin dato).{% else %}Resultados posiblemente incompletos ({{ _warn_list|length }} aviso{{ 's' if _warn_list|length != 1 else '' }}).{% endif %}</span>
       <span class="notice-toggle-hint">Causas</span>
     </summary>
     <div class="notice-details-body">
@@ -89,24 +61,20 @@
 
 <section class="inicio-top-section" style="min-width:0">
   <div class="panel-head inicio-list-title">
-    <h2>Vacantes prioritarias</h2>
+    <h2>Últimas oportunidades</h2>
     <div class="btn-row" style="gap:var(--space-3)">
       {% if reminders %}
         <a class="link-u rem-link" href="#proximas-acciones">Próximas acciones ({{ reminder_count|default(reminders|length) }}) ↓</a>
       {% endif %}
-      <a class="link-u" href="/buscar?sort=score">Explorar todas →</a>
+      <a class="link-u" href="/buscar?sort=date">Ver todas →</a>
     </div>
   </div>
   {% if top_items %}
   <div id="missing-anchor-note" class="flash warn" role="status" hidden>Este aviso ya no figura en esta vista (pudo haberse descartado, filtrado o cambiado de página).</div>
-  <div class="opp-split" data-split-root>
+  <div class="opp-split" data-split-root data-split-deferred>
     <a class="skip-pane-link" href="#opp-detail-pane" data-skip-pane hidden>Ir al detalle de la oportunidad seleccionada</a>
-    <div class="opp-list">
-      <div class="opp-list-head" aria-hidden="true">
-        <span>Puesto · empresa · condiciones</span>
-        <span class="opp-head-score">Puntaje</span>
-        <span class="opp-head-action">Acción</span>
-      </div>
+    <div class="opp-list opportunity-table">
+      {{ opportunity_columns(true) }}
       {% for item in top_items %}
         {{ opportunity_card(
           item,
@@ -125,7 +93,8 @@
           shift_options=shift_options|default(None),
           modality_options=modality_options|default(None),
           channel_options=channel_options|default(None),
-          index=loop.index
+          index=loop.index,
+          tabular=true
         ) }}
       {% endfor %}
     </div>
@@ -135,12 +104,25 @@
   </div>
   {% else %}
   <div class="panel empty">
-    <h3>Sin vacantes locales todavía</h3>
+    <h3>{{ "Sin vacantes locales todavía" if _search_ok else "Índice local no disponible" }}</h3>
     <p>Revisá tus fuentes o cambiá la localidad en Configuración.</p>
     <a class="btn btn-sm" href="/fuentes">Ir a Fuentes →</a>
   </div>
   {% endif %}
 </section>
+
+<form class="panel search-panel" method="get" action="/buscar" aria-label="Buscar oportunidades">
+  <div class="search-bar">
+    <label>¿Qué trabajo buscás?
+      <input type="search" name="q" placeholder="Caja, reposición" maxlength="240">
+    </label>
+    <label>Localidad
+      <input name="city" value="{{ default_city }}" maxlength="240">
+    </label>
+    <input type="hidden" name="sort" value="score">
+    <button type="submit">⌕ Buscar</button>
+  </div>
+</form>
 
 {% if reminders %}
 <aside id="proximas-acciones" class="panel flush reminders-section" aria-label="Próximas acciones">
@@ -173,7 +155,6 @@
     <a class="btn btn-ghost btn-sm" href="/presenciales">Presencial</a>
     <a class="btn btn-ghost btn-sm" href="/historial">Historial</a>
     <a class="btn btn-ghost btn-sm" href="/descartados">Descartados</a>
-    <a class="btn btn-ghost btn-sm" href="/fuentes">Fuentes</a>
   </div>
 </details>
 {% endblock %}

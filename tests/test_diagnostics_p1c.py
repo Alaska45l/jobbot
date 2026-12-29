@@ -692,3 +692,88 @@ def test_generic_html_json_ld_ui_and_manual_override_restore_score(tmp_path, mon
     assert after["original_fields"]["role"] == "Puesto por identificar"
     assert after["origins"][0]["role"] == "Persona con experiencia"
     assert after["origins"][0]["url"] == url
+
+
+@pytest.mark.parametrize(("title", "expected_generic"), [
+    ("persona con experiencia" + ", " * 40 + "cajera", False),
+    ("persona con experiencia" + " / - , " * 40 + "recepcionista", False),
+    ("persona" + ", y " * 40 + "cajera", False),
+    ("persona con experiencia" + ", " * 40 + "responsable", True),
+    ("persona" + " , " * 40 + "con experiencia" + " - " * 40 + "y" + " , " * 40 + "proactiva", True),
+    ("persona responsablemente", False),
+])
+def test_generic_role_classification_is_linear_with_repeated_separators(
+    tmp_path, monkeypatch, title, expected_generic,
+):
+    import time
+
+    catalog_db = tmp_path / "catalog.sqlite"
+    cache_db = tmp_path / "jobbot-search.sqlite"
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(catalog_db))
+    monkeypatch.setenv("CIT_DB_PATH", str(tmp_path / "cit.sqlite"))
+    entry = search.listing("Web", {"role": title, "employer": "Sep Demo"}, url="https://web.example/sep")
+    search_refresh.save(cache_db, "Web", [entry], "")
+
+    started = time.perf_counter()
+    assert search._is_generic_role(title) is expected_generic
+    item, = search.search(source="Web")["items"]
+    elapsed = time.perf_counter() - started
+    assert elapsed < 0.5
+    assert bool(item.get("uncertain_title")) is expected_generic
+    assert item["origins"][0]["role"] == search.text(title)
+    if expected_generic:
+        assert item["role"] == "Puesto por identificar"
+        assert item["score"] is None
+    else:
+        assert item["role"] == search.text(title)
+        assert item["score"] is not None
+
+
+def test_cit_only_preserves_prior_rules_and_cit_role_prevails_over_directory(tmp_path, monkeypatch):
+    catalog_db = tmp_path / "catalog.sqlite"
+    cache_db = tmp_path / "jobbot-search.sqlite"
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(catalog_db))
+    monkeypatch.setenv("CIT_DB_PATH", str(tmp_path / "cit.sqlite"))
+
+    # Sólo CIT: conserva regla previa (persona/personas + revisión OCR propia), sin pasar por _is_generic_role.
+    cit_entries = [
+        search.listing(
+            "CIT",
+            {"role": "persona", "text": "Se busca persona para atención al cliente", "employer": "CIT Demo 1"},
+            url="https://cit.example/1",
+        ),
+        search.listing(
+            "CIT",
+            {"role": "un talento con experiencia", "text": "Aviso legado CIT", "employer": "CIT Demo 2"},
+            url="https://cit.example/2",
+        ),
+    ]
+    search_refresh.save(cache_db, "CIT", cit_entries, "")
+    items = {it["employer"]: it for it in search.search(source="CIT")["items"]}
+    # Revisión OCR propia de CIT resuelve el oficio real desde la evidencia y conserva uncertain_title/score=None previos.
+    assert items["CIT Demo 1"]["role"] == "atención al cliente"
+    assert items["CIT Demo 1"]["review"] is True
+    assert items["CIT Demo 1"]["uncertain_title"] is True
+    assert items["CIT Demo 1"]["score"] is None
+    assert items["CIT Demo 1"]["origins"][0]["role"] == "persona"
+    # No aplica la nueva clasificación de Web/ATICMA a grupos sólo CIT.
+    assert items["CIT Demo 2"]["role"] == "un talento con experiencia"
+    assert not items["CIT Demo 2"].get("uncertain_title")
+
+    # Grupo mixto CIT + Web: si CIT ya propuso un oficio aceptado por su propia revisión, prevalece.
+    mixed_cit = search.listing(
+        "CIT",
+        {"role": "un talento con experiencia", "reference": "REF-MIX", "employer": "Firma Mixta"},
+        url="https://cit.example/mix",
+    )
+    mixed_web = search.listing(
+        "Web",
+        {"role": "un talento con experiencia", "reference": "REF-MIX", "employer": "Firma Mixta"},
+        url="https://web.example/mix",
+    )
+    search_refresh.save(cache_db, "CIT", [mixed_cit], "")
+    search_refresh.save(cache_db, "Web", [mixed_web], "")
+    mixed_item, = search.search(city="")["items"]
+    assert set(mixed_item["sources"]) == {"CIT", "Web"}
+    assert mixed_item["role"] == "un talento con experiencia"
+    assert not mixed_item.get("uncertain_title")

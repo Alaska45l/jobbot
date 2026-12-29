@@ -708,14 +708,46 @@ _GENERIC_TRAIT_PHRASE = (
     r"versatil(?:es)?|polivalente(?:s)?|eficientes?|entusiastas?|capacidad\s+de\s+(?:trabajo|aprendizaje)"
     r"|en\s+el\s+(?:puesto|rubro|area|cargo)"
 )
-_GENERIC_TAIL_RE = re.compile(
-    rf"^(?:[\s,:;/-])*(?:{_GENERIC_TRAIT_PHRASE})"
-    rf"(?:(?:[\s,:;/-]+|\b(?:y|o|e)\b\s*)+(?:{_GENERIC_TRAIT_PHRASE}))*[\s.,:;/-]*$"
-)
+_GENERIC_TRAIT_RE = re.compile(rf"(?:{_GENERIC_TRAIT_PHRASE})")
+_GENERIC_SEP_RE = re.compile(r"[\s,:;/-]+")
+_GENERIC_CONJ_RE = re.compile(r"(?:y|o|e)\b")
 _STANDALONE_EXPERIENCE_RE = re.compile(
     r"^(?:con|sin)\s+(?:o\s+sin\s+)?experiencia(?:\s+(?:previa|comprobable|minima|excluyente))?"
     r"(?:\s+en\s+el\s+(?:puesto|rubro|area|cargo))?$"
 )
+
+
+def _is_generic_tail(tail: str) -> bool:
+    """Linear scan over separators, optional y/o/e conjunctions, and generic traits."""
+    pos = 0
+    end = len(tail)
+    count = 0
+    while pos < end:
+        sep = _GENERIC_SEP_RE.match(tail, pos)
+        sep_len = (sep.end() - pos) if sep else 0
+        if count > 0 and sep_len == 0:
+            return False
+        pos += sep_len
+        if pos >= end:
+            break
+        if count > 0:
+            conj = _GENERIC_CONJ_RE.match(tail, pos)
+            if conj:
+                pos = conj.end()
+                sep = _GENERIC_SEP_RE.match(tail, pos)
+                if not sep or sep.end() == pos:
+                    return False
+                pos = sep.end()
+                if pos >= end:
+                    return False
+        trait = _GENERIC_TRAIT_RE.match(tail, pos)
+        if not trait or trait.end() == pos:
+            return False
+        if trait.end() < end and tail[trait.end()].isalnum():
+            return False
+        pos = trait.end()
+        count += 1
+    return count > 0
 
 
 def _is_generic_role(value: str) -> bool:
@@ -729,7 +761,7 @@ def _is_generic_role(value: str) -> bool:
     if not match:
         return False
     tail = (match.group(1) or "").strip(" .,;:-–—/")
-    return not tail or bool(_GENERIC_TAIL_RE.fullmatch(tail))
+    return not tail or _is_generic_tail(tail)
 
 
 def _review_cit(group):
@@ -1122,9 +1154,22 @@ def _search_impl(
 
     alias_map = {}
     for group in groups:
-        if "CIT" in group["sources"]:
+        has_cit = "CIT" in group["sources"]
+        if has_cit:
             _review_cit(group)
-        if _is_generic_role(group["role"]):
+        has_directory = any(src in ("Web", "ATICMA") for src in group["sources"])
+        cit_kept = (
+            has_cit
+            and not group.get("uncertain_title")
+            and any(
+                o["source"] == "CIT" and o["role"] and fold(o["role"]) == fold(group["role"])
+                for o in group["origins"]
+            )
+        )
+        if has_directory and not cit_kept:
+            if _is_generic_role(group["role"]):
+                group.update(role="Puesto por identificar", review=True, uncertain_title=True)
+        elif not has_directory and fold(group["role"]) in {"persona", "personas"}:
             group.update(role="Puesto por identificar", review=True, uncertain_title=True)
         raw_override = group.pop("_override_record", None)
         override_rec = overrides.get(group["target_id"]) or raw_override

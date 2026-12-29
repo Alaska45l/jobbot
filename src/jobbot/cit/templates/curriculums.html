@@ -535,6 +535,12 @@
   const dirtyBadge = form.querySelector("[data-dirty-badge]");
   const revNote = form.querySelector("[data-saved-rev-note]");
   const photoForms = Array.from(document.querySelectorAll("[data-photo-form]"));
+  const photoControls = photoForms.flatMap((pf) =>
+    Array.from(pf.querySelectorAll("button, input[type='file']")).map((el) => ({
+      el,
+      originalDisabled: el.disabled,
+    }))
+  );
   const photoDirtyMsg = document.querySelector("[data-photo-dirty-msg]");
 
   let debounceTimer = null;
@@ -584,14 +590,9 @@
     if (photoDirtyMsg) photoDirtyMsg.hidden = !dirty;
     photoForms.forEach((pf) => {
       pf.dataset.blockedDirty = dirty ? "true" : "false";
-      pf.querySelectorAll("button, input[type='file']").forEach((el) => {
-        if (dirty) {
-          if (!el.hasAttribute("data-orig-disabled") && el.disabled) el.dataset.origDisabled = "1";
-          el.disabled = true;
-        } else if (!el.hasAttribute("data-orig-disabled")) {
-          el.disabled = false;
-        }
-      });
+    });
+    photoControls.forEach(({ el, originalDisabled }) => {
+      el.disabled = originalDisabled || dirty;
     });
     return dirty;
   }

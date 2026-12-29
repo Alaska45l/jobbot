@@ -178,3 +178,4 @@ Objetivo diario en Mar del Plata. Primero buscar, explicar compatibilidad, guard
 - [ ] EN CURSO · Validación independiente de CAUSAS, paginación, vista previa demorada, identidad de originales, color y foto de borrador.
 - [ ] EN CURSO P1 · A08–A10. Encuadre del tero, Estado y concordancia de indicadores con listas. Conservar la cohorte de nuevas de hoy y explicitar «De las nuevas, guardadas».
 - [ ] AUTORIZADA P2 · A11–A12. Aislamiento de caché, coherencia de ejecución y versión, revisión independiente y suite completa sobre el mismo commit final. Registrar límites visuales.
+- [x] A10 · ASTRA repitió tests/test_search.py y tests/test_visual311.py en 7ffbe84. 48 aprobadas y un aviso de Starlette. Quedan A08 y A09 a cargo de HELIUM y la revisión visual independiente.

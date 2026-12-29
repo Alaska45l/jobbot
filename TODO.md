@@ -35,3 +35,10 @@ ASTRA · 29/12/2026 · 3.3.1 · Auditoría local de CIT sobre f19b582. Informe l
 ## Ideas de mejora
 
 - [ ] JB-008 · ASTRA · 29/12/2026 · 3.3.1 · Evaluar cómo distinguir ubicación y vigencia desconocidas al filtrar. En CIT faltó localidad en 59 de 73 avisos y ninguno tenía vigencia confirmada. Medir cuántos avisos útiles se perderían al ocultarlos.
+
+- [ ] JB-009 · Idea · Prioridad por definir · En evaluación · Home «Tengo 10 minutos» y crecimiento sostenible.
+  29/12/2026 · 3.3.1 · Alaska y ASTRA. Responsable de evaluación propuesto para la segunda revisión — NEON.
+  - **Hipótesis de producto.** Al abrir T.E.R.O, elegir cuánto tiempo hay hoy. Proponer hasta tres acciones explicadas y descartables, como revisar una vacante nueva, retomar un borrador o hacer seguimiento. Si no hay novedades, decirlo. Sin rachas, urgencia artificial ni envíos automáticos. Comparar tiempo y pasos hasta la primera acción útil frente al flujo actual, también en el primer uso.
+  - **Escalabilidad.** Probar una segunda ciudad y una fuente adicional sin cambiar el Home. Reutilizar el catálogo local y actualizar sólo cambios por fuente. Medir latencia p95 de apertura, memoria, duplicados y costo de actualización con el volumen inicial y 10 veces ese volumen. Comprobar que una fuente caída no bloquee las demás y que se vea la última actualización.
+  - **Modelo comercial a validar.** Mantener gratis la búsqueda, compatibilidad, postulación, seguimiento y exportación local. Evaluar licencias opcionales de instalación, capacitación y soporte para oficinas de empleo y universidades, con precio transparente y salida sin penalidad. Sin vender datos, dar acceso institucional a perfiles privados ni cobrar por visibilidad. Estimar costos de soporte y punto de equilibrio en pesos argentinos con fecha y supuestos explícitos.
+  - **Cierre de evaluación.** Documentar comparación del prototipo, mediciones de escala, evidencia disponible de disposición a pagar y riesgos de privacidad. Decidir qué probar primero, postergar o descartar por impacto y esfuerzo. Separar estimaciones de resultados reales.

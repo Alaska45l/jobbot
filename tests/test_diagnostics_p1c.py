@@ -538,3 +538,14 @@ def test_total_site_failure_does_not_refresh_empty_directory(tmp_path):
     assert states["ATICMA"]["stamp"] == old
     assert states["ATICMA"]["stale"]
     assert states["ATICMA"]["last_attempt"] != old
+
+
+@pytest.mark.parametrize("source", ["Web", "ATICMA"])
+def test_generic_directory_role_keeps_original_for_review(tmp_path, monkeypatch, source):
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(tmp_path / "catalog.sqlite"))
+    entry = search.listing(source, {"role": "Persona", "employer": "Demo"}, url="https://demo.example")
+    search_refresh.save(tmp_path / "jobbot-search.sqlite", source, [entry], "")
+    item, = search.search(source=source)["items"]
+    assert item["role"] == "Puesto por identificar"
+    assert item["origins"][0]["role"] == "Persona"
+    assert item["score"] is None and item["uncertain_title"]

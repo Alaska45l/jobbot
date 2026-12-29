@@ -1075,6 +1075,8 @@ def _search_impl(
     for group in groups:
         if "CIT" in group["sources"]:
             _review_cit(group)
+        if fold(group["role"]) in {"persona", "personas"}:
+            group.update(role="Puesto por identificar", review=True, uncertain_title=True)
         raw_override = group.pop("_override_record", None)
         override_rec = overrides.get(group["target_id"]) or raw_override
         _apply_override(group, override_rec, today, override_available=override_available)

@@ -91,6 +91,7 @@ def test_diagnostics_fresh_empty_partial_error_and_stale_cache(tmp_path: Path, m
     assert states["Web"]["cache_usable"] is True
     assert states["Web"]["stale"] is True
     assert states["Web"]["provenance"] == "stale_cache"
+    assert states["Web"]["cached_count"] == 3
     assert states["Web"]["stamp"] == old_stamp
     assert states["Web"]["last_attempt"] != old_stamp
     assert sum(1 for e in entries if e["source"] == "Web") == 3
@@ -185,3 +186,97 @@ def test_fuentes_ui_renders_provenance_and_states(tmp_path: Path, monkeypatch):
         assert "Última lectura válida:" in resp.text
         assert "Último intento:" in resp.text
         assert "Empresas/directorio:" in resp.text
+
+
+def test_cit_partial_refresh_preserves_entries_provenance_and_cache_age(tmp_path: Path, monkeypatch):
+    from dataclasses import make_dataclass
+
+    cit_db = tmp_path / "cit.sqlite"
+    catalog_db = tmp_path / "catalog.sqlite"
+    cache_db = tmp_path / "jobbot-search.sqlite"
+    monkeypatch.setenv("JOBBOT_SEARCH_SOURCES", "CIT")
+    monkeypatch.setattr(search_refresh, "paths", lambda: (cit_db, catalog_db, cache_db))
+
+    FakeNotice = make_dataclass(
+        "FakeNotice",
+        ["text", "role", "employer", "profile", "email", "phone", "whatsapp", "address",
+         "subject", "evidence", "reason", "actionable", "physical_only", "phone_only", "email_hint"],
+    )
+    notice_obj = FakeNotice(
+        text="Buscamos Barista en Mar del Plata",
+        role="Barista",
+        employer="Cafe CIT",
+        profile="CV_Barista",
+        email="rrhh@example.com",
+        phone="",
+        whatsapp=False,
+        address="",
+        subject="",
+        evidence="",
+        reason="",
+        actionable=True,
+        physical_only=False,
+        phone_only=False,
+        email_hint="",
+    )
+    post_obj = SimpleNamespace(
+        id="p1",
+        url="https://cit.example.com/post/1",
+        published="2026-12-27",
+        images=(),
+    )
+
+    def sync_partial(sink):
+        fp = "fp-cit-1"
+        sink.save_notice(fp, notice_obj, False)
+        sink.finish_post(post_obj, [fp])
+        raise RuntimeError("segundo post falló")
+
+    monkeypatch.setattr("jobbot.cit.service.sync", sync_partial)
+    asyncio.run(search_refresh.refresh("CIT"))
+    entries, states = search_refresh.cached(cache_db)
+    assert len(entries) == 1
+    assert entries[0]["fingerprint"] == "fp-cit-1"
+    assert entries[0]["cit_text"] == "Buscamos Barista en Mar del Plata"
+    assert states["CIT"]["status"] == "partial"
+    assert states["CIT"]["provenance"] == "fresh_partial"
+    assert states["CIT"]["cached_count"] == 0
+    assert states["CIT"]["fresh_count"] == 1
+    first_stamp = states["CIT"]["stamp"]
+    assert first_stamp != ""
+
+    # Subsequent full outage with that 1 cached CIT notice reports cached_count == 1.
+    def sync_fail(sink):
+        raise RuntimeError("caída total CIT")
+
+    monkeypatch.setattr("jobbot.cit.service.sync", sync_fail)
+    asyncio.run(search_refresh.refresh("CIT"))
+    entries2, states2 = search_refresh.cached(cache_db)
+    assert len(entries2) == 1
+    assert entries2[0]["fingerprint"] == "fp-cit-1"
+    assert states2["CIT"]["status"] == "error"
+    assert states2["CIT"]["provenance"] == "cached"
+    assert states2["CIT"]["cached_count"] == 1
+    assert states2["CIT"]["stamp"] == first_stamp
+
+    # Old stamp is preserved when a partial read retains prior cached entries.
+    old_stamp = (datetime.now(search.ZONE) - timedelta(days=10)).isoformat(timespec="seconds")
+    with closing(sqlite3.connect(cache_db)) as db, db:
+        db.execute("UPDATE public_search SET stamp=? WHERE source='CIT'", (old_stamp,))
+
+    def sync_partial_second(sink):
+        fp2 = "fp-cit-2"
+        sink.save_notice(fp2, notice_obj, False)
+        sink.finish_post(SimpleNamespace(id="p2", url="https://cit.example.com/post/2", published="2026-12-28", images=()), [fp2])
+        raise RuntimeError("tercer post falló")
+
+    monkeypatch.setattr("jobbot.cit.service.sync", sync_partial_second)
+    asyncio.run(search_refresh.refresh("CIT"))
+    entries3, states3 = search_refresh.cached(cache_db)
+    assert {e["fingerprint"] for e in entries3} == {"fp-cit-1", "fp-cit-2"}
+    assert states3["CIT"]["status"] == "partial"
+    assert states3["CIT"]["provenance"] == "fresh_and_cache"
+    assert states3["CIT"]["cached_count"] == 1
+    assert states3["CIT"]["fresh_count"] == 1
+    assert states3["CIT"]["stamp"] == old_stamp
+    assert states3["CIT"]["stale"] is True

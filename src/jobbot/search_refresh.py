@@ -157,8 +157,9 @@ def cached(path):
                 elif status == "empty":
                     state["provenance"] = ("stale_cache" if stale else "cached") if decoded else "empty"
                 elif status == "partial":
-                    state["provenance"] = "fresh_and_cache"
+                    state["provenance"] = "fresh_and_cache" if state["cached_count"] > 0 else "fresh_partial"
                 elif status == "error":
+                    state["cached_count"] = len(decoded)
                     state["provenance"] = ("stale_cache" if stale else "cached") if decoded else "none"
             if not entries and states and all(state["error"] for state in states.values()):
                 if any(state["error"].startswith("No se pudo leer la copia") for state in states.values()):
@@ -322,6 +323,14 @@ async def collect_with_status(source):
         try:
             await asyncio.to_thread(sync, sink)
         except RuntimeError:
+            if sink.entries:
+                return sink.entries, {
+                    "status": "partial",
+                    "error": "Lectura parcial de CIT: falló un tramo. Se conservan los avisos válidos y la caché previa.",
+                    "fresh_count": len(sink.entries),
+                    "failed_count": 1,
+                    "failed_domains": [],
+                }
             if sink.saw_images:
                 try:
                     await asyncio.to_thread(check_ocr)
@@ -469,9 +478,11 @@ def save(path, source, entries, error, *, retain=False, status=None, meta=None):
         cached_count = 0
         resolved_status = _infer_status(attempt if not error else "", error, len(entries), status or "")
         is_partial = resolved_status == "partial"
+        previous_stamp = ""
         if retain and (not error or is_partial):
-            previous = db.execute("SELECT items FROM public_search WHERE source=?", (source,)).fetchone()
+            previous = db.execute("SELECT items, stamp FROM public_search WHERE source=?", (source,)).fetchone()
             if previous:
+                previous_stamp = previous[1] or ""
                 try:
                     older = _decode_items(source, previous[0])
                 except (ValueError, TypeError, RecursionError):
@@ -496,6 +507,8 @@ def save(path, source, entries, error, *, retain=False, status=None, meta=None):
         stored_meta["cached_count"] = cached_count if not error or is_partial else stored_meta.get("cached_count", 0)
         stored_meta.setdefault("failed_count", 1 if resolved_status == "error" else 0)
         update_valid = not error or is_partial
+        # Keep the prior stamp when partial reads retain cached items so cache age is not masked.
+        update_stamp = (not error) or (is_partial and not (cached_count > 0 and previous_stamp))
         db.execute(
             """INSERT INTO public_search(source,stamp,error,items,last_attempt,status,meta) VALUES(?,?,?,?,?,?,?)
                ON CONFLICT(source) DO UPDATE SET
@@ -507,14 +520,14 @@ def save(path, source, entries, error, *, retain=False, status=None, meta=None):
                    stamp=CASE WHEN ? THEN excluded.stamp ELSE stamp END""",
             (
                 source,
-                attempt if update_valid else "",
+                attempt if update_stamp else "",
                 error,
                 json.dumps(entries, ensure_ascii=False),
                 attempt,
                 resolved_status,
                 json.dumps(stored_meta, ensure_ascii=False),
                 1 if update_valid else 0,
-                1 if update_valid else 0,
+                1 if update_stamp else 0,
             ),
         )
 

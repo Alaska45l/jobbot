@@ -1481,7 +1481,11 @@
     }
     @container (max-width: 820px) {
       .daily-summary { width: 100% }
-      .tero-hero .tero-scene-img { mask-image: none; opacity: .14 }
+      .tero-hero .tero-scene-img {
+        opacity: .14;
+        /* Atenuar el dibujo detrás de las cifras y sus rótulos. */
+        mask-image: linear-gradient(#000 12%, #0003 34% 86%, #000);
+      }
     }
     @media (max-width: 530px) {
       .tero-hero { min-height: 0 }

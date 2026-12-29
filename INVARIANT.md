@@ -202,3 +202,4 @@ Objetivo diario en Mar del Plata. Primero buscar, explicar compatibilidad, guard
 ### 3.3.1 · Segunda revisión autónoma · 29/12/2026
 - [x] ASTRA centralizó los pendientes en [TODO.md](TODO.md). Las entradas anteriores de auditoría corresponden a JB-001 a JB-004. Actualizar cada caso ahí sin duplicarlo.
 - [ ] AUTORIZADA · ASTRA revisa TODO.md, prioriza los dos P2 de CIT y ranking (JB-001 y JB-002) y coordina su corrección y verificación dentro del alcance vigente. Registrar evidencia antes de cerrar. Las ideas quedan para evaluación.
+- [ ] AUTORIZADA · JB-010 · Tras los P2, evaluar los cinco portales e implementar las integraciones viables según [TODO.md](TODO.md). Las demás ideas siguen en evaluación.

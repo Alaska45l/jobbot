@@ -329,9 +329,10 @@ def test_catalogue_initialization_and_failures_keep_valid_cache(local, schema):
     result = search("caja", today=TODAY)
     assert [item["employer"] for item in result["items"]] == ["Faro Caché"]
     assert not result["states"]["Web"]["error"]
-    assert ("Web y ATICMA sin lectura local. Revisá la base." in result["warnings"]) == (
-        schema in {"damaged", "view"}
-    )
+    for source in ("Web", "ATICMA"):
+        assert (f"{source} · No se pudo leer la base local." in result["warnings"]) == (
+            schema in {"damaged", "view"}
+        )
     if schema == "normal":
         directory = search(section="companies", today=TODAY)
         assert [item["employer"] for item in directory["items"]] == ["Faro Demo"]
@@ -347,5 +348,5 @@ def test_uninitialized_catalogue_reports_damaged_cache_separately(local):
     result = search(today=TODAY)
     assert result["items"] == []
     assert result["states"]["Actualización"]["error"] == "No se pudo leer la copia local."
-    assert "Web y ATICMA sin lectura local. Revisá la base." not in result["warnings"]
+    assert not any("No se pudo leer la base local." in warning for warning in result["warnings"])
     assert (catalog.read_bytes(), cache.read_bytes()) == before

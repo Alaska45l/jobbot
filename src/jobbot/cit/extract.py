@@ -27,6 +27,7 @@ _TITLE_END = re.compile(
 )
 _TITLE_CONTINUES = re.compile(r"\b(?:de|en|para)$", re.IGNORECASE)
 _GENERIC_TITLE = re.compile(r"(?:personal|gente|perfil|talento)(?:$|\s+(?:para|con|tecnico|proactivo|femenino|masculino)\b)")
+_PERSON_FOR_ROLE = re.compile(r"^personas?\s+para\s+(?:(?:puesto|tareas|funciones)\s+de\s+)?", re.I)
 _CONTEXT_LINE = re.compile(
     r"\b(?:requisitos|requerimientos|experiencia|asunto|referencia|referencias|enviar|ofrecemos|condiciones|beneficios|licencia|horario)\b"
 )
@@ -436,6 +437,8 @@ def _is_rejected_title(canonical: str, raw: str) -> bool:
         return True
     if _GENERIC_TITLE.match(canonical) or _TITLE_CONTINUES.search(canonical):
         return True
+    if re.match(r"^personas?\b", canonical):
+        return True
     if re.match(r"^(?:jornada\b|persona\s+resolutiva\b|horarios?\s*:)", canonical):
         return True
     if _SHIFT_TITLE.fullmatch(canonical) or _TRAIT_TITLE.fullmatch(canonical):
@@ -483,6 +486,7 @@ def detect_role(lines: tuple[Line, ...], employer: str = "") -> RoleMatch:
                 break
         if not fragment or len(fragment) > 90:
             continue
+        fragment = _PERSON_FOR_ROLE.sub("", fragment).strip()
         canonical = re.sub(r"(?<=\w)/(?:a|o|as|os)\b", "", normalize(fragment))
         parts = canonical.rsplit(" ", 1)
         if len(parts) == 2 and _SCAN_NOISE.fullmatch(parts[-1]) and coincidencias_puesto(parts[0], context, titulo_completo=True):

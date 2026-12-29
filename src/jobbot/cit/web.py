@@ -1350,7 +1350,7 @@ def create_app(
             return_to=clean_return, back_url=back_url, back_label=back_text,
         )
 
-    def _safe_search_snapshot(*, section: str = "jobs", sort: str = "date", city: str = "") -> dict:
+    def _safe_search_snapshot(*, section: str = "jobs", sort: str = "date", city: str = "", hide_expired: bool = False) -> dict:
         try:
             return call_search(
                 params={
@@ -1362,7 +1362,7 @@ def create_app(
                     "age": "",
                     "section": section,
                 },
-                hide_expired=False,
+                hide_expired=hide_expired,
                 cit_path=store.path,
                 sort=sort,
                 tracking_db=tracking_db,
@@ -1383,6 +1383,7 @@ def create_app(
     def inicio(
         request: Request,
         ok: str = "",
+        updated: bool = False,
         discard_notice: str = "",
         override_notice: str = "",
         undo_target: str = "",
@@ -1391,7 +1392,7 @@ def create_app(
     ):
         profile, profile_error = read_profile_safe(db_path=tracking_db)
         city = (profile or {}).get("city", CITY)
-        snapshot = _safe_search_snapshot(section="jobs", sort="date", city=city)
+        snapshot = _safe_search_snapshot(section="jobs", sort="date", city=city, hide_expired=True)
         tracked, tracking_error = read_tracking_safe(db_path=tracking_db)
         tracking_map = tracking_by_target(tracked)
         rows = tracked or []
@@ -1460,6 +1461,9 @@ def create_app(
             dates_partial=search_available and dates_partial,
             metrics=metrics,
             refresh_enabled=bool(enabled()),
+            refresh_complete=updated,
+            source_diagnostics=snapshot["states"],
+            all_sources=SOURCES,
             reminder_count=len(reminders),
             reminders=reminders[:6],
             tracking_map=tracking_map,

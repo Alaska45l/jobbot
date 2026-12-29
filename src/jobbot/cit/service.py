@@ -49,26 +49,34 @@ def _save_asset(store: Store, fingerprint: str, notice: Notice, historical: bool
     return store.save_notice(fingerprint, notice, historical)
 
 
-def _process_image(store: Store, url: str, historical: bool) -> int | None:
+def _process_image(store: Store, url: str, historical: bool, observe=None) -> int | None:
     try:
         data = download(url, image=True)
     except HTTPError as exc:
         if exc.code not in (404, 410):
             raise
+        if observe:
+            observe("unavailable")
         fingerprint = sha256(f"unavailable:{url}".encode()).hexdigest()
         return _save_asset(store, fingerprint, Notice("", reason=f"Imagen original no disponible ({exc.code})"), historical)
     except ValueError as exc:
+        if observe:
+            observe("unavailable")
         fingerprint = sha256(f"invalid:{url}".encode()).hexdigest()
         return _save_asset(store, fingerprint, Notice("", reason=str(exc)), historical)
     fingerprint = sha256(data).hexdigest()
     existing = store.known(fingerprint)
     if existing is not None:
+        if observe:
+            observe("reused")
         return existing
     try:
         first, second = read_image(data)
         notice = extract_notice(first, second)
     except ImageUnreadable as exc:
         notice = Notice("", reason=str(exc))
+    if observe:
+        observe("read" if notice.text.strip() else "unreadable")
     return _save_asset(store, fingerprint, notice, historical)
 
 
@@ -80,15 +88,27 @@ def _process_post(store: Store, post: Post, historical: bool, stop: Event | None
         return
 
     assets = {}
+    observe = getattr(store, "observe_image", None)
+    retry = False
     for url in post.images:
         if stop is not None and stop.is_set():
             return
-        notice_id = _process_image(store, url, historical)
+        try:
+            notice_id = _process_image(store, url, historical, observe)
+        except (OSError, RuntimeError, ValueError):
+            if observe is None:
+                raise
+            observe("failed")
+            retry = True
+            continue
         if notice_id is not None:
             assets.setdefault(notice_id, url)
     # Un pie con instrucciones propias puede representar un aviso distinto.
     # Cada imagen conserva sus instrucciones para evitar cruzar empleadores.
     if post.text or not post.images:
+        observe_text = getattr(store, "observe_text", None)
+        if observe_text:
+            observe_text()
         text = post.text or post.title
         lines = tuple(Line(line.strip()) for line in text.splitlines() if line.strip())
         notice = extract_notice(lines)
@@ -97,6 +117,8 @@ def _process_post(store: Store, post: Post, historical: bool, stop: Event | None
             notice_id = store.save_notice(digest, notice, historical)
             assets[notice_id] = ""
     store.finish_post(post, assets)
+    if retry:
+        raise RuntimeError("Imágenes CIT pendientes de reintento")
 
 
 def sync(store: Store, stop: Event | None = None) -> int:

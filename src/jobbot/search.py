@@ -813,9 +813,10 @@ def _search_impl(
     cit_by_fp = {}
     source_warnings = []
     local_source_readable = False
-    for path, reader, label in (
-        (cit_path if cit_path is not None else cit, _read_cit, "CIT"),
-        (catalog, local_catalogue, "Web y ATICMA"),
+    local_errors = {}
+    for path, reader, labels in (
+        (cit_path if cit_path is not None else cit, _read_cit, ("CIT",)),
+        (catalog, local_catalogue, ("Web", "ATICMA")),
     ):
         try:
             if path.is_file():
@@ -823,23 +824,45 @@ def _search_impl(
                     cit_items, cit_by_fp = reader(path)
                     rows.extend(cit_items)
                 else:
-                    rows.extend(list(reader(path)))
+                    rows.extend(reader(path))
                 local_source_readable = True
-            else:
-                source_warnings.append(label + " sin base local.")
         except (sqlite3.Error, OSError, ValueError):
-            source_warnings.append(label + " sin lectura local. Revisá la base.")
-    from .search_refresh import cached
+            for label in labels:
+                local_errors[label] = "No se pudo leer la base local."
+    from .search_refresh import cached, configured, enabled
 
     extra, states = cached(cache)
-    for label, source_state in states.items():
-        if source_state["error"]:
-            source_warnings.append(label + " · " + source_state["error"])
-        elif source_state.get("status") == "partial":
-            source_warnings.append(label + " · Lectura parcial.")
-    if not os.getenv("ATICMA_FILE") and not states.get("ATICMA", {}).get("error"):
-        source_warnings.append("ATICMA sin archivo configurado para importar.")
+    selected = enabled()
+    if states.get("Actualización") and any(not source or label == source for label in selected):
+        source_warnings.append("No se pudo leer la caché de las fuentes habilitadas.")
+    for label in SOURCES:
+        source_state = states.setdefault(label, {
+            "stamp": "", "error": "", "status": "uninitialized",
+        })
+        if label not in selected:
+            diagnostic = "disabled"
+        elif not configured(label):
+            diagnostic = "unconfigured"
+        elif source_state.get("stale") and source_state["status"] in ("fresh", "empty"):
+            diagnostic = "stale"
+        else:
+            diagnostic = source_state["status"]
+        source_state["diagnostic_status"] = diagnostic
+        if diagnostic == "disabled" or (source and label != source):
+            continue
+        if label in local_errors:
+            source_warnings.append(label + " · " + local_errors[label])
+        detail = {
+            "unconfigured": "Pendiente de configuración.",
+            "uninitialized": "Sin lectura.",
+            "stale": "Última lectura desactualizada.",
+            "partial": source_state["error"] or "Lectura parcial.",
+            "error": source_state["error"] or "Falló la consulta.",
+        }.get(diagnostic)
+        if detail:
+            source_warnings.append(label + " · " + detail)
     warnings.extend(source_warnings)
+    indexed_by_source = Counter(item["source"] for item in (*rows, *extra) if item["role"])
 
     # A partial public refresh must never erase other roles at this employer.
     def origin_key(v):
@@ -1094,6 +1117,16 @@ def _search_impl(
             -date.fromisoformat(g["first_published"]).toordinal() if g["first_published"] else 0,
             g["target_id"],
         ))
+    consolidated_by_source = Counter(src for group in groups if group["role"] for src in group["sources"])
+    visible_by_source = Counter(src for item in items if item["role"] for src in item["sources"])
+    for label in SOURCES:
+        consolidated = consolidated_by_source[label]
+        visible = visible_by_source[label]
+        states[label]["index_stages"] = {
+            "duplicates": max(0, indexed_by_source[label] - consolidated),
+            "excluded": consolidated - visible,
+            "visible": visible,
+        }
     companies = sum(not g["role"] for g in groups)
     return {
         "items": items,

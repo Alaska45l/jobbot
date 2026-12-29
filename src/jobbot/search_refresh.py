@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import threading
+from collections import Counter
 from contextlib import closing
 from dataclasses import asdict
 from datetime import datetime
@@ -14,10 +15,6 @@ from .search import _EXTRA_FIELDS, SOURCES, ZONE, catalogue, cit_search_role, co
 from .utils.domain import normalize_http_url, url_publicada
 
 _busy = threading.Lock()
-
-
-class OcrUnavailableError(RuntimeError):
-    """Faltan Tesseract o los modelos requeridos para leer imágenes CIT."""
 
 
 def enabled():
@@ -31,7 +28,7 @@ def _decode_items(source, payload):
         raise ValueError
     template = listing(source, {})
     required = template.keys() - _EXTRA_FIELDS
-    allowed_extra = {"fingerprint", "original_roles", "cit_text"} if source == "CIT" else set()
+    allowed_extra = {"fingerprint", "original_roles", "cit_text", "verified"} if source == "CIT" else set()
     for item in items:
         if (
             not isinstance(item, dict) or item.get("source") != source
@@ -66,8 +63,9 @@ def _decode_items(source, payload):
                 raise ValueError
         for key in ("url", "form"):
             item[key] = normalize_http_url(item[key])
-        for key in ("published", "detected", "until"):
-            if item[key] and datetime.fromisoformat(item[key]).date().isoformat() != item[key]:
+        for key in ("published", "detected", "until", "verified"):
+            stamp = item.get(key)
+            if stamp and (not isinstance(stamp, str) or datetime.fromisoformat(stamp).date().isoformat() != stamp):
                 raise ValueError
     return items
 
@@ -103,8 +101,22 @@ def _parse_meta(raw: str | None) -> dict:
     try:
         data = json.loads(raw)
         return data if isinstance(data, dict) else {}
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return {}
+
+
+def configured(source):
+    if source == "ATICMA":
+        return bool(os.getenv("ATICMA_FILE"))
+    if source == "Web":
+        return bool(os.getenv("JOBBOT_WEB_SITES")) or os.getenv("JOBBOT_WEB_DISCOVERY") == "1"
+    return True
+
+
+def _counters(raw):
+    if not isinstance(raw, dict):
+        return {}
+    return {key: value for key, value in raw.items() if type(value) is int and value >= 0}
 
 
 def cached(path):
@@ -122,6 +134,7 @@ def cached(path):
                 raw_status = (row["status"] if "status" in keys else "") or ""
                 meta = _parse_meta(row["meta"] if "meta" in keys else "")
                 last_attempt = (row["last_attempt"] if "last_attempt" in keys else stamp) or stamp
+                counts = _counters(meta)
                 state = states[source] = {
                     "stamp": stamp,
                     "error": error,
@@ -132,9 +145,16 @@ def cached(path):
                     "provenance": "none",
                     "vacancies": 0,
                     "companies": 0,
-                    "fresh_count": int(meta.get("fresh_count") or 0),
-                    "cached_count": int(meta.get("cached_count") or 0),
-                    "failed_count": int(meta.get("failed_count") or 0),
+                    "fresh_count": counts.get("fresh_count", 0),
+                    "cached_count": counts.get("cached_count", 0),
+                    "failed_count": counts.get("failed_count", 0),
+                    "stages": _counters(meta.get("stages")),
+                    "failed_domains": [domain for domain in meta["failed_domains"] if isinstance(domain, str)]
+                    if isinstance(meta.get("failed_domains"), list) else [],
+                    "sites": meta["sites"] if isinstance(meta.get("sites"), dict) else {},
+                    "retry_posts": [
+                        url for value in meta["retry_posts"] if (url := normalize_http_url(value))
+                    ] if isinstance(meta.get("retry_posts"), list) else [],
                 }
                 try:
                     decoded = _decode_items(source, payload)
@@ -148,7 +168,7 @@ def cached(path):
                 state["vacancies"] = vacancies
                 state["companies"] = companies
                 status = _infer_status(stamp, error, len(decoded), raw_status)
-                stale = bool(decoded) and _is_stale_stamp(stamp)
+                stale = _is_stale_stamp(stamp)
                 state["status"] = status
                 state["stale"] = stale
                 state["cache_usable"] = bool(decoded)
@@ -189,6 +209,25 @@ class Feed:
         self.entries = []
         self.detected = datetime.now(ZONE).isoformat()
         self.saw_images = False
+        self.retry_posts = set()
+        self._failed_before_post = 0
+        self.stages = Counter(dict.fromkeys((
+            "received", "documents", "identified", "unidentified", "advertisements",
+            "images", "images_read", "images_reused", "images_failed",
+        ), 0))
+
+    def observe_text(self):
+        self.stages["documents"] += 1
+
+    def observe_image(self, outcome):
+        if outcome == "read":
+            self.stages["images_read"] += 1
+            self.stages["documents"] += 1
+        elif outcome == "reused":
+            self.stages["images_reused"] += 1
+            self.stages["documents"] += 1
+        else:
+            self.stages["images_failed"] += 1
 
     def cursor(self):
         return None
@@ -197,27 +236,39 @@ class Feed:
         pass
 
     def begin_post(self, post):
-        if post.images:
+        self._failed_before_post = self.stages["images_failed"]
+        self.stages["received"] += 1
+        if post.advertisement:
+            self.stages["advertisements"] += 1
+        elif post.images:
+            self.stages["images"] += len(post.images)
             self.saw_images = True
         return True
 
     def known(self, fingerprint):
-        return fingerprint if fingerprint in self.notices else None
+        return fingerprint if self.notices.get(fingerprint, {}).get("text", "").strip() else None
 
     def save_notice(self, fingerprint, notice, historical):
         self.notices[fingerprint] = asdict(notice)
         return fingerprint
 
     def finish_post(self, post, notices):
+        from .cit.extract import review_stored_title
+
+        if self.stages["images_failed"] > self._failed_before_post:
+            self.retry_posts.add(post.url)
         for fingerprint in notices:
             notice = self.notices[fingerprint]
             if role := cit_search_role(notice):
+                revised, _ = review_stored_title(role, notice["text"])
+                self.stages["unidentified" if revised == "Puesto por identificar" else "identified"] += 1
                 entry = listing(
                     "CIT",
                     dict(notice, role=role, published=post.published),
                     url=post.url,
                     detected=self.detected,
                 )
+                entry["verified"] = entry["detected"]
                 if isinstance(fingerprint, str) and text(fingerprint):
                     entry["fingerprint"] = text(fingerprint)
                     original = notice["text"]
@@ -320,39 +371,47 @@ async def collect_with_status(source):
         from .cit.service import sync
 
         sink = Feed()
+        failed = False
         try:
             await asyncio.to_thread(sync, sink)
-        except RuntimeError:
-            if sink.entries:
-                return sink.entries, {
-                    "status": "partial",
-                    "error": "Lectura parcial de CIT: falló un tramo. Se conservan los avisos válidos y la caché previa.",
-                    "fresh_count": len(sink.entries),
-                    "failed_count": 1,
-                    "failed_domains": [],
-                }
-            if sink.saw_images:
-                try:
-                    await asyncio.to_thread(check_ocr)
-                except OSError as exc:
-                    raise OcrUnavailableError() from exc
-            raise
-        status = "fresh" if sink.entries else "empty"
+        except (OSError, RuntimeError, ValueError):
+            failed = True
+        images_failed = sink.stages["images_failed"]
+        error = ""
+        if (failed or images_failed) and sink.saw_images:
+            try:
+                await asyncio.to_thread(check_ocr)
+            except OSError:
+                error = "Falta Tesseract con los idiomas spa y eng."
+        if not error:
+            if images_failed:
+                error = "No se pudieron leer todas las imágenes de CIT. Podés reintentar."
+            elif failed:
+                error = "Falló un tramo de CIT. Podés reintentar."
+        stages = dict(sink.stages) if sink.stages["received"] or not failed else {}
         return sink.entries, {
-            "status": status,
-            "error": "",
+            "status": ("partial" if sink.entries else "error") if error else ("fresh" if sink.entries else "empty"),
+            "error": error,
             "fresh_count": len(sink.entries),
-            "failed_count": 0,
-            "failed_domains": [],
+            "failed_count": images_failed or int(failed),
+            "stages": stages,
+            "retry_posts": sorted(sink.retry_posts),
         }
     from .scoring.engine import analizar_empresa, scoring_to_dict
     from .scraper.engine import obtener_sitio
     from .utils.domain import extract_domain
 
+    discovery_failed = False
     if source == "ATICMA":
         from .aticma.loader import _synthetic_domains, parse_aticma_json
 
-        records = parse_aticma_json(os.environ["ATICMA_FILE"])
+        try:
+            records = parse_aticma_json(os.environ["ATICMA_FILE"])
+        except (OSError, ValueError):
+            return [], {
+                "status": "error",
+                "error": "No se pudo importar el directorio ATICMA. Revisá el archivo configurado.",
+            }
     else:
         records = [
             {"empresa": extract_domain(site), "sitio_web": site}
@@ -361,23 +420,28 @@ async def collect_with_status(source):
         ]
         if os.getenv("JOBBOT_WEB_DISCOVERY") == "1":
             known = {r["empresa"] for r in records}
-            records.extend(r for r in await discover() if r["empresa"] not in known)
-    if not records:
-        return [], {
-            "status": "empty",
-            "error": "",
-            "fresh_count": 0,
-            "failed_count": 0,
-            "failed_domains": [],
-        }
+            try:
+                records.extend(r for r in await discover() if r["empresa"] not in known)
+            except Exception:  # keep manually configured sites independent of discovery
+                discovery_failed = True
+    stages = Counter(dict.fromkeys((
+        "received", "documents", "identified", "sites_declared", "sites_checked",
+        "sites_read", "sites_unavailable", "sites_without_jobs",
+        "invalid_records",
+    ), 0))
+    stages["received"] = len(records)
+    if source == "ATICMA":
+        stages["companies_imported"] = 0
     result = []
     failed_count = 0
     failed_domains: list[str] = []
-    succeeded_records = 0
+    site_results = {}
     for record in records:
         if not isinstance(record, dict) or not text(record.get("empresa")):
-            failed_count += 1
+            stages["invalid_records"] += 1
             continue
+        if source == "ATICMA":
+            stages["companies_imported"] += 1
         raw = text(record.get("sitio_web"))
         site = normalize_http_url(raw)
         domain = extract_domain(site) if site else (
@@ -391,11 +455,14 @@ async def collect_with_status(source):
             "dominio": domain,
         }
         if raw:
+            stages["sites_declared"] += 1
             if not site:
+                stages["sites_unavailable"] += 1
                 failed_count += 1
                 if source == "ATICMA":
                     result.extend(catalogue(item, source))
                 continue
+            stages["sites_checked"] += 1
             try:
                 pages = await obtener_sitio(site)
                 if pages.estado != "ok" or not pages.paginas:
@@ -416,36 +483,41 @@ async def collect_with_status(source):
                 item["evidencia_scraping"] = enrich(
                     scoring_to_dict(score), documents, today
                 )
-                succeeded_records += 1
+                stages["documents"] += len(documents)
+                stages["sites_read"] += 1
+                site_results[domain] = {"status": "read", "last_success": item["fecha_scraping"]}
             except Exception:  # noqa: BLE001 - isolate per-site failures without hiding them
                 failed_count += 1
+                stages["sites_unavailable"] += 1
+                site_results[domain] = {"status": "unavailable"}
                 if domain and domain not in failed_domains:
                     failed_domains.append(domain)
                 if source == "ATICMA":
                     # Preserve directory company entry without inventing vacancies.
                     result.extend(catalogue(item, source))
                 continue
-        else:
-            succeeded_records += 1
-        result.extend(catalogue(item, source))
-    if failed_count and not result:
-        raise RuntimeError("Fallaron todos los sitios consultados.")
+        extracted = catalogue(item, source)
+        vacancies = sum(bool(entry["role"]) for entry in extracted)
+        stages["identified"] += vacancies
+        if site and not vacancies:
+            stages["sites_without_jobs"] += 1
+        result.extend(extracted)
+    errors = []
+    if discovery_failed:
+        errors.append("Falló el descubrimiento Web.")
     if failed_count:
-        label = "sitio falló" if failed_count == 1 else "sitios fallaron"
-        error = f"Lectura parcial: {failed_count} {label}. Se conservan resultados válidos y caché previa."
-        status = "partial"
-    elif result:
-        error = ""
-        status = "fresh"
-    else:
-        error = ""
-        status = "empty"
+        errors.append(f"Sitios fallidos: {failed_count}.")
+    if stages["invalid_records"]:
+        errors.append(f"Registros inválidos: {stages['invalid_records']}.")
+    error = " ".join(errors)
     return result, {
-        "status": status,
+        "status": ("partial" if result else "error") if error else ("fresh" if result else "empty"),
         "error": error,
-        "fresh_count": len(result),
-        "failed_count": failed_count,
+        "fresh_count": stages["identified"],
+        "failed_count": failed_count + int(discovery_failed) + stages["invalid_records"],
         "failed_domains": failed_domains,
+        "stages": dict(stages),
+        "sites": site_results,
     }
 
 
@@ -479,9 +551,10 @@ def save(path, source, entries, error, *, retain=False, status=None, meta=None):
         resolved_status = _infer_status(attempt if not error else "", error, len(entries), status or "")
         is_partial = resolved_status == "partial"
         previous_stamp = ""
-        if retain and (not error or is_partial):
-            previous = db.execute("SELECT items, stamp FROM public_search WHERE source=?", (source,)).fetchone()
-            if previous:
+        previous = None
+        if retain:
+            previous = db.execute("SELECT items, stamp, meta FROM public_search WHERE source=?", (source,)).fetchone()
+            if previous and (not error or is_partial):
                 previous_stamp = previous[1] or ""
                 try:
                     older = _decode_items(source, previous[0])
@@ -503,6 +576,17 @@ def save(path, source, entries, error, *, retain=False, status=None, meta=None):
                     cached_count = len(kept_older)
                     entries = [*entries, *kept_older]
         stored_meta = dict(meta or {})
+        previous_meta = _parse_meta(previous["meta"]) if previous else {}
+        prior_sites = previous_meta.get("sites")
+        if isinstance(prior_sites, dict):
+            sites = stored_meta.setdefault("sites", {})
+            for domain, prior in prior_sites.items():
+                if not isinstance(prior, dict) or "last_success" not in prior:
+                    continue
+                if domain in sites:
+                    sites[domain].setdefault("last_success", prior["last_success"])
+                elif error:
+                    sites[domain] = {"status": "unchecked", "last_success": prior["last_success"]}
         stored_meta.setdefault("fresh_count", fresh_count)
         stored_meta["cached_count"] = cached_count if not error or is_partial else stored_meta.get("cached_count", 0)
         stored_meta.setdefault("failed_count", 1 if resolved_status == "error" else 0)
@@ -555,14 +639,8 @@ async def refresh(only=None, *, cit_path=None):
             raise ValueError("Ruta de caché no válida.")
         for source in sources:
             error, entries, status, meta = "", [], "error", None
-            if source == "ATICMA" and not os.getenv("ATICMA_FILE"):
-                error = "Sin archivo configurado."
-            elif (
-                source == "Web"
-                and not os.getenv("JOBBOT_WEB_SITES")
-                and os.getenv("JOBBOT_WEB_DISCOVERY") != "1"
-            ):
-                error = "Sin sitios configurados."
+            if not configured(source):
+                error = "Sin archivo configurado." if source == "ATICMA" else "Sin sitios configurados."
             else:
                 try:
                     if collect is _DEFAULT_COLLECT:
@@ -572,11 +650,6 @@ async def refresh(only=None, *, cit_path=None):
                         meta = {"fresh_count": len(entries), "failed_count": 0, "failed_domains": []}
                     status = meta.get("status", "fresh" if entries else "empty")
                     error = meta.get("error", "")
-                except OcrUnavailableError:
-                    error = (
-                        "Falta Tesseract con los idiomas spa y eng. "
-                        "Se conserva la última lectura disponible."
-                    )
                 except Exception:  # noqa: BLE001 - isolate provider failures and discard raw diagnostics
                     error = (
                         "Falló la consulta. Se conserva la última lectura disponible."

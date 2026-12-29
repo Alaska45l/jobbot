@@ -3,6 +3,7 @@
 {% from "opportunity_card.html" import opportunity_card, opportunity_columns %}
 {% from "mascot.html" import tero_scene %}
 {% from "led_counter.html" import led_counter %}
+{% from "source_diagnostics.html" import source_status, source_stages %}
 {% block title %}Panel general{% endblock %}
 {% block crumb %}Panel general{% endblock %}
 {% block content %}
@@ -12,7 +13,16 @@
 
 <header class="page-head">
   <h1>Panel general</h1>
-  <a class="btn{{ '' if refresh_enabled else ' btn-ghost' }}" href="/fuentes">{{ 'Actualizar fuentes' if refresh_enabled else 'Ver fuentes' }}</a>
+  {% if refresh_enabled %}
+  <form method="post" action="/buscar/actualizar" data-guard-submit class="btn-row">
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="next" value="/inicio?updated=1">
+    <button type="submit">Actualizar fuentes</button>
+    <span role="status" class="quiet" hidden>Actualizando fuentes…</span>
+  </form>
+  {% else %}
+  <a class="btn btn-ghost" href="/fuentes">Ver fuentes</a>
+  {% endif %}
 </header>
 
 {% set _daily_partial = sources_partial or dates_partial %}
@@ -33,16 +43,17 @@
   {{ tero_scene('') }}
 </section>
 
-{% if tracking_error or _warn_list or not _search_ok or _daily_partial %}
+{% if refresh_complete or tracking_error or _warn_list or not _search_ok or _daily_partial or not metrics[0][2] %}
 {% set _reason_count = (1 if tracking_error else 0) + (_warn_list|reject('equalto', tracking_error|default(''))|list|length) %}
-<div class="flash {{ 'err' if (tracking_error or not _search_ok) else 'warn' }} notice-box notice-compact" role="{{ 'alert' if (tracking_error or not _search_ok) else 'status' }}">
-  <details class="notice-details">
+<div class="flash {{ 'err' if (tracking_error or not _search_ok) else 'warn' if (_warn_list or _daily_partial) else '' }} notice-box notice-compact" role="{{ 'alert' if (tracking_error or not _search_ok) else 'status' }}">
+  <details class="notice-details"{% if refresh_complete %} open{% endif %}>
     <summary class="notice-summary">
       <span class="notice-impact" id="daily-impact"><span aria-hidden="true">▲</span>
+        {% if refresh_complete %}Actualización terminada.{% endif %}
         {% if not _search_ok %}Sin índice local.{% endif %}
         {% if tracking_error %}Sin seguimiento local (guardadas de hoy sin dato).{% endif %}
         {% if _daily_partial %}Resumen parcial: {{ 'fuentes incompletas y avisos sin fecha' if sources_partial and dates_partial else 'fuentes incompletas' if sources_partial else 'avisos sin fecha' }}.
-        {% elif _search_ok and not tracking_error %}Hay avisos sobre los datos locales.{% endif %}
+        {% elif _search_ok and not tracking_error and not refresh_complete %}{{ "Hay avisos sobre los datos locales." if _warn_list else "Diagnóstico de fuentes." }}{% endif %}
       </span>
       <span class="notice-toggle-hint">Causas</span>
     </summary>
@@ -54,9 +65,20 @@
           {% if w != tracking_error %}<li>{{ w }}</li>{% endif %}
         {% endfor %}
       </ul>
-      {% elif not _daily_partial %}
+      {% elif not _search_ok %}
       <p class="quiet">Motivo no informado.</p>
       {% endif %}
+      {% for src in all_sources %}
+      {% set st = source_diagnostics.get(src, {}) %}
+      <details>
+        <summary>{{ src }} · {{ source_status(st) }}</summary>
+        {{ source_stages(src, st) }}
+        <p>Última lectura válida: {{ st.stamp or 'Sin registro' }} · Último intento: {{ st.last_attempt or 'Sin registro' }}</p>
+        {% if st.error and st.diagnostic_status != 'disabled' %}<p>{{ st.error }}</p>{% endif %}
+        <a href="/buscar?source={{ src }}">Ver vacantes</a>
+        {% if src != 'CIT' %}<a href="/buscar?section=companies&amp;source={{ src }}">Ver empresas</a>{% endif %}
+      </details>
+      {% endfor %}
       <a class="notice-diag" href="/fuentes#diagnostico">Ver diagnóstico →</a>
     </div>
   </details>

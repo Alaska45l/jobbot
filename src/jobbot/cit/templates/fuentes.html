@@ -1,5 +1,6 @@
 {% extends "shell.html" %}
 {% set status_in_content = true %}
+{% from "source_diagnostics.html" import source_status, source_stages %}
 {% block title %}Fuentes y diagnóstico{% endblock %}
 {% block crumb %}Configuración / Fuentes{% endblock %}
 {% block content %}
@@ -25,7 +26,7 @@
     <input type="hidden" name="next" value="/fuentes">
     <button type="submit">↻ Actualizar todas</button>
     {% for src in enabled %}
-      <button type="submit" class="btn-ghost" name="only" value="{{ src }}">{{ 'Importar ATICMA' if src=='ATICMA' else 'Actualizar ' ~ src }}</button>
+      <button type="submit" class="btn-ghost" name="only" value="{{ src }}">{{ 'Importar directorio y consultar sitios ATICMA' if src=='ATICMA' else 'Actualizar ' ~ src }}</button>
     {% endfor %}
     <span role="status" class="quiet" hidden>Actualizando fuentes…</span>
   </form>
@@ -36,13 +37,6 @@
 {% endif %}
 
 <div class="card-grid" style="margin-bottom:var(--space-4)">
-  {% set state_map = {
-    'fresh': ('Fresco', 'mint'),
-    'empty': ('Vacío válido', ''),
-    'partial': ('Parcial', 'amber'),
-    'error': ('Caída', 'amber'),
-    'uninitialized': ('Sin lectura', '')
-  } %}
   {% set prov_map = {
     'fresh': 'Datos frescos',
     'fresh_partial': 'Datos frescos parciales (sin caché previa)',
@@ -53,14 +47,13 @@
     'none': 'Sin datos locales'
   } %}
   {% for src in all_sources %}
-  {% set st = states.get(src) %}
-  {% set st_code = st.status if (st and st.status) else ('error' if (st and st.error) else ('fresh' if (st and st.stamp) else 'uninitialized')) %}
-  {% set st_label, st_tone = state_map.get(st_code, ('Sin lectura', '')) %}
+  {% set st = states.get(src, {}) %}
+  {% set st_code = st.diagnostic_status|default(st.status|default('uninitialized')) %}
   <article class="card" data-source-card="{{ src }}" data-source-status="{{ st_code }}">
     <div class="panel-head" style="margin-bottom:0">
       <h3>{{ src }}</h3>
       <div style="display:flex;gap:var(--space-1);flex-wrap:wrap">
-        <span class="tag {{ st_tone }}">{{ st_label }}</span>
+        <span class="tag {{ 'amber' if st_code in ('partial', 'error', 'stale', 'unconfigured') else '' }}">{{ source_status(st) }}</span>
         <span class="tag {{ 'mint' if src in enabled else '' }}">{{ 'Habilitada' if src in enabled else 'Sólo lectura' }}</span>
       </div>
     </div>
@@ -70,15 +63,29 @@
       <p class="quiet">Procedencia: <strong>{{ prov_map.get(st.provenance, 'Sin datos locales') }}</strong></p>
       <p class="quiet">Vacantes: <strong>{{ st.vacancies|default(0) }}</strong> · Empresas/directorio: <strong>{{ st.companies|default(0) }}</strong></p>
     {% endif %}
-    {% if st and st.error %}
+    {% if st and st.error and st_code != 'disabled' %}
       <p class="err-text">▲ {{ st.error }}{% if st.cache_usable %} ({{ 'caché vieja utilizable' if st.stale else 'caché utilizable' }}){% endif %}</p>
     {% elif st_code == 'empty' %}
       <p class="quiet">● Consulta válida sin resultados nuevos (no es una caída).</p>
-    {% elif st and st.stamp %}
+    {% elif st_code == 'stale' %}
+      <p class="quiet">La última lectura está desactualizada.</p>
+    {% elif st_code == 'fresh' %}
       <p class="mint">● Sin errores en la última actualización.</p>
-    {% else %}
-      <p class="quiet">Sin caché reciente para esta fuente.</p>
     {% endif %}
+    <details>
+      <summary>Resultados por etapa</summary>
+      {{ source_stages(src, st) }}
+      {% if st.retry_posts %}<p>Publicaciones CIT pendientes de reintento: {{ st.retry_posts|length }}</p>{% endif %}
+      {% if st.sites %}
+        <ul>
+        {% for domain, site in st.sites|dictsort if site is mapping %}
+          <li>{{ domain }} · {{ {'read': 'Leído', 'unavailable': 'No se pudo leer', 'unchecked': 'Sin intento registrado'}.get(site.status, 'Sin dato') }} · Última lectura válida: {{ site.last_success|default('Sin registro') }}</li>
+        {% endfor %}
+        </ul>
+      {% endif %}
+    </details>
+    {% if src != 'CIT' %}<a href="/buscar?section=companies&amp;source={{ src }}">Ver empresas</a>{% endif %}
+    <a href="/buscar?source={{ src }}">Ver vacantes</a>
   </article>
   {% endfor %}
 </div>

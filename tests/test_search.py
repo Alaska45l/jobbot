@@ -153,7 +153,8 @@ def test_filters_and_company_directory(sample):
     assert search("caja", age="7", today=date(2025, 6, 5))["total"] == 1
 
 
-def test_incomplete_legacy_and_missing_source(sample):
+def test_incomplete_legacy_and_missing_source(sample, monkeypatch):
+    monkeypatch.setenv("JOBBOT_SEARCH_SOURCES", "CIT")
     sample[0].unlink()
     with closing(sqlite3.connect(sample[1])) as db, db:
         db.execute(
@@ -169,6 +170,8 @@ def test_explicit_partial_source_without_error_text(sample, monkeypatch):
     monkeypatch.setenv("ATICMA_FILE", str(sample[0].with_name("aticma.json")))
     assert not search()["sources_partial"]
 
+    monkeypatch.setenv("JOBBOT_SEARCH_SOURCES", "Web")
+    monkeypatch.setenv("JOBBOT_WEB_SITES", "https://demo.example/")
     search_refresh.save(sample[2], "Web", [], "", status="partial")
     result = search()
     assert result["search_available"] and result["sources_partial"]

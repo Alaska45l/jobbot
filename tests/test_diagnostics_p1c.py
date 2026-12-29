@@ -161,6 +161,8 @@ def test_collect_web_and_aticma_partial_and_empty(tmp_path: Path, monkeypatch):
 def test_fuentes_ui_renders_provenance_and_states(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("JOBBOT_CANDIDATE_FILE", "")
     monkeypatch.setenv("JOBBOT_SEARCH_SOURCES", "CIT,Web,ATICMA")
+    monkeypatch.setenv("JOBBOT_WEB_SITES", "https://soft.example.com")
+    monkeypatch.setenv("ATICMA_FILE", str(tmp_path / "directorio.json"))
     cit_db = tmp_path / "cit.sqlite"
     catalog_db = tmp_path / "catalog.sqlite"
     cache_db = tmp_path / "jobbot-search.sqlite"
@@ -280,3 +282,181 @@ def test_cit_partial_refresh_preserves_entries_provenance_and_cache_age(tmp_path
     assert states3["CIT"]["fresh_count"] == 1
     assert states3["CIT"]["stamp"] == old_stamp
     assert states3["CIT"]["stale"] is True
+
+
+def test_inicio_refresh_isolates_cit_images_and_explains_zero(tmp_path, monkeypatch):
+    from jobbot.cit import service
+    from jobbot.cit.ocr import Line
+    from jobbot.cit.source import Post
+
+    cit_db = tmp_path / "cit.sqlite"
+    catalog_db = tmp_path / "catalog.sqlite"
+    cache_db = tmp_path / "jobbot-search.sqlite"
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(catalog_db))
+    monkeypatch.setenv("JOBBOT_SEARCH_SOURCES", "CIT")
+    monkeypatch.delenv("ATICMA_FILE", raising=False)
+    monkeypatch.setattr("jobbot.cit.ocr.check_ocr", lambda: None)
+    url = "https://cit.example/aviso"
+    timestamp = service.now_us()
+    images = ("1", "2", "3")
+    post = Post("post", url, "Aviso", timestamp, timestamp, "", images)
+    selected = [post]
+    downloaded = []
+    ocr = []
+    fail_second = True
+
+    monkeypatch.setattr(service, "read_page", lambda _: (selected, ""))
+
+    def download(image_url, *, image):
+        assert image
+        downloaded.append(image_url)
+        if image_url == "2" and fail_second:
+            raise OSError("mensaje privado de prueba")
+        return image_url.encode()
+
+    def read_image(data):
+        ocr.append(data)
+        roles = {b"1": "Cajera", b"2": "Barista", b"3": "Camarero"}
+        return (Line(f"Buscamos {roles[data]}"),), ()
+
+    monkeypatch.setattr(service, "download", download)
+    monkeypatch.setattr(service, "read_image", read_image)
+    store = Store(cit_db)
+    store.init()
+    origin = "http://127.0.0.1:18997"
+    app = web.create_app(store, frozenset(), port=18997, start_workers=False, tracking_db=catalog_db)
+    with TestClient(app, base_url=origin, client=("127.0.0.1", 50000)) as client:
+        panel = client.get("/inicio")
+        assert not downloaded
+        assert 'action="/buscar/actualizar"' in panel.text
+        assert "Sin lectura" in panel.text and "Sin medir" in panel.text
+        assert "ATICMA · Desactivada" in panel.text
+
+        def refresh_panel():
+            response = client.post(
+                "/buscar/actualizar", headers={"Origin": origin},
+                data={"token": panel.context["token"], "next": "/inicio?updated=1"},
+            )
+            assert response.url.path == "/inicio"
+            assert "Actualización terminada." in response.text
+            return response
+
+        updated = refresh_panel()
+        entries, states = search_refresh.cached(cache_db)
+        assert [item["role"] for item in entries] == ["Cajera", "Camarero"]
+        assert downloaded == ["1", "2", "3"]
+        assert states["CIT"]["status"] == "partial"
+        assert states["CIT"]["stages"]["images_failed"] == 1
+        assert states["CIT"]["stages"]["images_read"] == 2
+        assert states["CIT"]["retry_posts"] == [url]
+        assert "mensaje privado" not in updated.text
+        assert "Vacantes excluidas por filtros" in updated.text
+
+        fail_second = False
+        refresh_panel()
+        entries, states = search_refresh.cached(cache_db)
+        assert {item["role"] for item in entries} == {"Cajera", "Barista", "Camarero"}
+        assert len(entries) == 3 and states["CIT"]["status"] == "fresh"
+        assert not states["CIT"]["retry_posts"]
+        assert ocr == [b"1", b"3", b"1", b"2", b"3"]
+
+        selected.clear()
+        refresh_panel()
+        _, states = search_refresh.cached(cache_db)
+        assert states["CIT"]["status"] == "empty"
+        assert states["CIT"]["stages"]["received"] == 0
+
+        selected.append(Post("ad", url, "Espacio publicitario", timestamp, timestamp, "Espacio publicitario", images))
+        refresh_panel()
+        _, states = search_refresh.cached(cache_db)
+        assert states["CIT"]["status"] == "empty"
+        assert states["CIT"]["stages"]["advertisements"] == 1
+
+        from jobbot.cit.ocr import ImageUnreadable
+
+        def unreadable(_):
+            raise ImageUnreadable("Imagen dañada")
+
+        selected[:] = [post]
+        monkeypatch.setattr(service, "read_image", unreadable)
+        refresh_panel()
+        entries, states = search_refresh.cached(cache_db)
+        assert len(entries) == 3
+        assert states["CIT"]["status"] == "error"
+        assert states["CIT"]["stages"]["images_failed"] == 3
+
+    snapshot = search.search(source="CIT", cit_path=cit_db)
+    assert not any("ATICMA" in warning for warning in snapshot["warnings"])
+
+
+def test_aticma_directory_and_web_discovery_keep_separate_metrics(tmp_path, monkeypatch):
+    directory = tmp_path / "directorio.json"
+    directory.write_text(json.dumps([{"empresa": "Firma Demo"}]), encoding="utf-8")
+    monkeypatch.setenv("ATICMA_FILE", str(directory))
+    records, aticma = asyncio.run(search_refresh.collect_with_status("ATICMA"))
+    assert len(records) == 1 and not records[0]["role"]
+    assert aticma["stages"]["companies_imported"] == 1
+    assert aticma["stages"]["sites_read"] == aticma["fresh_count"] == 0
+
+    monkeypatch.setenv("JOBBOT_WEB_SITES", "https://manual.example")
+    monkeypatch.setenv("JOBBOT_WEB_DISCOVERY", "1")
+
+    async def fail_discovery():
+        raise RuntimeError("detalle privado")
+
+    async def fetch(url):
+        return SimpleNamespace(estado="ok", paginas=[(url, "<html><h1>Empresa</h1></html>")])
+
+    monkeypatch.setattr(search_refresh, "discover", fail_discovery)
+    monkeypatch.setattr("jobbot.scraper.engine.obtener_sitio", fetch)
+    records, web_meta = asyncio.run(search_refresh.collect_with_status("Web"))
+    assert records and web_meta["status"] == "partial"
+    assert web_meta["stages"]["sites_read"] == web_meta["stages"]["sites_without_jobs"] == 1
+    assert web_meta["fresh_count"] == 0
+    assert "detalle privado" not in web_meta["error"]
+
+
+def test_persona_remains_reviewable_without_a_conclusive_score(tmp_path, monkeypatch):
+    from jobbot.cit.extract import extract_notice
+    from jobbot.cit.ocr import Line
+
+    assert not extract_notice((Line("Se necesita persona con experiencia"),)).role
+    assert extract_notice((Line("Se busca camarero/a"),)).role == "camarero/a"
+    assert extract_notice((Line("Se busca persona para atención al cliente"),)).role == "atención al cliente"
+    catalog_db = tmp_path / "catalog.sqlite"
+    cache_db = tmp_path / "jobbot-search.sqlite"
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(catalog_db))
+    search_refresh.save(cache_db, "CIT", [search.listing("CIT", {
+        "role": "persona", "text": "Se necesita persona con experiencia", "employer": "Firma Demo",
+        "source_url": "https://cit.example/aviso",
+    })], "")
+    item, = search.search(source="CIT")["items"]
+    assert item["role"] == "Puesto por identificar"
+    assert item["score"] is None and item["uncertain_title"]
+    assert item["origins"][0]["evidence"] == "Se necesita persona con experiencia"
+
+
+def test_scoped_diagnostics_distinguish_stale_and_disabled_sources(tmp_path, monkeypatch):
+    catalog_db = tmp_path / "catalog.sqlite"
+    cache_db = tmp_path / "jobbot-search.sqlite"
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(catalog_db))
+    monkeypatch.setenv("JOBBOT_SEARCH_SOURCES", "CIT,Web")
+    monkeypatch.setenv("JOBBOT_WEB_SITES", "https://demo.example")
+    monkeypatch.delenv("ATICMA_FILE", raising=False)
+    search_refresh.save(cache_db, "CIT", [], "", status="empty")
+    search_refresh.save(cache_db, "Web", [], "", status="empty")
+    search_refresh.save(cache_db, "ATICMA", [], "Sin archivo configurado.", status="error")
+    stale = (datetime.now(search.ZONE) - timedelta(days=8)).isoformat()
+    with closing(sqlite3.connect(cache_db)) as db, db:
+        db.execute(
+            "UPDATE public_search SET stamp=?, meta=? WHERE source='Web'",
+            (stale, '{"fresh_count":"corrupto"}'),
+        )
+    cit_view = search.search(source="CIT")
+    assert not cit_view["sources_partial"]
+    assert cit_view["states"]["ATICMA"]["diagnostic_status"] == "disabled"
+    all_sources = search.search()
+    assert all_sources["sources_partial"]
+    assert all_sources["states"]["CIT"]["diagnostic_status"] == "empty"
+    assert all_sources["states"]["Web"]["diagnostic_status"] == "stale"
+    assert "Web · Última lectura desactualizada." in all_sources["warnings"]

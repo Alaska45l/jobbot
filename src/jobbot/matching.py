@@ -596,7 +596,7 @@ def retain_cit_entries(
             str(entry.get("published") or ""),
         )
 
-    seen = {observation(item) for item in retained}
+    seen = {observation(item): item for item in retained}
     for prev in older:
         if not prev.get("role"):
             continue
@@ -620,7 +620,14 @@ def retain_cit_entries(
                 candidate["role"] = replacement["role"]
             candidate["original_roles"] = list(dict.fromkeys(old_roles))
         obs = observation(candidate)
-        if obs[0] and obs not in seen:
-            seen.add(obs)
+        if not obs[0]:
+            continue
+        if obs in seen:
+            current = seen[obs]
+            detection_dates = [stamp for stamp in (current.get("detected"), candidate.get("detected")) if stamp]
+            if detection_dates:
+                current["detected"] = min(detection_dates)
+        else:
+            seen[obs] = candidate
             retained.append(candidate)
     return retained

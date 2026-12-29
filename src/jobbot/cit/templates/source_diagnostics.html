@@ -1,0 +1,51 @@
+{% macro source_status(state) -%}
+  {{ {
+    'fresh': 'Lectura válida',
+    'empty': 'Vacío válido',
+    'partial': 'Parcial',
+    'error': 'Caída',
+    'uninitialized': 'Sin lectura',
+    'disabled': 'Desactivada',
+    'unconfigured': 'Pendiente de configuración',
+    'stale': 'Desactualizada'
+  }.get(state.diagnostic_status|default(state.status|default('uninitialized')), 'Sin lectura') }}
+{%- endmacro %}
+
+{% macro source_stages(src, state) %}
+  {% set stages = state.stages|default({}) %}
+  {% set index = state.index_stages|default({}) %}
+  {% set labels = [
+    ('received', 'Registros recibidos'),
+    ('documents', 'Documentos procesados'),
+    ('identified', 'Puestos identificados')
+  ] %}
+  {% if src == 'CIT' %}
+    {% set labels = labels + [
+      ('advertisements', 'Publicaciones publicitarias'),
+      ('images', 'Imágenes recibidas'),
+      ('images_read', 'Imágenes leídas con OCR'),
+      ('images_reused', 'Imágenes reutilizadas en la lectura'),
+      ('images_failed', 'Imágenes inaccesibles o ilegibles'),
+      ('unidentified', 'Avisos con puesto por identificar')
+    ] %}
+  {% else %}
+    {% if src == 'ATICMA' %}
+      {% set labels = labels + [('companies_imported', 'Empresas importadas')] %}
+    {% endif %}
+    {% set labels = labels + [
+      ('sites_declared', 'Sitios declarados'),
+      ('sites_checked', 'Sitios consultados'),
+      ('sites_read', 'Sitios leídos'),
+      ('sites_unavailable', 'Sitios inaccesibles o con lectura fallida'),
+      ('sites_without_jobs', 'Sitios leídos sin vacante verificable')
+    ] %}
+  {% endif %}
+  <dl class="facts">
+    {% for key, label in labels %}<dt>{{ label }}</dt><dd>{{ stages.get(key, 'Sin medir') }}</dd>{% endfor %}
+    {% if index %}
+      <dt>Observaciones consolidadas como duplicadas</dt><dd>{{ index.duplicates }}</dd>
+      <dt>Vacantes excluidas por filtros</dt><dd>{{ index.excluded }}</dd>
+      <dt>Oportunidades visibles</dt><dd>{{ index.visible }}</dd>
+    {% endif %}
+  </dl>
+{% endmacro %}

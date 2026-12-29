@@ -201,7 +201,8 @@ def test_inicio_and_buscar_share_opportunity_ficha_and_simplify_controls(tmp_pat
         assert "Nuevas hoy" in inicio
         assert "Guardadas de hoy" in inicio
         assert "Afinidad ≥ 90%" in inicio
-        assert 'class="btn" href="/fuentes">Actualizar fuentes' in inicio
+        assert 'method="post" action="/buscar/actualizar"' in inicio
+        assert 'name="next" value="/inicio?updated=1"' in inicio
         assert 'class="secondary">⌕ Buscar' in inicio
         assert "Últimas oportunidades" in inicio
         assert 'src="/static/tero/tero-pixel.svg"' in inicio
@@ -437,6 +438,7 @@ def test_inicio_simplification_activas_link_and_reminders_layout(tmp_path: Path,
     store, cit_db, catalog_db = _seed(tmp_path, vacancy_count=2)
     monkeypatch.setenv("CIT_DB_PATH", str(cit_db))
     monkeypatch.setenv("JOBBOT_DB_PATH", str(catalog_db))
+    monkeypatch.setenv("JOBBOT_SEARCH_SOURCES", "CIT")
     app = cit_web.create_app(store, frozenset(), port=8766, start_workers=False)
 
     with TestClient(app, base_url=ORIGIN) as client:
@@ -502,12 +504,12 @@ def test_inicio_distinguishes_zero_partial_and_unavailable(
     assert ('class="led-display" aria-hidden="true"' in new_today) is available
     assert html.count("Resumen parcial: fuentes incompletas.") == int(available and sources_partial)
     assert ('aria-describedby="daily-impact"' in html) is (available and sources_partial)
-    assert html.count('class="notice-details"') == int(bool(warnings) or not available)
+    assert html.count('class="notice-details"') == 1
     bar = html.split('<header class="bar">', 1)[1].split("</header>", 1)[0]
     assert "Modo local" in bar and 'class="status-dot warn"' not in bar
     assert 'class="rail-mascot-box"' not in html
     assert "Confirmación manual antes de enviar" in html
-    assert html.count('class="notice-diag"') == int(bool(warnings) or not available)
+    assert html.count('class="notice-diag"') == 1
     if warnings:
         assert html.count(warnings[0]) == 1
         before_notice, notice = html.split('class="notice-details"', 1)

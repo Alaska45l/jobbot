@@ -34,13 +34,15 @@ _NONCE_PATHS = frozenset(
         "/curriculums/local-predeterminado",
         "/curriculums/actualizar-catalogo",
         "/curriculums/importar",
+        "/curriculums/foto",
+        "/curriculums/preview",
         "/fuentes",
         "/configuracion",
     }
 )
 _FRAME_PDF_PATHS = frozenset({"/preparar", "/curriculums"})
 _PREVIEW_RE = re.compile(r"/avisos/[0-9]+/previa/[^/]+")
-_EMBEDDABLE_PDF_RE = re.compile(r"/(?:curriculums/[^/]+/pdf|avisos/[0-9]+/previa/[^/]+/cv)")
+_EMBEDDABLE_PDF_RE = re.compile(r"/(?:curriculums/(?:preview-pdf/[^/]+|[^/]+/pdf)|avisos/[0-9]+/previa/[^/]+/cv)")
 
 
 def local_app(port, lifespan=None):
@@ -78,6 +80,8 @@ def local_app(port, lifespan=None):
             csp += f"; script-src 'nonce-{request.state.search_nonce}'"
         if request.url.path in _FRAME_PDF_PATHS or _PREVIEW_RE.fullmatch(request.url.path):
             csp += "; frame-src 'self'"
+        if request.url.path == "/curriculums" or request.url.path.startswith("/curriculums/"):
+            csp += "; connect-src 'self'"
         response.headers.update(
             {
                 "Cache-Control": "no-store",

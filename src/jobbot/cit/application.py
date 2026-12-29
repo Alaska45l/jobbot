@@ -80,15 +80,19 @@ def review_notice(row: sqlite3.Row) -> dict:
     return notice
 
 
-def notice_keywords(notice: Mapping | sqlite3.Row, profile: str) -> tuple[str, ...]:
-    cv = PROFILES[profile]
+def keywords_for_profile(notice: Mapping | sqlite3.Row, cv) -> tuple[str, ...]:
+    """Extract up to 6 confirmed keywords matching a notice for any CVProfile."""
     confirmed = "\n".join((cv.idiomas, *cv.skills, *(item for entry in cv.experience for item in entry.points)))
-    terms = tuple(dict.fromkeys((*cv.emphasis, *_LOCAL_TERMS.get(profile, ()))))
+    terms = tuple(dict.fromkeys((*cv.emphasis, *_LOCAL_TERMS.get(cv.code, ()))))
     known = palabras_en(confirmed, terms)
     return tuple(
         phrase for phrase in known
         if palabras_en(notice["text"], (phrase, *_KEYWORD_ALIASES.get(phrase, ())))
     )[:6]
+
+
+def notice_keywords(notice: Mapping | sqlite3.Row, profile: str) -> tuple[str, ...]:
+    return keywords_for_profile(notice, PROFILES[profile])
 
 
 async def compile_application_cv(notice: Mapping | sqlite3.Row, profile: str) -> bytes:

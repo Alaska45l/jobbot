@@ -21,10 +21,10 @@ from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from jobbot.cit.application import (
-    MANUAL_PROFILE, compile_application_cv, notice_keywords, prepare_draft,
+    MANUAL_PROFILE, compile_application_cv, keywords_for_profile, notice_keywords, prepare_draft,
     review_notice, sender_address, suggested_filename, suggested_message, suggested_whatsapp, whatsapp_url,
 )
 from jobbot.cit.extract import extract_notice
@@ -72,8 +72,10 @@ from jobbot.cit.store import MOVE_SECTIONS, Conflict, DiscardDecision, Store
 from jobbot.cv.builder import CVCompilationError, compilar_cv_dinamico
 from jobbot.cv.importer import CVImportError, MAX_DOCX_BYTES, MAX_PDF_BYTES, import_cv, pdf_page_count
 from jobbot.cv.local_catalog import CatalogError, LocalCatalog, is_local_cv
-from jobbot.cv.manager import ManagerError, ProfileManager, VersionConflict
-from jobbot.cv.profiles import CONTACT, DEFAULT_SECTIONS, PROFILE_ALIASES, PROFILES, perfil_configurado
+from jobbot.cv.manager import MAX_PHOTO_BYTES, ManagerError, ProfileManager, VersionConflict, detect_photo_ext
+from jobbot.cv.profiles import (
+    CONTACT, DEFAULT_SECTIONS, PROFILE_ALIASES, PROFILES, perfil_configurado, validate_candidate_payload,
+)
 from jobbot.db.applications import esta_excluido
 from jobbot.matching import cit_asset_keys, reconcile_cit_targets
 from jobbot.outreach.mailer import ConfigSMTP
@@ -84,6 +86,7 @@ _ZONE = ZoneInfo("America/Argentina/Buenos_Aires")
 _EDITABLE = {None, "borrador", "rechazado", "obsoleto"}
 _MAX_FORM = 48 * 1024
 _MAX_IMPORT_REQUEST_BYTES = MAX_PDF_BYTES + 64 * 1024
+_MAX_PHOTO_REQUEST_BYTES = MAX_PHOTO_BYTES + 64 * 1024
 _MAX_IMPORT_PARTS = 8
 _BOUNDARY_RE = re.compile(rb"^[A-Za-z0-9'()+_,-./:=? ]{1,70}$")
 _DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -103,6 +106,104 @@ def _strip_url_scheme(value: str) -> str:
     if lowered.startswith("http://"):
         return value[7:]
     return value
+
+
+async def _parse_cv_photo_multipart(request: Request, csrf_token: str) -> dict:
+    """Parse a bounded private CV photo upload/remove multipart form."""
+    boundary = _extract_multipart_boundary(request.headers.get("content-type", ""))
+    raw_length = request.headers.get("content-length")
+    if raw_length is not None:
+        raw_length = raw_length.strip()
+        if not raw_length.isdigit():
+            raise _ImportRequestError(400, "Solicitud de carga inválida.")
+        if int(raw_length) > _MAX_PHOTO_REQUEST_BYTES:
+            raise _ImportRequestError(413, "La foto supera el límite máximo de 2 MiB.")
+
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > _MAX_PHOTO_REQUEST_BYTES:
+            raise _ImportRequestError(413, "La foto supera el límite máximo de 2 MiB.")
+
+    opening = b"--" + boundary + b"\r\n"
+    delimiter = b"\r\n--" + boundary
+    if not body.startswith(opening):
+        raise _ImportRequestError(400, "Solicitud de carga inválida.")
+
+    cursor = len(opening)
+    fields: dict[str, str] = {}
+    photo_bytes: bytes | None = None
+    part_count = 0
+    while True:
+        part_count += 1
+        if part_count > 12:
+            raise _ImportRequestError(400, "Demasiados campos en la carga.")
+        end_pos = body.find(delimiter, cursor)
+        if end_pos == -1:
+            raise _ImportRequestError(400, "Solicitud de carga incompleta.")
+        part = bytes(body[cursor:end_pos])
+        after = bytes(body[end_pos + len(delimiter):end_pos + len(delimiter) + 2])
+        if after == b"--":
+            finished = True
+        elif after == b"\r\n":
+            finished = False
+            cursor = end_pos + len(delimiter) + 2
+        else:
+            raise _ImportRequestError(400, "Solicitud de carga inválida.")
+
+        header_blob, sep, payload = part.partition(b"\r\n\r\n")
+        if not sep:
+            raise _ImportRequestError(400, "Encabezado de archivo inválido.")
+        headers: dict[str, str] = {}
+        try:
+            for line in header_blob.decode("utf-8", errors="strict").split("\r\n"):
+                hkey, hsep, hval = line.partition(":")
+                if not hsep:
+                    raise _ImportRequestError(400, "Encabezado de archivo inválido.")
+                headers[hkey.strip().lower()] = hval.strip()
+        except UnicodeError as exc:
+            raise _ImportRequestError(400, "Encabezado de archivo inválido.") from exc
+
+        from email.message import Message
+        msg = Message()
+        msg["Content-Disposition"] = headers.get("content-disposition", "")
+        if msg.get_content_disposition() != "form-data":
+            raise _ImportRequestError(400, "Encabezado de archivo inválido.")
+        field_name = msg.get_param("name", header="content-disposition") or ""
+        if field_name == "foto":
+            if photo_bytes is not None:
+                raise _ImportRequestError(422, "Subí una sola foto por vez.")
+            photo_bytes = payload
+        elif field_name in ("csrf", "profile_id", "expected_version", "accion"):
+            if field_name in fields:
+                raise _ImportRequestError(400, "Campo duplicado.")
+            try:
+                fields[field_name] = payload.decode("utf-8", errors="strict").strip()
+            except UnicodeError as exc:
+                raise _ImportRequestError(400, "Solicitud de carga inválida.") from exc
+
+        if finished:
+            break
+
+    token = fields.get("csrf", "")
+    if not token or not secrets.compare_digest(token.encode("utf-8"), csrf_token.encode("utf-8")):
+        raise _ImportRequestError(403, "Formulario vencido. Volvé a abrir la página.")
+    accion = fields.get("accion", "subir")
+    if accion not in ("subir", "quitar"):
+        raise _ImportRequestError(422, "Acción de foto inválida.")
+    if accion == "subir":
+        if not photo_bytes:
+            raise _ImportRequestError(422, "Elegí una imagen PNG, JPG o WebP.")
+        if len(photo_bytes) > MAX_PHOTO_BYTES:
+            raise _ImportRequestError(413, "La foto supera el límite máximo de 2 MiB.")
+        if detect_photo_ext(photo_bytes) is None:
+            raise _ImportRequestError(422, "La foto debe ser una imagen PNG, JPG o WebP válida.")
+    return {
+        "profile_id": fields.get("profile_id", ""),
+        "expected_version": fields.get("expected_version", ""),
+        "accion": accion,
+        "photo_bytes": photo_bytes or b"",
+    }
 
 
 def _cv_form_from_import(draft) -> dict:
@@ -130,6 +231,8 @@ def _cv_form_from_import(draft) -> dict:
         "idiomas": str(draft.profile.get("idiomas") or ""),
         "emphasis_text": "",
         "sections": list(DEFAULT_SECTIONS),
+        "sections_order": list(DEFAULT_SECTIONS),
+        "photo_meta": None,
         "show_portfolio": bool(contact["portfolio"]),
         "show_github": bool(contact["github"]),
         "show_photo": False,
@@ -301,6 +404,8 @@ _CV_OK_MESSAGES = {
     "predeterminado": "CV predeterminado actualizado.",
     "vinculado": "CV vinculado al catálogo local.",
     "catalogo-actualizado": "Catálogo local actualizado.",
+    "foto": "Foto privada del CV guardada.",
+    "foto-quitada": "Foto privada del CV retirada.",
 }
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -395,6 +500,18 @@ def _cv_contact_form(contact: dict | None) -> dict:
     return {field: str(data.get(field) or "") for field in _CV_CONTACT_FIELDS}
 
 
+def _ordered_section_keys(raw_order: list[str] | tuple[str, ...] | None) -> list[str]:
+    allowed = [key for key, _ in _CV_SECTION_OPTIONS]
+    ordered: list[str] = []
+    for key in raw_order or ():
+        if key in allowed and key not in ordered:
+            ordered.append(key)
+    for key in allowed:
+        if key not in ordered:
+            ordered.append(key)
+    return ordered
+
+
 def _cv_form_from_record(record: dict | None) -> dict:
     if record is None:
         return {
@@ -413,12 +530,15 @@ def _cv_form_from_record(record: dict | None) -> dict:
             "idiomas": "",
             "emphasis_text": "",
             "sections": list(DEFAULT_SECTIONS),
+            "sections_order": list(DEFAULT_SECTIONS),
+            "photo_meta": None,
             "show_portfolio": False,
             "show_github": False,
             "show_photo": False,
             "food_handling": False,
         }
     prof = record.get("profile") if isinstance(record.get("profile"), dict) else {}
+    active_sections = [str(s) for s in (prof.get("sections") or DEFAULT_SECTIONS)]
     return {
         "profile_id": str(record.get("id") or ""),
         "independent_contact": bool(record.get("contact")),
@@ -434,7 +554,9 @@ def _cv_form_from_record(record: dict | None) -> dict:
         "skills_text": "\n".join(str(s) for s in (prof.get("skills") or [])),
         "idiomas": str(prof.get("idiomas") or ""),
         "emphasis_text": ", ".join(str(e) for e in (prof.get("emphasis") or [])),
-        "sections": [str(s) for s in (prof.get("sections") or DEFAULT_SECTIONS)],
+        "sections": active_sections,
+        "sections_order": _ordered_section_keys(active_sections),
+        "photo_meta": record.get("photo") if isinstance(record.get("photo"), dict) else None,
         "show_portfolio": bool(prof.get("show_portfolio")),
         "show_github": bool(prof.get("show_github")),
         "show_photo": bool(prof.get("show_photo")),
@@ -450,6 +572,8 @@ def _cv_form_from_fields(fields: dict[str, list[str]]) -> dict:
         return any(v.strip().lower() in ("1", "true", "on", "yes") for v in fields.get(name, []))
 
     allowed_sections = {key for key, _ in _CV_SECTION_OPTIONS}
+    raw_order = val("sections_order")
+    order_list = [part.strip() for part in raw_order.split(",") if part.strip()] if raw_order else []
     return {
         "profile_id": val("profile_id"),
         "independent_contact": checked("independent_contact"),
@@ -466,6 +590,8 @@ def _cv_form_from_fields(fields: dict[str, list[str]]) -> dict:
         "idiomas": val("idiomas"),
         "emphasis_text": _normalize_multiline(fields.get("emphasis_text", [""])[0]).strip(),
         "sections": [s for s in fields.get("sections", []) if s in allowed_sections],
+        "sections_order": _ordered_section_keys(order_list) if order_list else [],
+        "photo_meta": None,
         "show_portfolio": checked("show_portfolio"),
         "show_github": checked("show_github"),
         "show_photo": checked("show_photo"),
@@ -475,7 +601,9 @@ def _cv_form_from_fields(fields: dict[str, list[str]]) -> dict:
 
 def _cv_payload_from_form(form_state: dict, *, previous_sections: list[str] | None = None) -> dict:
     selected_sections = set(form_state["sections"])
-    ordered_sections = [s for s in (previous_sections or []) if s in selected_sections]
+    explicit_order = form_state.get("sections_order") or []
+    base_order = explicit_order if explicit_order else (previous_sections or [])
+    ordered_sections = [s for s in base_order if s in selected_sections]
     for key, _ in _CV_SECTION_OPTIONS:
         if key in selected_sections and key not in ordered_sections:
             ordered_sections.append(key)
@@ -955,6 +1083,7 @@ def create_app(
         *, code: str, puesto: str, empresa: str,
         filename: str, store_version: int | None, private: bool,
         render_data: dict | None = None, perfil_cv: str | None = None,
+        keywords: list[str] | tuple[str, ...] = (),
     ) -> tuple[int | None, str]:
         try:
             kwargs: dict = {
@@ -965,7 +1094,7 @@ def create_app(
                 kwargs["render_data"] = render_data
             else:
                 kwargs["perfil_cv"] = perfil_cv
-            pdf_bytes = await compilar_cv_dinamico(empresa or "Vista previa", [], **kwargs)
+            pdf_bytes = await compilar_cv_dinamico(empresa or "Vista previa", list(keywords), **kwargs)
         except (CVCompilationError, OSError):
             return None, ""
         token = _store_pdf_preview(
@@ -1134,10 +1263,12 @@ def create_app(
             if cv_manager is None:
                 raise ValueError("El CV seleccionado no está disponible.")
             render_data = await asyncio.to_thread(cv_manager.get_render_data, managed_id)
+            target_role = ((notice["role"] or "") if (not notice["profile"] or notice["profile"] == profile) else "")[:120]
+            matched_keywords = list(keywords_for_profile(notice, render_data["profile"]))
             pdf = await compilar_cv_dinamico(
                 (notice["employer"] or "")[:120] or "Vista previa",
-                [],
-                puesto_objetivo=(notice["role"] or "")[:120],
+                matched_keywords,
+                puesto_objetivo=target_role,
                 priorizar_requisitos=True,
                 render_data=render_data,
             )
@@ -2121,8 +2252,24 @@ def create_app(
                 if qparams:
                     pdf_url += "?" + urlencode(qparams)
             else:
-                pdf_role = ((cit_notice["role"] or resolved_role) if cit_email_mode else resolved_role)[:120]
-                pdf_employer = ((cit_notice["employer"] or resolved_employer) if cit_email_mode else resolved_employer)[:120]
+                if cit_email_mode and cit_notice is not None:
+                    pdf_role = (
+                        (cit_notice["role"] or "")
+                        if (not cit_notice["profile"] or cit_notice["profile"] == cit_profile)
+                        else ""
+                    )[:120]
+                    pdf_employer = (cit_notice["employer"] or resolved_employer)[:120]
+                    preview_keywords = (
+                        list(keywords_for_profile(cit_notice, selected_render_data["profile"]))
+                        if selected_profile_managed and selected_render_data is not None
+                        else list(notice_keywords(cit_notice, selected_profile))
+                        if selected_profile in PROFILES
+                        else []
+                    )
+                else:
+                    pdf_role = resolved_role[:120]
+                    pdf_employer = resolved_employer[:120]
+                    preview_keywords = []
                 qparams = {"puesto": pdf_role, "empresa": pdf_employer}
                 vista = ""
                 if selected_profile_managed and selected_render_data is not None:
@@ -2134,6 +2281,7 @@ def create_app(
                         store_version=selected_render_data["store_version"],
                         filename=_safe_pdf_filename(selected_profile, selected_render_data.get("name", "")),
                         private=True,
+                        keywords=preview_keywords,
                     )
                 elif selected_profile in PROFILES:
                     pdf_pages, vista = await _compile_preview_pdf(
@@ -2144,6 +2292,7 @@ def create_app(
                         store_version=None,
                         filename=f"{selected_profile}.pdf",
                         private=profile_configured,
+                        keywords=preview_keywords,
                     )
                 if vista:
                     qparams["vista"] = vista
@@ -2302,9 +2451,23 @@ def create_app(
         if cv_form is None:
             cv_form_state = _cv_form_from_record(editing_record)
         else:
-            cv_form_state = cv_form
+            cv_form_state = dict(cv_form)
+            if not cv_form_state.get("sections_order"):
+                base_sections = list((editing_record.get("profile") or {}).get("sections") or []) if editing_record else []
+                cv_form_state["sections_order"] = _ordered_section_keys(base_sections or cv_form_state.get("sections"))
+            if cv_form_state.get("photo_meta") is None and editing_record is not None:
+                cv_form_state["photo_meta"] = editing_record.get("photo") if isinstance(editing_record.get("photo"), dict) else None
+        section_labels = dict(_CV_SECTION_OPTIONS)
+        ordered_section_options = [
+            (key, section_labels[key])
+            for key in _ordered_section_keys(cv_form_state.get("sections_order"))
+        ]
         if editing_record is not None or (cv_form is not None and cv_form.get("profile_id")):
             open_editor = True
+        editing_ref = _managed_cv_ref(editing_record["id"]) if editing_record is not None else (
+            _managed_cv_ref(cv_form_state["profile_id"]) if cv_form_state.get("profile_id") else ""
+        )
+        editing_version = editing_record["version"] if editing_record is not None else None
         if edit_id and editing_record is None and cv_form is None and not flash_err:
             flash_err = "El CV solicitado no está disponible para edición."
 
@@ -2371,11 +2534,14 @@ def create_app(
             default_id=default_id,
             cv_form=cv_form_state,
             is_editing=bool(cv_form_state.get("profile_id")),
+            editing_ref=editing_ref,
+            editing_version=editing_version,
+            live_preview_enabled=bool(allow_local and cv_manager is not None),
             open_editor=open_editor,
             open_import=open_import,
             import_draft=import_draft,
             from_import=from_import or bool(import_draft),
-            section_options=_CV_SECTION_OPTIONS,
+            section_options=ordered_section_options,
             preview_ref=preview_ref,
             preview_url=preview_url,
             preview_title=preview_title,
@@ -2621,6 +2787,186 @@ def create_app(
             },
             from_import=True,
             status_code=200,
+        )
+
+    @app.post("/curriculums/foto")
+    async def curriculums_save_photo(request: Request):
+        if not _allow_local_original(request, port):
+            return Response("Abrí JobBot en 127.0.0.1 para gestionar la foto privada.", status_code=403, media_type="text/plain")
+        if cv_manager is None:
+            return _render_curriculums(
+                request,
+                flash_err="La gestión privada de CV no está habilitada en esta instancia.",
+                status_code=503,
+            )
+        try:
+            payload = await _parse_cv_photo_multipart(request, csrf)
+        except _ImportRequestError as exc:
+            if exc.status_code == 403:
+                return Response(exc.message, status_code=403, media_type="text/plain")
+            return _render_curriculums(
+                request,
+                open_editor=True,
+                flash_err=exc.message,
+                status_code=exc.status_code,
+            )
+        profile_id = payload["profile_id"]
+        if not profile_id:
+            return _render_curriculums(
+                request,
+                open_editor=True,
+                flash_err="Guardá primero el CV antes de agregar o quitar una foto.",
+                status_code=422,
+            )
+        raw_ver = payload["expected_version"]
+        if not raw_ver.isdigit():
+            return _render_curriculums(
+                request,
+                edit_id=profile_id,
+                open_editor=True,
+                flash_err="La versión del editor es inválida. Recargá Mis CV.",
+                status_code=422,
+            )
+        expected_version = int(raw_ver)
+        try:
+            if payload["accion"] == "quitar":
+                await asyncio.to_thread(
+                    cv_manager.remove_profile_photo, profile_id, expected_version=expected_version,
+                )
+                return RedirectResponse(f"/curriculums?editar={profile_id}&ok=foto-quitada#editor-cv", status_code=303)
+            await asyncio.to_thread(
+                cv_manager.set_profile_photo,
+                profile_id,
+                payload["photo_bytes"],
+                expected_version=expected_version,
+            )
+            return RedirectResponse(f"/curriculums?editar={profile_id}&ok=foto#editor-cv", status_code=303)
+        except VersionConflict as exc:
+            return _render_curriculums(
+                request,
+                edit_id=profile_id,
+                open_editor=True,
+                conflict_err=str(exc),
+                status_code=409,
+            )
+        except (ManagerError, OSError) as exc:
+            return _render_curriculums(
+                request,
+                edit_id=profile_id,
+                open_editor=True,
+                flash_err=str(exc) or "No se pudo actualizar la foto del CV.",
+                status_code=422,
+            )
+
+    @app.post("/curriculums/preview")
+    async def curriculums_live_preview(request: Request):
+        if not _allow_local_original(request, port):
+            return JSONResponse({"ok": False, "error": "Abrí JobBot en 127.0.0.1 para previsualizar el borrador."}, status_code=403)
+        if cv_manager is None:
+            return JSONResponse({"ok": False, "error": "La gestión privada de CV no está habilitada."}, status_code=503)
+        fields = await parse_form_urlencoded(
+            request, csrf, max_bytes=_MAX_FORM, max_fields=48, token_field="csrf"
+        )
+        raw_seq = fields.get("preview_seq", [""])[0].strip()
+        seq = int(raw_seq) if raw_seq.isdigit() else 0
+        form_state = _cv_form_from_fields(fields)
+        profile_id = form_state["profile_id"]
+        try:
+            snapshot = await asyncio.to_thread(cv_manager.snapshot)
+            store_version = snapshot["version"]
+            previous_sections = None
+            profile_version = None
+            existing_rec = None
+            if profile_id:
+                existing_rec = next((r for r in (snapshot.get("profiles") or []) if r["id"] == profile_id), None)
+                if existing_rec is not None:
+                    previous_sections = list((existing_rec.get("profile") or {}).get("sections") or [])
+                    profile_version = existing_rec.get("version")
+            draft_payload = _cv_payload_from_form(form_state, previous_sections=previous_sections)
+            if not draft_payload.get("title"):
+                return JSONResponse(
+                    {"ok": False, "error": "Completá el título profesional para actualizar la vista previa.", "seq": seq},
+                    status_code=422,
+                )
+            contact_source = form_state["contact"] if form_state["independent_contact"] else snapshot.get("contact")
+            if not isinstance(contact_source, dict):
+                return JSONResponse(
+                    {"ok": False, "error": "Configurá el contacto compartido o usá un contacto propio para previsualizar.", "seq": seq},
+                    status_code=422,
+                )
+            prepared_contact = {field: str(contact_source.get(field) or "") for field in _CV_CONTACT_FIELDS}
+            normalized_contact, catalog, _, _ = validate_candidate_payload({
+                "version": 1,
+                "contacto": prepared_contact,
+                "perfiles": [draft_payload],
+            })
+            validated_profile = catalog[draft_payload["code"]]
+            render_data: dict = {
+                "id": profile_id or "draft",
+                "name": form_state["name"] or validated_profile.title,
+                "version": profile_version,
+                "store_version": store_version,
+                "contact": normalized_contact,
+                "profile": validated_profile,
+            }
+            if validated_profile.show_photo and existing_rec is not None:
+                loaded_photo = await asyncio.to_thread(cv_manager.get_profile_photo, existing_rec["id"])
+                if loaded_photo is not None:
+                    render_data["photo"] = loaded_photo
+            pdf_bytes = await compilar_cv_dinamico(
+                "Vista previa",
+                [],
+                priorizar_requisitos=True,
+                render_data=render_data,
+            )
+        except (ManagerError, ValueError, CVCompilationError, OSError) as exc:
+            message = str(exc) if isinstance(exc, (ManagerError, ValueError)) else "No se pudo compilar la vista previa con Typst."
+            if isinstance(exc, OSError):
+                message = "No se pudo leer los datos locales para la vista previa."
+            return JSONResponse({"ok": False, "error": message, "seq": seq}, status_code=422)
+
+        token = _store_pdf_preview(
+            code="live-draft",
+            puesto="",
+            empresa="",
+            pdf=pdf_bytes,
+            filename="vista-previa.pdf",
+            store_version=None,
+            private=True,
+        )
+        if not token:
+            return JSONResponse(
+                {"ok": False, "error": "La vista previa supera el límite de memoria permitido.", "seq": seq},
+                status_code=422,
+            )
+        pages = await asyncio.to_thread(pdf_page_count, pdf_bytes)
+        return JSONResponse({
+            "ok": True,
+            "url": f"/curriculums/preview-pdf/{token}",
+            "pages": pages,
+            "seq": seq,
+            "store_version": store_version,
+            "profile_version": profile_version,
+        })
+
+    @app.get("/curriculums/preview-pdf/{preview_token}")
+    async def curriculums_live_preview_pdf(request: Request, preview_token: str):
+        if not _allow_local_original(request, port):
+            raise HTTPException(403, "Abrí JobBot en 127.0.0.1 para ver esta vista previa privada.")
+        entry = _take_pdf_preview(
+            preview_token,
+            code="live-draft",
+            puesto="",
+            empresa="",
+            current_store_version=None,
+            is_loopback=True,
+        )
+        if entry is None or entry.get("pdf") is None:
+            raise HTTPException(409, _STALE_PREVIEW_MSG)
+        return Response(
+            entry["pdf"],
+            media_type="application/pdf",
+            headers={"Content-Disposition": 'inline; filename="vista-previa.pdf"'},
         )
 
     @app.post("/curriculums/duplicar")

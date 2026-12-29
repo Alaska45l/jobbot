@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import asdict
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -27,6 +28,9 @@ from .profiles import CVProfile
 _SCHEMA_VERSION = 1
 _MAX_STORE_BYTES = 4_000_000
 _MAX_RECORDS = 100
+MAX_PHOTO_BYTES = 2 * 1024 * 1024
+_PHOTO_EXTS = frozenset({"png", "jpg", "webp"})
+_PHOTO_KEYS = frozenset({"ext", "sha256", "size"})
 _CONTACT_FIELDS = ("nombre", "ubicacion", "email", "telefono", "portfolio", "github")
 _SOURCE_KINDS = frozenset({"pdf", "docx", "local_catalog"})
 _SOURCE_REVIEW_STATES = frozenset({"linked", "needs_review", "confirmed"})
@@ -116,8 +120,32 @@ def _validate_payload(contact: dict, profile: dict | None = None) -> tuple[dict,
         raise ManagerError(str(exc) or "Configuración del candidato inválida.") from None
 
 
+def detect_photo_ext(data: bytes) -> str | None:
+    """Detect supported raster image type by magic bytes, never by filename."""
+    if not isinstance(data, bytes) or not data:
+        return None
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
 def _is_hex_sha256(value: object) -> bool:
     return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+def _validate_photo_meta(photo: object) -> dict:
+    if not isinstance(photo, dict) or set(photo) - _PHOTO_KEYS:
+        raise ManagerError("Los metadatos de foto del CV no son válidos.")
+    ext = photo.get("ext")
+    sha256 = photo.get("sha256")
+    size = photo.get("size")
+    if ext not in _PHOTO_EXTS or not _is_hex_sha256(sha256) or type(size) is not int or not (1 <= size <= MAX_PHOTO_BYTES):
+        raise ManagerError("Los metadatos de foto del CV no son válidos.")
+    return {"ext": ext, "sha256": sha256, "size": size}
 
 
 def _validate_source(source: object) -> dict:
@@ -197,6 +225,9 @@ def _validate_state(state: object) -> dict:
         source = record.get("source")
         if source is not None:
             _validate_source(source)
+        photo = record.get("photo")
+        if photo is not None:
+            _validate_photo_meta(photo)
         uses_shared_contact |= own_contact is None
         _safe_name(record.get("name"))
         seen.add(record_id)
@@ -409,6 +440,152 @@ class ProfileManager:
         result, version = self._change(expected_version, apply)
         return {**result, "store_version": version}
 
+    def _photos_dir(self) -> Path:
+        return self.path.with_name(self.path.name + ".photos")
+
+    @staticmethod
+    def _safe_photo_id(profile_id: str) -> str:
+        if not isinstance(profile_id, str) or not profile_id or any(
+            not (ch.isalnum() or ch in "-_") for ch in profile_id
+        ):
+            raise ManagerError("Identificador de CV inválido para la foto.")
+        return profile_id
+
+    def _photo_path(self, profile_id: str, ext: str) -> Path:
+        if ext not in _PHOTO_EXTS:
+            raise ManagerError("Formato de foto no compatible.")
+        return self._photos_dir() / f"{self._safe_photo_id(profile_id)}.{ext}"
+
+    def _check_photos_dir(self, *, create: bool) -> None:
+        photos_dir = self._photos_dir()
+        if create:
+            photos_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            info = photos_dir.lstat()
+        except OSError as exc:
+            raise ManagerError("No se pudo acceder al directorio privado de fotos.") from exc
+        if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode) or not _private_mode(info.st_mode):
+            raise ManagerError("El directorio privado de fotos debe tener permisos seguros.")
+
+    def _write_photo_unlocked(self, profile_id: str, ext: str, data: bytes) -> None:
+        self._check_directory(create=True)
+        self._check_photos_dir(create=True)
+        target = self._photo_path(profile_id, ext)
+        descriptor, temp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+        try:
+            os.fchmod(descriptor, 0o600)
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp_name, target)
+            dir_fd = os.open(target.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError as exc:
+            try:
+                os.unlink(temp_name)
+            except FileNotFoundError:
+                pass
+            raise ManagerError("No se pudo guardar la foto privada del CV.") from exc
+
+    def _read_photo_unlocked(self, record: dict) -> tuple[bytes, str] | None:
+        photo_meta = record.get("photo")
+        if not isinstance(photo_meta, dict):
+            return None
+        meta = _validate_photo_meta(photo_meta)
+        if not self._photos_dir().exists():
+            return None
+        self._check_photos_dir(create=False)
+        target = self._photo_path(record["id"], meta["ext"])
+        try:
+            descriptor = os.open(target, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise ManagerError("No se pudo leer la foto privada del CV.") from exc
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode) or not _private_mode(info.st_mode):
+                raise ManagerError("La foto privada del CV debe tener permisos seguros.")
+            with os.fdopen(descriptor, "rb", closefd=False) as handle:
+                raw = handle.read(MAX_PHOTO_BYTES + 1)
+        finally:
+            os.close(descriptor)
+        if len(raw) != meta["size"] or hashlib.sha256(raw).hexdigest() != meta["sha256"]:
+            raise ManagerError("La foto privada del CV no coincide con su huella registrada.")
+        return raw, meta["ext"]
+
+    def _remove_photo_file(self, profile_id: str, ext: str) -> None:
+        if not self._photos_dir().exists():
+            return
+        try:
+            self._photo_path(profile_id, ext).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def set_profile_photo(self, profile_id: str, data: bytes, *, expected_version: int) -> dict:
+        """Store or replace a private raster photo for one managed CV profile."""
+        if not isinstance(data, bytes) or not data:
+            raise ManagerError("Elegí una imagen PNG, JPG o WebP válida.")
+        if len(data) > MAX_PHOTO_BYTES:
+            raise ManagerError("La foto supera el límite máximo de 2 MiB.")
+        ext = detect_photo_ext(data)
+        if ext is None:
+            raise ManagerError("La foto debe ser una imagen PNG, JPG o WebP válida.")
+        digest = hashlib.sha256(data).hexdigest()
+        meta = {"ext": ext, "sha256": digest, "size": len(data)}
+        old_ext: str | None = None
+
+        def apply(state):
+            nonlocal old_ext
+            record = self._find(state, profile_id)
+            if record["archived"]:
+                raise ManagerError("No se puede cambiar la foto de un CV archivado.")
+            previous = record.get("photo")
+            if isinstance(previous, dict) and previous == meta:
+                return False, record
+            self._write_photo_unlocked(profile_id, ext, data)
+            if isinstance(previous, dict) and previous.get("ext") != ext:
+                old_ext = previous.get("ext")
+            record["photo"] = meta
+            record["version"] += 1
+            return True, record
+
+        result, version = self._change(expected_version, apply)
+        if old_ext in _PHOTO_EXTS:
+            self._remove_photo_file(profile_id, old_ext)
+        return {**result, "store_version": version}
+
+    def remove_profile_photo(self, profile_id: str, *, expected_version: int) -> dict:
+        """Remove a profile's private photo metadata and delete its local file."""
+        removed_ext: str | None = None
+
+        def apply(state):
+            nonlocal removed_ext
+            record = self._find(state, profile_id)
+            if record["archived"]:
+                raise ManagerError("No se puede quitar la foto de un CV archivado.")
+            previous = record.pop("photo", None)
+            if previous is None:
+                return False, record
+            if isinstance(previous, dict):
+                removed_ext = previous.get("ext")
+            record["version"] += 1
+            return True, record
+
+        result, version = self._change(expected_version, apply)
+        if removed_ext in _PHOTO_EXTS:
+            self._remove_photo_file(profile_id, removed_ext)
+        return {**result, "store_version": version}
+
+    def get_profile_photo(self, profile_id: str) -> tuple[bytes, str] | None:
+        """Return ``(bytes, ext)`` for a profile's verified private photo, or None."""
+        record = self._find(self._read_unlocked(), profile_id)
+        return self._read_photo_unlocked(record)
+
     def duplicate_profile(self, profile_id: str, name: str | None = None, *, expected_version: int) -> dict:
         def apply(state):
             original = self._find(state, profile_id)
@@ -416,8 +593,9 @@ class ProfileManager:
                 raise ManagerError("No se puede duplicar un CV archivado.")
             if len(state["profiles"]) >= _MAX_RECORDS:
                 raise ManagerError("Se alcanzó el límite local de CV.")
+            new_id = secrets.token_urlsafe(18)
             copy_record = {
-                "id": secrets.token_urlsafe(18),
+                "id": new_id,
                 "name": _safe_name(name if name is not None else f"{original['name']} (copia)"),
                 "version": 1,
                 "archived": False,
@@ -425,6 +603,12 @@ class ProfileManager:
             }
             if "contact" in original:
                 copy_record["contact"] = deepcopy(original["contact"])
+            if isinstance(original.get("photo"), dict):
+                loaded = self._read_photo_unlocked(original)
+                if loaded is not None:
+                    raw_photo, photo_ext = loaded
+                    self._write_photo_unlocked(new_id, photo_ext, raw_photo)
+                    copy_record["photo"] = deepcopy(original["photo"])
             state["profiles"].append(copy_record)
             return True, copy_record
 
@@ -543,7 +727,7 @@ class ProfileManager:
         if record["archived"]:
             raise ManagerError("Un CV archivado no se puede usar para una nueva preparación.")
         contact, _, profile = _validate_payload(record.get("contact") or state["contact"], record["profile"])
-        return {
+        result = {
             "id": record["id"],
             "name": record["name"],
             "version": record["version"],
@@ -551,6 +735,11 @@ class ProfileManager:
             "contact": contact,
             "profile": profile,
         }
+        if profile.show_photo and isinstance(record.get("photo"), dict):
+            loaded_photo = self._read_photo_unlocked(record)
+            if loaded_photo is not None:
+                result["photo"] = loaded_photo
+        return result
 
     def default_profile(self) -> dict | None:
         state = self._read_unlocked()

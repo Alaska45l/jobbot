@@ -41,6 +41,31 @@ _UNREPLACED_MARKER_RE: Final[re.Pattern[str]] = re.compile(
 
 # Timeout máximo para que typst termine la compilación (segundos).
 _COMPILE_TIMEOUT_S: Final[float] = 30.0
+_MAX_RENDER_PHOTO_BYTES: Final[int] = 2 * 1024 * 1024
+
+
+def _validated_render_photo(render_data: dict) -> tuple[bytes, str] | None:
+    raw_photo = render_data.get("photo")
+    if raw_photo is None:
+        return None
+    if (
+        not isinstance(raw_photo, tuple)
+        or len(raw_photo) != 2
+        or not isinstance(raw_photo[0], bytes)
+        or raw_photo[1] not in ("png", "jpg", "webp")
+    ):
+        raise CVCompilationError("La foto del CV es inválida.")
+    data, ext = raw_photo
+    if not data or len(data) > _MAX_RENDER_PHOTO_BYTES:
+        raise CVCompilationError("La foto del CV supera el límite de 2 MiB.")
+    valid_magic = (
+        (ext == "png" and data.startswith(b"\x89PNG\r\n\x1a\n"))
+        or (ext == "jpg" and data.startswith(b"\xff\xd8\xff"))
+        or (ext == "webp" and len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP")
+    )
+    if not valid_magic:
+        raise CVCompilationError("El formato de la foto del CV no es válido.")
+    return data, ext
 
 # ---------------------------------------------------------------------------
 # Excepción propia
@@ -222,7 +247,11 @@ async def compilar_cv_dinamico(
         is_demo = not profiles.perfil_configurado(profile.code)
 
     photo_path = None
-    if profile.show_photo and not is_demo and render_data is None:
+    render_photo: tuple[bytes, str] | None = None
+    if render_data is not None:
+        if profile.show_photo:
+            render_photo = _validated_render_photo(render_data)
+    elif profile.show_photo and not is_demo:
         custom_photo = os.getenv("JOBBOT_CANDIDATE_PHOTO")
         if custom_photo:
             photo_path = Path(custom_photo).expanduser()
@@ -231,6 +260,8 @@ async def compilar_cv_dinamico(
                 path for name in ("perfil.webp", "perfil.jpg", "perfil.png")
                 if (path := Path("cvs") / name).is_file()
             ), None)
+
+    photo_name = f"photo.{render_photo[1]}" if render_photo is not None else (photo_path.name if photo_path else None)
 
     carnet = ""
     if render_data is None:
@@ -259,7 +290,7 @@ async def compilar_cv_dinamico(
             "EMAIL_URI": _typst_string(f"mailto:{quote(email, safe='@+')}"),
             "TELEFONO": _typst_string(contact["telefono"]),
             "WEB_LINKS": _contact_links(profile, contact),
-            "FOTO": _typst_string(photo_path.name) if photo_path else "none",
+            "FOTO": _typst_string(photo_name) if photo_name else "none",
             "ACCENT": _typst_string(profile.accent),
             "CARNET": _typst_string(carnet),
             "SUMMARY": render_text(profile.summary),
@@ -278,7 +309,12 @@ async def compilar_cv_dinamico(
         typ_in   = tmp / "cv.typ"
         pdf_out  = tmp / "cv.pdf"
 
-        if photo_path:
+        if render_photo is not None:
+            try:
+                await asyncio.to_thread((tmp / photo_name).write_bytes, render_photo[0])
+            except OSError as exc:
+                raise CVCompilationError("No se pudo preparar la foto privada del CV") from exc
+        elif photo_path:
             try:
                 await asyncio.to_thread(shutil.copy, photo_path, tmp / photo_path.name)
             except OSError as exc:

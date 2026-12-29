@@ -136,3 +136,6 @@ Objetivo diario en Mar del Plata. Primero buscar, explicar compatibilidad, guard
 - [ ] EN CURSO P0 · Falta evidencia de LUNA en navegador y cinco anchos. Mantener abierto hasta validar.
 - [ ] EN CURSO P1-A · Migración de prueba de 12 perfiles en copia sintética, independiente de la validación visual.
 - [ ] AUTORIZADA P1-B · Revisar paridad de palabras clave entre Preparar y borrador CIT. En P2-B revisar aviso de vista vencida y navegación secundaria de avisos mixtos y vinculados.
+- [x] P1-A · Implementación sintética ba93ef2 y 879a9ab. ASTRA verificó las 9 pruebas de importación y diff limpio. SOL informó 459 pruebas totales. En la copia de 12 CV, tras dos confirmaciones quedaron 8 vinculados, 3 por revisar y 1 sin texto. No se validaron ni migraron CV reales.
+- [ ] EN CURSO P0 · ASTRA comprobó Inicio, Barista de Café Sintético y acceso a Preparar en Browser sobre una copia local aislada de 879a9ab. PDF de prueba de dos páginas y transporte simulado. Falta revisión visual independiente.
+- [ ] EN CURSO P1-B · Editor de Mis CV con vista previa Typst en vivo, separado de la copia de validación P0.

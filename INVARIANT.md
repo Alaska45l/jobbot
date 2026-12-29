@@ -198,3 +198,7 @@ Objetivo diario en Mar del Plata. Primero buscar, explicar compatibilidad, guard
 - [x] ASTRA auditó f19b582 en copias efímeras de las bases locales. Dos hallazgos P2 en CIT y ranking comercial. Evidencia local en .tmp/auditoria-real-FEckmPNN/informe.md. Sin cambios de producto ni de datos originales.
 - [ ] P2 · Revisar fragmentos OCR de CIT que reciben puntaje y la discrepancia singular/plural en compatibilidad comercial. Pendientes de corrección.
 - [ ] Validación real de Web y ATICMA pendiente por ausencia de registros locales.
+
+### 3.3.1 · Segunda revisión autónoma · 29/12/2026
+- [x] ASTRA centralizó los pendientes en [TODO.md](TODO.md). Las entradas anteriores de auditoría corresponden a JB-001 a JB-004. Actualizar cada caso ahí sin duplicarlo.
+- [ ] AUTORIZADA · ASTRA revisa TODO.md, prioriza los dos P2 de CIT y ranking (JB-001 y JB-002) y coordina su corrección y verificación dentro del alcance vigente. Registrar evidencia antes de cerrar. Las ideas quedan para evaluación.

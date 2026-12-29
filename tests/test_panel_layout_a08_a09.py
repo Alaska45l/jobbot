@@ -56,21 +56,16 @@ def _base_row(**overrides):
     return row
 
 
-def test_a08_hero_css_reserves_zones_bounds_height_and_preserves_ratio(stylesheet):
+def test_a08_scene_is_a_full_height_noninteractive_background(stylesheet):
     hero = re.search(r"\.tero-hero\s*\{([^}]+)\}", stylesheet)[1]
-    assert "display: grid" in hero
-    assert "grid-template-columns:" in hero
-    scene = re.search(r"\.tero-hero \.tero-scene-img\s*\{([^}]+)\}", stylesheet)[1]
-    assert "grid-column: 2" in scene
-    assert "justify-self: end" in scene
-    assert "align-self: end" in scene
+    assert "position: relative" in hero and "isolation: isolate" in hero
+    assert "overflow: hidden" in hero
+    scene, *overrides = re.findall(r"\.tero-hero \.tero-scene-img\s*\{([^}]+)\}", stylesheet)
+    assert "position: absolute" in scene and "z-index: -1" in scene
     assert "pointer-events: none" in scene
-    assert "z-index: 0" in scene
-    assert "max-height:" in scene
-    assert "aspect-ratio: 223 / 94" in scene
-    mobile_block = re.search(r"@media\s*\(max-width:\s*530px\)\s*\{(.*?)\n    \}", stylesheet, re.DOTALL)[1]
-    assert "grid-template-columns: minmax(0, 1fr)" in mobile_block
-    assert "grid-row: 2" in mobile_block
+    assert "height: 100%" in scene and "width: auto" in scene
+    for rule in overrides:
+        assert not re.search(r"(?:position|grid-row|max-height|height|pointer-events):", rule)
 
 
 def test_a08_tero_svg_bounds_inside_viewbox():
@@ -84,7 +79,7 @@ def test_a08_tero_svg_bounds_inside_viewbox():
         ys.extend((y, y + h))
     assert xs and ys
     assert min(xs) >= vb_x and max(xs) <= vb_x + vb_w
-    assert min(ys) >= vb_y and max(ys) <= vb_y + vb_h
+    assert min(ys) == vb_y and max(ys) == vb_y + vb_h
 
 
 @pytest.mark.parametrize("value,expected_digits,expected_w", [(None, "—", None), (5, "05", 44), (42, "42", 44), (345, "345", 68), (1234, "1234", 92)])

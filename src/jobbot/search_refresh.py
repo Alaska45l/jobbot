@@ -95,14 +95,31 @@ def _infer_status(stamp: str, error: str, count: int, raw_status: str = "") -> s
     return "uninitialized"
 
 
-def _parse_meta(raw: str | None) -> dict:
+def _parse_meta(raw: bytes | None) -> dict:
     if not raw:
         return {}
-    try:
-        data = json.loads(raw)
-        return data if isinstance(data, dict) else {}
-    except (ValueError, TypeError, RecursionError):
-        return {}
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("Metadatos de fuente inválidos")
+    counts = {key: data[key] for key in ("fresh_count", "cached_count", "failed_count") if key in data}
+    stages = data.get("stages", {})
+    if not isinstance(stages, dict) or any(
+        type(value) is not int or value < 0 for value in (*counts.values(), *stages.values())
+    ):
+        raise ValueError("Contadores de fuente inválidos")
+    for key in ("failed_domains", "retry_posts"):
+        values = data.get(key, [])
+        if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
+            raise ValueError("Listado de metadatos de fuente inválido")
+    sites = data.get("sites", {})
+    if not isinstance(sites, dict) or any(
+        not isinstance(site, dict)
+        or site.get("status") not in ("read", "unavailable", "unchecked")
+        or not isinstance(site.get("last_success", ""), str)
+        for site in sites.values()
+    ):
+        raise ValueError("Metadatos de sitios inválidos")
+    return data
 
 
 def configured(source):
@@ -113,12 +130,6 @@ def configured(source):
     return True
 
 
-def _counters(raw):
-    if not isinstance(raw, dict):
-        return {}
-    return {key: value for key, value in raw.items() if type(value) is int and value >= 0}
-
-
 def cached(path):
     entries, states = [], {}
     if not path.is_file():
@@ -126,15 +137,21 @@ def cached(path):
     try:
         with closing(connect(path)) as db:
             fields = columns(db, "public_search", "source stamp error items last_attempt status meta")
+            # Decode metadata per source, including invalid UTF-8 stored as SQLite text.
+            fields = fields.replace(",meta", ",CAST(meta AS BLOB) AS meta")
             for row in db.execute(f"SELECT {fields} FROM public_search ORDER BY source"):
                 source, stamp, error, payload = (row[key] for key in ("source", "stamp", "error", "items"))
                 if source not in SOURCES:
                     continue
                 keys = row.keys()
                 raw_status = (row["status"] if "status" in keys else "") or ""
-                meta = _parse_meta(row["meta"] if "meta" in keys else "")
+                try:
+                    meta = _parse_meta(row["meta"] if "meta" in keys else None)
+                except (ValueError, RecursionError):
+                    meta = {}
+                    raw_status = "error"
+                    error = "No se pudieron leer los metadatos de esta fuente. Podés actualizarla para recuperarlos."
                 last_attempt = (row["last_attempt"] if "last_attempt" in keys else stamp) or stamp
-                counts = _counters(meta)
                 state = states[source] = {
                     "stamp": stamp,
                     "error": error,
@@ -145,16 +162,15 @@ def cached(path):
                     "provenance": "none",
                     "vacancies": 0,
                     "companies": 0,
-                    "fresh_count": counts.get("fresh_count", 0),
-                    "cached_count": counts.get("cached_count", 0),
-                    "failed_count": counts.get("failed_count", 0),
-                    "stages": _counters(meta.get("stages")),
-                    "failed_domains": [domain for domain in meta["failed_domains"] if isinstance(domain, str)]
-                    if isinstance(meta.get("failed_domains"), list) else [],
-                    "sites": meta["sites"] if isinstance(meta.get("sites"), dict) else {},
+                    "fresh_count": meta.get("fresh_count", 0),
+                    "cached_count": meta.get("cached_count", 0),
+                    "failed_count": meta.get("failed_count", 0),
+                    "stages": meta.get("stages", {}),
+                    "failed_domains": meta.get("failed_domains", []),
+                    "sites": meta.get("sites", {}),
                     "retry_posts": [
-                        url for value in meta["retry_posts"] if (url := normalize_http_url(value))
-                    ] if isinstance(meta.get("retry_posts"), list) else [],
+                        url for value in meta.get("retry_posts", []) if (url := normalize_http_url(value))
+                    ],
                 }
                 try:
                     decoded = _decode_items(source, payload)
@@ -411,6 +427,8 @@ async def collect_with_status(source):
             return [], {
                 "status": "error",
                 "error": "No se pudo importar el directorio ATICMA. Revisá el archivo configurado.",
+                "fresh_count": 0,
+                "failed_count": 1,
             }
     else:
         records = [
@@ -521,14 +539,6 @@ async def collect_with_status(source):
     }
 
 
-async def collect(source):
-    entries, _ = await collect_with_status(source)
-    return entries
-
-
-_DEFAULT_COLLECT = collect
-
-
 def save(path, source, entries, error, *, retain=False, status=None, meta=None):
     fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     os.close(fd)
@@ -553,7 +563,9 @@ def save(path, source, entries, error, *, retain=False, status=None, meta=None):
         previous_stamp = ""
         previous = None
         if retain:
-            previous = db.execute("SELECT items, stamp, meta FROM public_search WHERE source=?", (source,)).fetchone()
+            previous = db.execute(
+                "SELECT items, stamp, CAST(meta AS BLOB) AS meta FROM public_search WHERE source=?", (source,)
+            ).fetchone()
             if previous and (not error or is_partial):
                 previous_stamp = previous[1] or ""
                 try:
@@ -576,12 +588,14 @@ def save(path, source, entries, error, *, retain=False, status=None, meta=None):
                     cached_count = len(kept_older)
                     entries = [*entries, *kept_older]
         stored_meta = dict(meta or {})
-        previous_meta = _parse_meta(previous["meta"]) if previous else {}
-        prior_sites = previous_meta.get("sites")
-        if isinstance(prior_sites, dict):
+        try:
+            prior_sites = _parse_meta(previous["meta"]).get("sites", {}) if previous else {}
+        except (ValueError, RecursionError):
+            prior_sites = {}
+        if prior_sites:
             sites = stored_meta.setdefault("sites", {})
             for domain, prior in prior_sites.items():
-                if not isinstance(prior, dict) or "last_success" not in prior:
+                if "last_success" not in prior:
                     continue
                 if domain in sites:
                     sites[domain].setdefault("last_success", prior["last_success"])
@@ -643,13 +657,9 @@ async def refresh(only=None, *, cit_path=None):
                 error = "Sin archivo configurado." if source == "ATICMA" else "Sin sitios configurados."
             else:
                 try:
-                    if collect is _DEFAULT_COLLECT:
-                        entries, meta = await collect_with_status(source)
-                    else:
-                        entries = await collect(source)
-                        meta = {"fresh_count": len(entries), "failed_count": 0, "failed_domains": []}
-                    status = meta.get("status", "fresh" if entries else "empty")
-                    error = meta.get("error", "")
+                    collected, diagnostics = await collect_with_status(source)
+                    status, error = diagnostics["status"], diagnostics["error"]
+                    entries, meta = collected, diagnostics
                 except Exception:  # noqa: BLE001 - isolate provider failures and discard raw diagnostics
                     error = (
                         "Falló la consulta. Se conserva la última lectura disponible."

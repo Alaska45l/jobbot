@@ -10,11 +10,50 @@ from pathlib import Path
 import sqlite3
 from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 
 from jobbot import search, search_refresh
 from jobbot.cit import web
 from jobbot.cit.store import Store
+
+
+@pytest.mark.parametrize("invalid", [
+    b'{"fresh_count":"valor invalido"}', b'{"stages":{"received":true}}',
+    b'{"sites":{"web.example":{"status":[]}}}', b'[]', b'{', b'\xff',
+])
+def test_invalid_source_metadata_preserves_cached_listings_and_healthy_sources(tmp_path, monkeypatch, invalid):
+    monkeypatch.setenv("CIT_DB_PATH", str(tmp_path / "cit.sqlite"))
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(tmp_path / "catalog.sqlite"))
+    monkeypatch.setenv("JOBBOT_SEARCH_SOURCES", "CIT,Web")
+    monkeypatch.setenv("JOBBOT_WEB_SITES", "https://web.example")
+    _, _, cache = search.paths()
+    cit = search.listing("CIT", {"role": "Cajera"}, url="https://cit.example/1")
+    web_entry = search.listing("Web", {"role": "Barista"}, url="https://web.example/1")
+    meta = {"fresh_count": 1, "stages": {"received": 1}}
+    search_refresh.save(cache, "CIT", [cit], "", meta=meta)
+    search_refresh.save(cache, "Web", [web_entry], "", meta=meta)
+    with closing(sqlite3.connect(cache)) as db, db:
+        db.execute("UPDATE public_search SET meta=CAST(? AS TEXT) WHERE source='CIT'", (invalid,))
+
+    entries, states = search_refresh.cached(cache)
+    assert entries == [cit, web_entry]
+    assert states["CIT"]["status"] == "error"
+    assert states["CIT"]["provenance"] == "cached"
+    assert states["CIT"]["cached_count"] == 1
+    assert states["CIT"]["stages"] == {}
+    assert states["Web"]["status"] == "fresh"
+    assert states["Web"]["stages"] == {"received": 1}
+    assert "Actualización" not in states
+    warnings = search.search()["warnings"]
+    assert any(warning.startswith("CIT · No se pudieron leer los metadatos") for warning in warnings)
+    assert not any(warning.startswith("Web") for warning in warnings)
+
+    search_refresh.save(cache, "CIT", [cit], "", retain=True, meta=meta)
+    repaired, states = search_refresh.cached(cache)
+    assert repaired == entries
+    assert states["CIT"]["status"] == "fresh"
+    assert states["CIT"]["stages"] == {"received": 1}
 
 
 def test_diagnostics_fresh_empty_partial_error_and_stale_cache(tmp_path: Path, monkeypatch):
@@ -449,8 +488,8 @@ def test_scoped_diagnostics_distinguish_stale_and_disabled_sources(tmp_path, mon
     stale = (datetime.now(search.ZONE) - timedelta(days=8)).isoformat()
     with closing(sqlite3.connect(cache_db)) as db, db:
         db.execute(
-            "UPDATE public_search SET stamp=?, meta=? WHERE source='Web'",
-            (stale, '{"fresh_count":"corrupto"}'),
+            "UPDATE public_search SET stamp=? WHERE source='Web'",
+            (stale,),
         )
     cit_view = search.search(source="CIT")
     assert not cit_view["sources_partial"]

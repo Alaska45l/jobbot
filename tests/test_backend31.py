@@ -157,12 +157,7 @@ def test_cit_cached_first_and_republished(local, monkeypatch):
         "operation_id": "cached-save", "state": "guardada", "favorite": True,
     })
 
-    async def collect(source):
-        assert source == "CIT"
-        return [newer]
-
-    monkeypatch.setattr(search_refresh, "collect", collect)
-    asyncio.run(search_refresh.refresh("CIT"))
+    search_refresh.save(cache, "CIT", [newer], "", retain=True)
     store = Store(cit)
     store.init()
     with store.connect() as conn:
@@ -216,10 +211,11 @@ def test_rank_filters_source_failures_and_distinct_posts(local, monkeypatch):
     search_refresh.save(cache, "ATICMA", [directory], "")
     before_stamp = search()["states"]["Web"]["stamp"]
 
-    async def collect(source):
+    async def fetch_site(_url):
         raise OSError("private synthetic diagnostic")
 
-    monkeypatch.setattr(search_refresh, "collect", collect)
+    monkeypatch.setenv("JOBBOT_WEB_DISCOVERY", "0")
+    monkeypatch.setattr("jobbot.scraper.engine.obtener_sitio", fetch_site)
     asyncio.run(search_refresh.refresh("Web"))
     result = search("caja, reposición", today=TODAY, sort="score")
     assert result["total"] == 3
@@ -256,7 +252,7 @@ def test_old_cache_and_source_corruption_isolated(local):
     assert result["states"]["CIT"]["last_attempt"] == "old"
 
 
-def test_republication_validity_uses_latest_edition_without_erasing_evidence(local, monkeypatch):
+def test_republication_validity_uses_latest_edition_without_erasing_evidence(local):
     _, _, cache = local
     common = {"employer": "Faro Demo", "title": "Administración", "reference": "A-12"}
     older = listing("Web", dict(common, published="2026-12-01", text="Vence 10/12/2026"),
@@ -267,11 +263,7 @@ def test_republication_validity_uses_latest_edition_without_erasing_evidence(loc
     result = search(today=TODAY)["items"][0]
     assert result["status"] == "Vencida"
 
-    async def collect(source):
-        return [newer]
-
-    monkeypatch.setattr(search_refresh, "collect", collect)
-    asyncio.run(search_refresh.refresh("Web"))
+    search_refresh.save(cache, "Web", [newer], "", retain=True)
     refreshed = search(today=TODAY, hide_expired=True)["items"][0]
     assert refreshed["target_id"] == result["target_id"]
     assert refreshed["status"] == "Vigente" and refreshed["until"] == "2027-01-05"

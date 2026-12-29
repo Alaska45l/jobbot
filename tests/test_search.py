@@ -179,27 +179,40 @@ def test_explicit_partial_source_without_error_text(sample, monkeypatch):
 
 
 def test_refresh_keeps_good_data_and_never_refreshes_on_get(sample, monkeypatch):
+    from jobbot.cit import service
+    from jobbot.cit.source import Post
+    from jobbot.scraper import engine
+
     monkeypatch.setenv("JOBBOT_SEARCH_SOURCES", "cit,web,aticma")
-    monkeypatch.setenv("JOBBOT_WEB_SITES", "web.example")
+    monkeypatch.setenv("JOBBOT_WEB_SITES", "web.example,fail.example")
+    monkeypatch.setenv("JOBBOT_WEB_DISCOVERY", "0")
     calls = []
+    now = service.now_us()
+    post = Post(
+        "1", "https://cit.example/1", "Reposición", now, now,
+        "Se busca repositor\nEmpresa: Ejemplo\nRef OT-1\nMar del Plata", (),
+    )
+    posting = {
+        "@type": "JobPosting", "title": "Repositor", "identifier": {"value": "OT-1"},
+        "hiringOrganization": {"name": "Ejemplo"},
+        "jobLocation": {"address": {"addressLocality": CITY}},
+    }
+    html = '<script type="application/ld+json">' + json.dumps(posting) + '</script><p>Repositor</p>'
 
-    async def collect(source):
-        calls.append(source)
-        if source == "CIT" and len(calls) > 2:
+    def read_feed(_url):
+        calls.append("CIT")
+        if calls.count("CIT") > 1:
             raise OSError("private diagnostic")
-        return [
-            search_refresh.listing(
-                source,
-                {
-                    "title": "Reposición",
-                    "reference": "OT-1",
-                    "employer": "Ejemplo",
-                    "location": CITY,
-                },
-            )
-        ]
+        return [post], None
 
-    monkeypatch.setattr(search_refresh, "collect", collect)
+    async def fetch_site(url):
+        calls.append(url)
+        if url == "https://fail.example/":
+            raise OSError("private diagnostic")
+        return engine.Sitio(engine.EstadoSitio.OK, ((url, html),))
+
+    monkeypatch.setattr(service, "read_page", read_feed)
+    monkeypatch.setattr(engine, "obtener_sitio", fetch_site)
     with TestClient(create_search_app(), base_url=ORIGIN) as client:
         page = client.get("/buscar?q=reposicion")
         assert not calls
@@ -211,13 +224,16 @@ def test_refresh_keeps_good_data_and_never_refreshes_on_get(sample, monkeypatch)
             )
             assert result.context["total"] == 1
             assert result.context["rows"][0]["sources"] == ["CIT", "Web"]
-        assert calls == ["CIT", "Web", "CIT", "Web"]
+        assert calls == ["CIT", "https://web.example/", "https://fail.example/"] * 2
         assert "private diagnostic" not in result.text
         assert (
             result.context["states"]["CIT"]["stamp"]
             and result.context["states"]["CIT"]["error"]
         )
         assert result.context["states"]["ATICMA"]["error"]
+        web = result.context["states"]["Web"]
+        assert (web["status"], web["fresh_count"], web["failed_count"]) == ("partial", 1, 1)
+        assert web["failed_domains"] == ["fail.example"]
 
 
 def test_read_before_paginate(sample):
@@ -319,8 +335,9 @@ def test_cit_collection_uses_feed_only(sample, monkeypatch):
         (),
     )
     monkeypatch.setattr(service, "read_page", lambda url: ([post], None))
-    entries = asyncio.run(search_refresh.collect("CIT"))
+    entries, metadata = asyncio.run(search_refresh.collect_with_status("CIT"))
     assert len(entries) == 1 and entries[0]["reference"] == "FS-21"
+    assert metadata["status"] == "fresh" and metadata["stages"]["identified"] == 1
 
 
 @pytest.mark.parametrize(

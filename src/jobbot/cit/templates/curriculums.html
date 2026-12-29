@@ -220,92 +220,219 @@
         <strong>Borrador importado (sin guardar):</strong> corregí los campos pendientes y confirmá explícitamente para crear un perfil con contacto independiente.
       </div>
       {% endif %}
-      <form method="post" action="{{ '/curriculums/editar' if is_editing else '/curriculums/crear' }}" data-guard-submit>
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-        <input type="hidden" name="expected_version" value="{{ store_version }}">
-        {% if from_import %}<input type="hidden" name="from_import" value="1">{% endif %}
-        {% if is_editing %}<input type="hidden" name="profile_id" value="{{ cv_form.profile_id }}">{% endif %}
-        <details class="disclosure"{% if cv_form.independent_contact or from_import or not contact_data %} open{% endif %}>
-          <summary>Contacto de este CV</summary>
-          <div class="disclosure-body">
-            <label class="check-inline">
-              <input type="checkbox" name="independent_contact" value="1"{% if cv_form.independent_contact or from_import or not contact_data %} checked{% endif %}>
-              Usar un contacto propio para este CV
-            </label>
-            <p class="quiet">{% if from_import %}Los CV importados se guardan siempre con contacto independiente para no sobrescribir el contacto compartido.{% else %}Para usar el contacto compartido, guardalo en la sección de contacto y dejá esta casilla sin marcar.{% endif %}</p>
-            <div class="field-grid">
-              {% for key, label in [('nombre', 'Nombre completo'), ('email', 'Email'), ('ubicacion', 'Ubicación'), ('telefono', 'Teléfono'), ('portfolio', 'Portfolio (sin https://)'), ('github', 'GitHub (sin https://)')] %}
-              <label>{{ label }} <input name="contact_{{ key }}" type="{{ 'email' if key == 'email' else 'text' }}" maxlength="254" value="{{ cv_form.contact[key] }}"></label>
-              {% endfor %}
+
+      <div class="cv-mode-switch" role="tablist" aria-label="Panel del editor de CV">
+        <button type="button" class="btn-ghost" data-cv-pane-btn="editor" aria-pressed="true">Editar secciones</button>
+        <button type="button" class="btn-ghost" data-cv-pane-btn="preview" aria-pressed="false">Vista previa A4</button>
+      </div>
+
+      <div class="cv-editor-layout" data-cv-editor-layout data-mobile-pane="editor" data-debounce-ms="400">
+        <div class="cv-editor-pane">
+          <form id="cv-editor-form" method="post" action="{{ '/curriculums/editar' if is_editing else '/curriculums/crear' }}" data-guard-submit>
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="expected_version" value="{{ store_version }}">
+            <input type="hidden" name="sections_order" id="cv-sections-order" value="{{ cv_form.sections_order|join(',') if cv_form.sections_order else 'experience,education,projects,skills,idiomas' }}">
+            {% if from_import %}<input type="hidden" name="from_import" value="1">{% endif %}
+            {% if is_editing %}<input type="hidden" name="profile_id" value="{{ cv_form.profile_id }}">{% endif %}
+
+            <div class="cv-editor-group">
+              <div class="cv-editor-group-title">Identidad y contacto</div>
+              <div class="field-grid">
+                <label>Nombre del CV <span class="req">*</span>
+                  <input name="name" required maxlength="120" value="{{ cv_form.name }}" placeholder="Ej.: CV Comercio Mar del Plata">
+                </label>
+                <label>Perfil base <span class="req">*</span>
+                  <select name="code">
+                    {% for item in items %}
+                    <option value="{{ item.code }}"{% if cv_form.code == item.code %} selected{% endif %}>{{ item.title }} ({{ item.code }})</option>
+                    {% endfor %}
+                  </select>
+                </label>
+                <label>Título profesional <span class="req">*</span>
+                  <input name="title" required maxlength="120" value="{{ cv_form.title }}" placeholder="Ej.: Cajera y repositora">
+                </label>
+                <label>Color de acento (#RRGGBB)
+                  <input name="accent" maxlength="7" value="{{ cv_form.accent }}" placeholder="#234B72">
+                </label>
+              </div>
+              <details class="disclosure" style="margin-top:var(--space-3)"{% if cv_form.independent_contact or from_import or not contact_data %} open{% endif %}>
+                <summary>Contacto de este CV</summary>
+                <div class="disclosure-body">
+                  <label class="check-inline">
+                    <input type="checkbox" name="independent_contact" value="1"{% if cv_form.independent_contact or from_import or not contact_data %} checked{% endif %}>
+                    Usar un contacto propio para este CV
+                  </label>
+                  <p class="quiet">{% if from_import %}Los CV importados se guardan siempre con contacto independiente para no sobrescribir el contacto compartido.{% else %}Para usar el contacto compartido, guardalo en la sección de contacto y dejá esta casilla sin marcar.{% endif %}</p>
+                  <div class="field-grid">
+                    {% for key, label in [('nombre', 'Nombre completo'), ('email', 'Email'), ('ubicacion', 'Ubicación'), ('telefono', 'Teléfono'), ('portfolio', 'Portfolio (sin https://)'), ('github', 'GitHub (sin https://)')] %}
+                    <label>{{ label }} <input name="contact_{{ key }}" type="{{ 'email' if key == 'email' else 'text' }}" maxlength="254" value="{{ cv_form.contact[key] }}"></label>
+                    {% endfor %}
+                  </div>
+                </div>
+              </details>
+            </div>
+
+            <div class="cv-editor-group">
+              <div class="cv-editor-group-title">Resumen profesional</div>
+              <label>Resumen
+                <textarea name="summary" rows="3" maxlength="2000">{{ cv_form.summary }}</textarea>
+              </label>
+            </div>
+
+            <div class="cv-editor-group">
+              <div class="cv-editor-group-title">Secciones (orden y visibilidad)</div>
+              <p class="quiet" style="font-size:var(--fs-xs);margin-bottom:var(--space-2)">Activá las secciones que querés incluir y usá ↑ / ↓ para cambiar su orden en el CV.</p>
+              <div class="cv-sections-list" data-sections-list>
+                {% for key, label in section_options %}
+                <div class="cv-section-block" data-section-key="{{ key }}">
+                  <div class="cv-section-head">
+                    <label class="check-inline">
+                      <input type="checkbox" name="sections" value="{{ key }}"{% if key in cv_form.sections %} checked{% endif %}>
+                      <strong>{{ label }}</strong>
+                    </label>
+                    <div class="cv-section-order-btns">
+                      <button type="button" class="btn-ghost" data-move-section="up" aria-label="Subir sección {{ label }}">↑</button>
+                      <button type="button" class="btn-ghost" data-move-section="down" aria-label="Bajar sección {{ label }}">↓</button>
+                    </div>
+                  </div>
+                  {% if key == 'experience' %}
+                  <label>Un bloque por entrada, separado por línea en blanco
+                    <textarea name="experience_text" rows="5" placeholder="Almacén Demo | 2024–2025 | Mar del Plata&#10;- Atención al público&#10;- Control de stock">{{ cv_form.experience_text }}</textarea>
+                  </label>
+                  {% elif key == 'education' %}
+                  <label>Formato: Nombre | Período | Detalle
+                    <textarea name="education_text" rows="3" placeholder="Secundario completo | 2020">{{ cv_form.education_text }}</textarea>
+                  </label>
+                  {% elif key == 'projects' %}
+                  <label>Opcional; admite una línea URL: https://...
+                    <textarea name="projects_text" rows="3" placeholder="Proyecto Demo | 2025 | Python&#10;URL: https://ejemplo.test&#10;- Descripción breve">{{ cv_form.projects_text }}</textarea>
+                  </label>
+                  {% elif key == 'skills' %}
+                  <div class="field-grid">
+                    <label>Habilidades (una por línea)
+                      <textarea name="skills_text" rows="4" placeholder="Caja&#10;Reposición">{{ cv_form.skills_text }}</textarea>
+                    </label>
+                    <label>Palabras a resaltar (separadas por coma)
+                      <input name="emphasis_text" maxlength="2000" value="{{ cv_form.emphasis_text }}" placeholder="atención, stock">
+                    </label>
+                  </div>
+                  {% elif key == 'idiomas' %}
+                  <label>Idiomas
+                    <input name="idiomas" maxlength="2000" value="{{ cv_form.idiomas }}" placeholder="Español nativo">
+                  </label>
+                  {% endif %}
+                </div>
+                {% endfor %}
+              </div>
+            </div>
+
+            <div class="cv-editor-group">
+              <div class="cv-editor-group-title">Presentación</div>
+              <div style="display:flex;flex-wrap:wrap;gap:var(--space-2) var(--space-4)">
+                <label class="check-inline"><input type="checkbox" name="show_portfolio" value="1"{% if cv_form.show_portfolio %} checked{% endif %}> Mostrar portfolio</label>
+                <label class="check-inline"><input type="checkbox" name="show_github" value="1"{% if cv_form.show_github %} checked{% endif %}> Mostrar GitHub</label>
+                <label class="check-inline"><input type="checkbox" name="food_handling" value="1"{% if cv_form.food_handling %} checked{% endif %}> Manipulación de alimentos</label>
+                <label class="check-inline"><input type="checkbox" name="show_photo" value="1"{% if cv_form.show_photo %} checked{% endif %}> Incluir foto privada de este CV</label>
+              </div>
+            </div>
+
+            {% if from_import %}
+            <div style="margin-top:var(--space-3)">
+              <label class="check-inline">
+                <input type="checkbox" name="confirm_import" value="1" required>
+                Revisé los datos extraídos y confirmo guardar este borrador como un CV independiente
+              </label>
+            </div>
+            {% endif %}
+
+            <div class="btn-row" style="margin-top:var(--space-3)">
+              <button type="submit"{% if cv_store_error %} disabled{% endif %}>{{ 'Guardar cambios del CV' if is_editing else ('Guardar CV independiente' if from_import else 'Crear CV') }}</button>
+              {% if is_editing %}<a class="btn btn-ghost" href="/curriculums">Cancelar edición</a>{% elif from_import %}<a class="btn btn-ghost" href="/curriculums">Cancelar importación</a>{% endif %}
+              <span class="tag amber" data-dirty-badge hidden>Cambios sin guardar</span>
+              <span role="status" class="quiet" hidden>Guardando…</span>
+            </div>
+
+            {% if is_editing and editing_ref %}
+            <div class="cv-editor-group">
+              <div class="cv-editor-group-title">Exportar y preparar postulación</div>
+              <div class="btn-row">
+                <a class="btn btn-ghost btn-sm" href="/curriculums/{{ editing_ref }}/pdf" target="_blank" rel="noopener">Ver PDF guardado{% if editing_version is not none %} (v{{ editing_version }}){% endif %} ↗</a>
+                <a class="btn btn-ghost btn-sm" href="/curriculums/{{ editing_ref }}/pdf?descargar=true">Descargar guardado{% if editing_version is not none %} (v{{ editing_version }}){% endif %}</a>
+                <a class="btn btn-mint btn-sm" href="/preparar?profile={{ editing_ref|urlencode }}" data-prepare-link>Preparar{% if editing_version is not none %} con v{{ editing_version }}{% endif %}</a>
+              </div>
+              <p class="cv-rev-note" data-saved-rev-note data-dirty="false" data-saved-version="{{ editing_version if editing_version is not none else '' }}">
+                Exportar y Preparar usan la versión guardada{% if editing_version is not none %} v{{ editing_version }}{% endif %}. Los cambios sin guardar sólo se ven en la vista previa A4.
+              </p>
+            </div>
+            {% endif %}
+          </form>
+
+          {% if is_editing %}
+          <div class="cv-editor-group">
+            <div class="cv-editor-group-title">Foto privada del CV (opcional)</div>
+            <div class="cv-photo-panel">
+              {% if cv_form.photo_meta %}
+              <p class="quiet" style="font-size:var(--fs-xs)" data-photo-status>
+                Foto cargada: <strong>{{ cv_form.photo_meta.ext|upper }}</strong> · {{ (cv_form.photo_meta.size / 1024)|round(1) }} KB · huella <code>{{ cv_form.photo_meta.sha256[:12] }}</code>.
+                {% if not cv_form.show_photo %}Activá «Incluir foto privada de este CV» y guardá para mostrarla en el PDF.{% else %}Se incluye en el PDF privado y nunca se expone en URLs.{% endif %}
+              </p>
+              {% else %}
+              <p class="quiet" style="font-size:var(--fs-xs)" data-photo-status>Sin foto cargada. Subí una imagen PNG, JPG o WebP (máx. 2 MiB); se guarda en privado junto a este CV.</p>
+              {% endif %}
+              <form method="post" action="/curriculums/foto" enctype="multipart/form-data" data-guard-submit class="btn-row">
+                <input type="hidden" name="csrf" value="{{ csrf }}">
+                <input type="hidden" name="profile_id" value="{{ cv_form.profile_id }}">
+                <input type="hidden" name="expected_version" value="{{ store_version }}">
+                <input type="hidden" name="accion" value="subir">
+                <input type="file" name="foto" accept="image/png,image/jpeg,image/webp" required aria-label="Elegir foto privada PNG, JPG o WebP">
+                <button type="submit" class="btn-ghost btn-sm"{% if cv_store_error %} disabled{% endif %}>{{ 'Reemplazar foto' if cv_form.photo_meta else 'Subir foto' }}</button>
+                <span role="status" class="quiet" hidden>Guardando…</span>
+              </form>
+              {% if cv_form.photo_meta %}
+              <form method="post" action="/curriculums/foto" enctype="multipart/form-data" data-guard-submit style="margin:0">
+                <input type="hidden" name="csrf" value="{{ csrf }}">
+                <input type="hidden" name="profile_id" value="{{ cv_form.profile_id }}">
+                <input type="hidden" name="expected_version" value="{{ store_version }}">
+                <input type="hidden" name="accion" value="quitar">
+                <button type="submit" class="btn-ghost btn-sm"{% if cv_store_error %} disabled{% endif %}>Quitar foto</button>
+              </form>
+              {% endif %}
             </div>
           </div>
-        </details>
-        <div class="field-grid">
-          <label>Nombre del CV <span class="req">*</span>
-            <input name="name" required maxlength="120" value="{{ cv_form.name }}" placeholder="Ej.: CV Comercio Mar del Plata">
-          </label>
-          <label>Perfil base <span class="req">*</span>
-            <select name="code">
-              {% for item in items %}
-              <option value="{{ item.code }}"{% if cv_form.code == item.code %} selected{% endif %}>{{ item.title }} ({{ item.code }})</option>
-              {% endfor %}
-            </select>
-          </label>
-          <label>Título profesional <span class="req">*</span>
-            <input name="title" required maxlength="120" value="{{ cv_form.title }}" placeholder="Ej.: Cajera y repositora">
-          </label>
-          <label>Color de acento (#RRGGBB)
-            <input name="accent" maxlength="7" value="{{ cv_form.accent }}" placeholder="#234B72">
-          </label>
-          <label class="span-2">Resumen profesional
-            <textarea name="summary" rows="3" maxlength="2000">{{ cv_form.summary }}</textarea>
-          </label>
-          <label class="span-2">Experiencia (un bloque por entrada, separado por línea en blanco)
-            <textarea name="experience_text" rows="5" placeholder="Almacén Demo | 2024–2025 | Mar del Plata&#10;- Atención al público&#10;- Control de stock">{{ cv_form.experience_text }}</textarea>
-          </label>
-          <label class="span-2">Educación (mismo formato: Nombre | Período | Detalle)
-            <textarea name="education_text" rows="3" placeholder="Secundario completo | 2020">{{ cv_form.education_text }}</textarea>
-          </label>
-          <label class="span-2">Proyectos (opcional; admite una línea URL: https://...)
-            <textarea name="projects_text" rows="3" placeholder="Proyecto Demo | 2025 | Python&#10;URL: https://ejemplo.test&#10;- Descripción breve">{{ cv_form.projects_text }}</textarea>
-          </label>
-          <label>Habilidades (una por línea)
-            <textarea name="skills_text" rows="4" placeholder="Caja&#10;Reposición">{{ cv_form.skills_text }}</textarea>
-          </label>
-          <label>Idiomas
-            <input name="idiomas" maxlength="2000" value="{{ cv_form.idiomas }}" placeholder="Español nativo">
-            <span class="quiet" style="display:block;margin-top:8px;font-size:11.5px">Palabras a resaltar (separadas por coma)</span>
-            <input name="emphasis_text" maxlength="2000" value="{{ cv_form.emphasis_text }}" placeholder="atención, stock">
-          </label>
+          {% endif %}
         </div>
-        <div style="margin-top:var(--space-3)">
-          <small style="display:block;margin-bottom:var(--space-1)">Secciones visibles</small>
-          <div style="display:flex;flex-wrap:wrap;gap:8px 16px">
-            {% for key, label in section_options %}
-            <label class="check-inline"><input type="checkbox" name="sections" value="{{ key }}"{% if key in cv_form.sections %} checked{% endif %}> {{ label }}</label>
-            {% endfor %}
+
+        <aside class="cv-live-preview" id="cv-live-preview" tabindex="0" aria-label="Vista previa A4 en vivo del borrador" data-live-preview data-preview-enabled="{{ 'true' if live_preview_enabled else 'false' }}" data-preview-state="idle" data-preview-seq="0" data-debounce-ms="400">
+          <div class="cv-live-head">
+            <h3 style="margin:0;font-size:var(--fs-md)">Vista previa A4</h3>
+            <span class="tag" data-preview-status role="status">{% if live_preview_enabled %}En espera…{% else %}Sólo en 127.0.0.1{% endif %}</span>
           </div>
-        </div>
-        <div style="margin-top:var(--space-3);display:flex;flex-wrap:wrap;gap:var(--space-2) var(--space-4)">
-          <label class="check-inline"><input type="checkbox" name="show_portfolio" value="1"{% if cv_form.show_portfolio %} checked{% endif %}> Mostrar portfolio</label>
-          <label class="check-inline"><input type="checkbox" name="show_github" value="1"{% if cv_form.show_github %} checked{% endif %}> Mostrar GitHub</label>
-          <label class="check-inline"><input type="checkbox" name="food_handling" value="1"{% if cv_form.food_handling %} checked{% endif %}> Manipulación de alimentos</label>
-          <label class="check-inline"><input type="checkbox" name="show_photo" value="1"{% if cv_form.show_photo %} checked{% endif %}> Incluir foto (si está configurada)</label>
-        </div>
-        {% if from_import %}
-        <div style="margin-top:12px">
-          <label class="check-inline">
-            <input type="checkbox" name="confirm_import" value="1" required>
-            Revisé los datos extraídos y confirmo guardar este borrador como un CV independiente
-          </label>
-        </div>
-        {% endif %}
-        <div class="btn-row" style="margin-top:12px">
-          <button type="submit"{% if cv_store_error %} disabled{% endif %}>{{ 'Guardar cambios del CV' if is_editing else ('Guardar CV independiente' if from_import else 'Crear CV') }}</button>
-          {% if is_editing %}<a class="btn btn-ghost" href="/curriculums">Cancelar edición</a>{% elif from_import %}<a class="btn btn-ghost" href="/curriculums">Cancelar importación</a>{% endif %}
-          <span role="status" class="quiet" hidden>Guardando…</span>
-        </div>
-      </form>
+          <div class="flash warn" role="alert" data-preview-warning hidden style="margin:0;font-size:var(--fs-xs)"></div>
+          <div class="cv-preview-bar">
+            <div class="cv-preview-ctrl" aria-label="Páginas del PDF">
+              <button type="button" class="btn-ghost" data-preview-prev aria-label="Página anterior">←</button>
+              <span class="cv-preview-readout" data-preview-page>1 / —</span>
+              <button type="button" class="btn-ghost" data-preview-next aria-label="Página siguiente">→</button>
+            </div>
+            <div class="cv-preview-ctrl" aria-label="Zoom de la vista previa">
+              <button type="button" class="btn-ghost" data-preview-zoom-out aria-label="Reducir zoom">−</button>
+              <span class="cv-preview-readout" data-preview-zoom>100%</span>
+              <button type="button" class="btn-ghost" data-preview-zoom-in aria-label="Aumentar zoom">+</button>
+              <button type="button" class="btn-ghost" data-preview-zoom-reset aria-label="Restablecer zoom a 100%">100%</button>
+            </div>
+            <a class="btn btn-ghost btn-sm" data-preview-open href="#" target="_blank" rel="noopener" hidden>Abrir borrador ↗</a>
+          </div>
+          <div class="cv-preview-stage" data-preview-stage>
+            <p class="cv-preview-empty" data-preview-empty>
+              {% if live_preview_enabled %}Completá el título profesional y el contacto para generar la vista previa A4 con Typst.{% else %}Abrí JobBot en <code>127.0.0.1</code> para compilar la vista previa privada en vivo.{% endif %}
+            </p>
+          </div>
+          <p class="quiet" style="font-size:var(--fs-xs);margin:0">
+            Atajos con foco en el panel: ←/→ páginas, +/− zoom, 0 restablecer. No guarda cambios ni modifica correos pendientes.
+          </p>
+          <noscript><p class="quiet" style="font-size:var(--fs-xs)">Activá JavaScript para ver la vista previa en vivo o guardá y abrí Ver PDF.</p></noscript>
+        </aside>
+      </div>
     </div>
   </details>
 
@@ -381,4 +508,247 @@
     </div>
   </div>
 </details>
+{% if cv_manager_enabled %}
+<script nonce="{{ request.state.search_nonce }}">
+(() => {
+  const editor = document.getElementById("editor-cv");
+  const form = document.getElementById("cv-editor-form");
+  const layout = document.querySelector("[data-cv-editor-layout]");
+  const preview = document.querySelector("[data-live-preview]");
+  if (!editor || !form || !layout || !preview) return;
+
+  const PREVIEW_DEBOUNCE_MS = 400;
+  const enabled = preview.dataset.previewEnabled === "true";
+  const statusEl = preview.querySelector("[data-preview-status]");
+  const warningEl = preview.querySelector("[data-preview-warning]");
+  const stageEl = preview.querySelector("[data-preview-stage]");
+  let frameEl = preview.querySelector("[data-preview-frame]");
+  const emptyEl = preview.querySelector("[data-preview-empty]");
+  const openEl = preview.querySelector("[data-preview-open]");
+  const pageEl = preview.querySelector("[data-preview-page]");
+  const zoomEl = preview.querySelector("[data-preview-zoom]");
+  const orderInput = document.getElementById("cv-sections-order");
+  const sectionsList = form.querySelector("[data-sections-list]");
+  const dirtyBadge = form.querySelector("[data-dirty-badge]");
+  const revNote = form.querySelector("[data-saved-rev-note]");
+
+  let debounceTimer = null;
+  let activeController = null;
+  let latestSeq = 0;
+  let submitting = false;
+  let lastValid = { url: "", pages: null };
+  let currentPage = 1;
+  let currentZoom = 100;
+
+  function syncSectionsOrder() {
+    if (!sectionsList || !orderInput) return;
+    const keys = Array.from(sectionsList.querySelectorAll("[data-section-key]"))
+      .map((el) => el.dataset.sectionKey);
+    orderInput.value = keys.join(",");
+    const blocks = Array.from(sectionsList.querySelectorAll("[data-section-key]"));
+    blocks.forEach((block, idx) => {
+      const up = block.querySelector('[data-move-section="up"]');
+      const down = block.querySelector('[data-move-section="down"]');
+      if (up) up.disabled = idx === 0;
+      if (down) down.disabled = idx === blocks.length - 1;
+    });
+  }
+
+  function draftSignature() {
+    const fd = new FormData(form);
+    fd.delete("csrf");
+    fd.delete("expected_version");
+    const pairs = [];
+    for (const [k, v] of fd.entries()) pairs.push([k, String(v)]);
+    return JSON.stringify(pairs);
+  }
+
+  syncSectionsOrder();
+  const initialSig = draftSignature();
+
+  function updateDirty() {
+    const dirty = draftSignature() !== initialSig;
+    if (dirtyBadge) dirtyBadge.hidden = !dirty;
+    if (revNote) {
+      revNote.dataset.dirty = dirty ? "true" : "false";
+      const ver = revNote.dataset.savedVersion ? ` v${revNote.dataset.savedVersion}` : "";
+      revNote.textContent = dirty
+        ? `Hay cambios sin guardar: Exportar y Preparar siguen usando la versión guardada${ver} hasta que guardes.`
+        : `Exportar y Preparar usan la versión guardada${ver}. Los cambios sin guardar sólo se ven en la vista previa A4.`;
+    }
+    return dirty;
+  }
+
+  function applyViewerSrc() {
+    const total = lastValid.pages;
+    if (pageEl) pageEl.textContent = total ? `${currentPage} / ${total}` : `${currentPage} / —`;
+    if (zoomEl) zoomEl.textContent = `${currentZoom}%`;
+    if (!lastValid.url || !stageEl) return;
+    if (!frameEl) {
+      frameEl = document.createElement("iframe");
+      frameEl.className = "cv-live-frame";
+      frameEl.setAttribute("data-preview-frame", "");
+      frameEl.setAttribute("title", "Vista previa A4 del borrador de CV");
+      stageEl.appendChild(frameEl);
+    }
+    const targetUrl = `${lastValid.url}#page=${currentPage}&zoom=${currentZoom}`;
+    if (frameEl.getAttribute("src") !== targetUrl) frameEl.setAttribute("src", targetUrl);
+    frameEl.hidden = false;
+    if (emptyEl) emptyEl.hidden = true;
+    if (openEl) {
+      openEl.href = lastValid.url;
+      openEl.hidden = false;
+    }
+  }
+
+  function setStatus(label, state, warning) {
+    preview.dataset.previewState = state;
+    if (statusEl) statusEl.textContent = label;
+    if (warningEl) {
+      if (warning) {
+        warningEl.textContent = warning;
+        warningEl.hidden = false;
+      } else {
+        warningEl.textContent = "";
+        warningEl.hidden = true;
+      }
+    }
+  }
+
+  function schedulePreview() {
+    if (!enabled || !editor.open) return;
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(runPreview, PREVIEW_DEBOUNCE_MS);
+  }
+
+  async function runPreview() {
+    debounceTimer = null;
+    if (!enabled) return;
+    const seq = ++latestSeq;
+    preview.dataset.previewSeq = String(seq);
+    if (activeController) activeController.abort();
+    const controller = new AbortController();
+    activeController = controller;
+
+    setStatus("Actualizando…", "loading", "");
+    const params = new URLSearchParams();
+    for (const [k, v] of new FormData(form).entries()) {
+      params.append(k, String(v));
+    }
+    params.set("preview_seq", String(seq));
+
+    try {
+      const response = await fetch("/curriculums/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+        body: params.toString(),
+        signal: controller.signal,
+        credentials: "same-origin",
+      });
+      let payload = null;
+      try {
+        payload = await response.json();
+      } catch (_) {
+        payload = null;
+      }
+      if (seq !== latestSeq) return;
+      if (!response.ok || !payload || !payload.ok || !payload.url) {
+        const msg = (payload && payload.error) || "No se pudo actualizar la vista previa.";
+        const prefix = lastValid.url ? "Vista previa desactualizada (se conserva el último PDF válido): " : "";
+        setStatus(lastValid.url ? "Desactualizada" : "Sin actualizar", "stale", prefix + msg);
+        return;
+      }
+      lastValid = {
+        url: payload.url,
+        pages: typeof payload.pages === "number" && payload.pages >= 1 ? payload.pages : null,
+      };
+      if (lastValid.pages && currentPage > lastValid.pages) currentPage = lastValid.pages;
+      if (currentPage < 1) currentPage = 1;
+      applyViewerSrc();
+      setStatus("Al día", "fresh", "");
+    } catch (err) {
+      if ((err && err.name === "AbortError") || seq !== latestSeq) return;
+      const prefix = lastValid.url ? "Vista previa desactualizada (se conserva el último PDF válido): " : "";
+      setStatus(lastValid.url ? "Desactualizada" : "Sin conexión", "stale", prefix + "No se pudo conectar para compilar la vista previa.");
+    } finally {
+      if (activeController === controller) activeController = null;
+    }
+  }
+
+  function stepPage(delta) {
+    const next = currentPage + delta;
+    if (next < 1) return;
+    if (lastValid.pages && next > lastValid.pages) return;
+    currentPage = next;
+    applyViewerSrc();
+  }
+
+  function setZoom(next) {
+    currentZoom = Math.min(200, Math.max(50, next));
+    applyViewerSrc();
+  }
+
+  preview.querySelector("[data-preview-prev]")?.addEventListener("click", () => stepPage(-1));
+  preview.querySelector("[data-preview-next]")?.addEventListener("click", () => stepPage(1));
+  preview.querySelector("[data-preview-zoom-out]")?.addEventListener("click", () => setZoom(currentZoom - 10));
+  preview.querySelector("[data-preview-zoom-in]")?.addEventListener("click", () => setZoom(currentZoom + 10));
+  preview.querySelector("[data-preview-zoom-reset]")?.addEventListener("click", () => setZoom(100));
+
+  preview.addEventListener("keydown", (event) => {
+    if (event.target instanceof HTMLElement && ["INPUT", "TEXTAREA", "SELECT"].includes(event.target.tagName)) return;
+    if (event.key === "ArrowLeft") { event.preventDefault(); stepPage(-1); }
+    else if (event.key === "ArrowRight") { event.preventDefault(); stepPage(1); }
+    else if (event.key === "+" || event.key === "=") { event.preventDefault(); setZoom(currentZoom + 10); }
+    else if (event.key === "-") { event.preventDefault(); setZoom(currentZoom - 10); }
+    else if (event.key === "0") { event.preventDefault(); setZoom(100); }
+  });
+
+  if (sectionsList) {
+    sectionsList.addEventListener("click", (event) => {
+      const btn = event.target instanceof Element ? event.target.closest("[data-move-section]") : null;
+      if (!btn) return;
+      const block = btn.closest("[data-section-key]");
+      if (!block) return;
+      const dir = btn.dataset.moveSection;
+      if (dir === "up" && block.previousElementSibling) {
+        sectionsList.insertBefore(block, block.previousElementSibling);
+      } else if (dir === "down" && block.nextElementSibling) {
+        sectionsList.insertBefore(block.nextElementSibling, block);
+      }
+      syncSectionsOrder();
+      updateDirty();
+      schedulePreview();
+      btn.focus();
+    });
+  }
+
+  document.querySelectorAll("[data-cv-pane-btn]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.cvPaneBtn === "preview" ? "preview" : "editor";
+      layout.dataset.mobilePane = target;
+      document.querySelectorAll("[data-cv-pane-btn]").forEach((other) => {
+        other.setAttribute("aria-pressed", other.dataset.cvPaneBtn === target ? "true" : "false");
+      });
+      if (target === "preview" && !lastValid.url && enabled) schedulePreview();
+    });
+  });
+
+  form.addEventListener("input", () => { updateDirty(); schedulePreview(); });
+  form.addEventListener("change", () => { updateDirty(); schedulePreview(); });
+  form.addEventListener("submit", () => { submitting = true; });
+  editor.addEventListener("toggle", () => {
+    if (editor.open && !lastValid.url && enabled) schedulePreview();
+  });
+
+  window.addEventListener("beforeunload", (event) => {
+    if (!submitting && updateDirty()) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+  });
+
+  if (editor.open && enabled) schedulePreview();
+})();
+</script>
+{% endif %}
 {% endblock %}

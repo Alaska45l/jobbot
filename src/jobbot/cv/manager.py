@@ -28,6 +28,12 @@ _SCHEMA_VERSION = 1
 _MAX_STORE_BYTES = 4_000_000
 _MAX_RECORDS = 100
 _CONTACT_FIELDS = ("nombre", "ubicacion", "email", "telefono", "portfolio", "github")
+_SOURCE_KINDS = frozenset({"pdf", "docx", "local_catalog"})
+_SOURCE_REVIEW_STATES = frozenset({"linked", "needs_review", "confirmed"})
+_SOURCE_KEYS = frozenset({
+    "kind", "content_sha256", "text_sha256", "catalog_ref",
+    "review_status", "reasons", "warnings", "import_version",
+})
 
 
 class ManagerError(ValueError):
@@ -110,6 +116,56 @@ def _validate_payload(contact: dict, profile: dict | None = None) -> tuple[dict,
         raise ManagerError(str(exc) or "Configuración del candidato inválida.") from None
 
 
+def _is_hex_sha256(value: object) -> bool:
+    return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+def _validate_source(source: object) -> dict:
+    if not isinstance(source, dict) or set(source) - _SOURCE_KEYS:
+        raise ManagerError("Los metadatos de origen del CV no son válidos.")
+    kind = source.get("kind")
+    if kind not in _SOURCE_KINDS:
+        raise ManagerError("El tipo de origen del CV no es válido.")
+    content_sha256 = source.get("content_sha256")
+    if not _is_hex_sha256(content_sha256):
+        raise ManagerError("La huella de contenido del origen es inválida.")
+    text_sha256 = source.get("text_sha256", "")
+    if text_sha256 != "" and not _is_hex_sha256(text_sha256):
+        raise ManagerError("La huella de texto del origen es inválida.")
+    catalog_ref = source.get("catalog_ref", "")
+    if catalog_ref != "" and (not isinstance(catalog_ref, str) or not is_local_cv(catalog_ref)):
+        raise ManagerError("La referencia del catálogo local es inválida.")
+    review_status = source.get("review_status", "needs_review")
+    if review_status not in _SOURCE_REVIEW_STATES:
+        raise ManagerError("El estado de revisión del origen no es válido.")
+    import_version = source.get("import_version", 1)
+    if type(import_version) is not int or import_version < 1:
+        raise ManagerError("La versión de importación del origen no es válida.")
+    cleaned: dict = {
+        "kind": kind,
+        "content_sha256": content_sha256,
+        "text_sha256": text_sha256,
+        "catalog_ref": catalog_ref,
+        "review_status": review_status,
+        "import_version": import_version,
+    }
+    for key in ("reasons", "warnings"):
+        items = source.get(key, [])
+        if (
+            not isinstance(items, list)
+            or len(items) > 50
+            or any(
+                not isinstance(item, str)
+                or len(item) > 500
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in item)
+                for item in items
+            )
+        ):
+            raise ManagerError("Los avisos de origen del CV no son válidos.")
+        cleaned[key] = list(items)
+    return cleaned
+
+
 def _validate_state(state: object) -> dict:
     if not isinstance(state, dict) or state.get("schema_version") != _SCHEMA_VERSION:
         raise ManagerError("El almacenamiento de CV tiene una versión no compatible.")
@@ -138,6 +194,9 @@ def _validate_state(state: object) -> dict:
         own_contact = record.get("contact")
         if own_contact is not None and not isinstance(own_contact, dict):
             raise ManagerError("El contacto del CV es inválido.")
+        source = record.get("source")
+        if source is not None:
+            _validate_source(source)
         uses_shared_contact |= own_contact is None
         _safe_name(record.get("name"))
         seen.add(record_id)
@@ -285,9 +344,11 @@ class ProfileManager:
     def create_profile(
         self, name: str, profile: dict, *, expected_version: int,
         contact: dict | None = None, independent_contact: dict | None = None,
+        source: dict | None = None,
     ) -> dict:
         """Add a configured CV profile; demo catalog entries are never imported."""
         name = _safe_name(name)
+        validated_source = _validate_source(source) if source is not None else None
 
         def apply(state):
             if len(state["profiles"]) >= _MAX_RECORDS:
@@ -312,7 +373,24 @@ class ProfileManager:
             }
             if own_contact is not None:
                 record["contact"] = own_contact
+            if validated_source is not None:
+                record["source"] = validated_source
             state["profiles"].append(record)
+            return True, record
+
+        result, version = self._change(expected_version, apply)
+        return {**result, "store_version": version}
+
+    def set_profile_source(self, profile_id: str, source: dict, *, expected_version: int) -> dict:
+        """Attach or update validated origin metadata without modifying profile content."""
+        validated_source = _validate_source(source)
+
+        def apply(state):
+            record = self._find(state, profile_id)
+            if record.get("source") == validated_source:
+                return False, record
+            record["source"] = validated_source
+            record["version"] += 1
             return True, record
 
         result, version = self._change(expected_version, apply)

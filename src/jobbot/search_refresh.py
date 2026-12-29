@@ -145,14 +145,16 @@ def cached(path):
                     continue
                 keys = row.keys()
                 raw_status = (row["status"] if "status" in keys else "") or ""
+                local_error = ""
                 try:
                     meta = _parse_meta(row["meta"] if "meta" in keys else None)
                 except (ValueError, RecursionError):
                     meta = {}
                     raw_status = "error"
-                    error = "No se pudieron leer los metadatos de esta fuente. Podés actualizarla para recuperarlos."
+                    local_error = error = "No se pudieron leer los metadatos de esta fuente. Podés actualizarla para recuperarlos."
                 last_attempt = (row["last_attempt"] if "last_attempt" in keys else stamp) or stamp
                 state = states[source] = {
+                    "local_error": local_error,
                     "stamp": stamp,
                     "error": error,
                     "last_attempt": last_attempt,
@@ -175,7 +177,7 @@ def cached(path):
                 try:
                     decoded = _decode_items(source, payload)
                 except (ValueError, TypeError, RecursionError):
-                    state["error"] = "No se pudo leer la copia local de esta fuente."
+                    state["local_error"] = state["error"] = "No se pudo leer la copia local de esta fuente."
                     state["status"] = "error"
                     continue
                 entries.extend(decoded)
@@ -607,6 +609,9 @@ def save(path, source, entries, error, *, retain=False, status=None, meta=None):
         update_valid = not error or is_partial
         # Keep the prior stamp when partial reads retain cached items so cache age is not masked.
         update_stamp = (not error) or (is_partial and not (cached_count > 0 and previous_stamp))
+        stages = stored_meta.get("stages", {})
+        if stages.get("sites_checked", 0) and stages.get("sites_read") == 0:
+            update_stamp = False
         db.execute(
             """INSERT INTO public_search(source,stamp,error,items,last_attempt,status,meta) VALUES(?,?,?,?,?,?,?)
                ON CONFLICT(source) DO UPDATE SET

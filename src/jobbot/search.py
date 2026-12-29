@@ -860,13 +860,17 @@ def _search_impl(
 
     extra, states = cached(cache)
     selected = enabled()
-    if states.get("Actualización") and any(not source or label == source for label in selected):
-        source_warnings.append("No se pudo leer la caché de las fuentes habilitadas.")
+    if states.get("Actualización"):
+        source_warnings.append("No se pudo leer la caché local de fuentes.")
     for label in SOURCES:
         source_state = states.setdefault(label, {
             "stamp": "", "error": "", "status": "uninitialized",
         })
-        if label not in selected:
+        errors = [message for message in (local_errors.get(label), source_state.get("local_error")) if message]
+        if errors:
+            source_state["error"] = " ".join(errors)
+            diagnostic = "error"
+        elif label not in selected:
             diagnostic = "disabled"
         elif not configured(label):
             diagnostic = "unconfigured"
@@ -877,8 +881,6 @@ def _search_impl(
         source_state["diagnostic_status"] = diagnostic
         if diagnostic == "disabled" or (source and label != source):
             continue
-        if label in local_errors:
-            source_warnings.append(label + " · " + local_errors[label])
         detail = {
             "unconfigured": "Pendiente de configuración.",
             "uninitialized": "Sin lectura.",

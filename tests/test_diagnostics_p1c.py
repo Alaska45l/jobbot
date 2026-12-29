@@ -370,6 +370,8 @@ def test_inicio_refresh_isolates_cit_images_and_explains_zero(tmp_path, monkeypa
         assert 'action="/buscar/actualizar"' in panel.text
         assert "Sin lectura" in panel.text and "Sin medir" in panel.text
         assert "ATICMA · Desactivada" in panel.text
+        assert "source=Web&amp;city=Mar%20del%20Plata&amp;hide_expired=1" in panel.text
+        assert 'source=Web&amp;city=">Ver vacantes' in client.get("/fuentes").text
 
         def refresh_panel():
             response = client.post(
@@ -499,3 +501,40 @@ def test_scoped_diagnostics_distinguish_stale_and_disabled_sources(tmp_path, mon
     assert all_sources["states"]["CIT"]["diagnostic_status"] == "empty"
     assert all_sources["states"]["Web"]["diagnostic_status"] == "stale"
     assert "Web · Última lectura desactualizada." in all_sources["warnings"]
+
+
+@pytest.mark.parametrize("damage", ["items", "meta", "database", "cache"])
+def test_read_only_local_corruption_is_visible(tmp_path, monkeypatch, damage):
+    monkeypatch.setenv("CIT_DB_PATH", str(tmp_path / "cit.sqlite"))
+    monkeypatch.setenv("JOBBOT_DB_PATH", str(tmp_path / "catalog.sqlite"))
+    monkeypatch.setenv("JOBBOT_SEARCH_SOURCES", "")
+    cit, catalog, cache = search.paths()
+    if damage == "database":
+        cit.write_bytes(b"invalid sqlite")
+        catalog.write_bytes(b"invalid sqlite")
+    elif damage == "cache":
+        cache.write_bytes(b"invalid sqlite")
+    else:
+        search_refresh.save(cache, "Web", [], "", status="empty")
+        with closing(sqlite3.connect(cache)) as db, db:
+            db.execute(f"UPDATE public_search SET {damage}='{{' WHERE source='Web'")
+    result = search.search()
+    assert result["sources_partial"] and result["warnings"]
+    if damage != "cache":
+        assert result["states"]["Web"]["diagnostic_status"] == "error"
+        assert "leer" in result["states"]["Web"]["error"]
+
+
+def test_total_site_failure_does_not_refresh_empty_directory(tmp_path):
+    cache = tmp_path / "search.sqlite"
+    old = (datetime.now(search.ZONE) - timedelta(days=9)).isoformat()
+    entries = [search.listing("ATICMA", {"employer": "Demo"}, url="https://demo.example")]
+    search_refresh.save(cache, "ATICMA", entries, "", status="empty")
+    with closing(sqlite3.connect(cache)) as db, db:
+        db.execute("UPDATE public_search SET stamp=?", (old,))
+    search_refresh.save(cache, "ATICMA", entries, "Sin conexión", retain=True, status="partial",
+                        meta={"stages": {"sites_checked": 2, "sites_read": 0}})
+    _, states = search_refresh.cached(cache)
+    assert states["ATICMA"]["stamp"] == old
+    assert states["ATICMA"]["stale"]
+    assert states["ATICMA"]["last_attempt"] != old

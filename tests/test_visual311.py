@@ -241,7 +241,8 @@ def test_inicio_and_buscar_share_opportunity_ficha_and_simplify_controls(tmp_pat
             assert re.search(r'<aside id="opp-detail-pane"[^>]*tabindex="-1" hidden>', html)
             assert re.search(
                 r'<div class="opp-columns">\s*<span>Puesto / empresa<span class="opp-head-location-compact">'
-                r' / ubicación</span></span>\s*<span class="opp-head-location">Ubicación</span>'
+                r' / ubicación</span></span>\s*<span class="opp-head-status">Estado</span>\s*'
+                r'<span class="opp-head-location">Ubicación</span>'
                 r'<span class="opp-head-score">Afinidad</span><span>Publicado</span>', html,
             )
             pane_header = re.search(r'<header class="opp-detail-head">(.*?)</header>', html, re.S).group(1)

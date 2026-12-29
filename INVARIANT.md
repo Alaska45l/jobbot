@@ -181,3 +181,8 @@ Objetivo diario en Mar del Plata. Primero buscar, explicar compatibilidad, guard
 - [x] A10 · ASTRA repitió tests/test_search.py y tests/test_visual311.py en 7ffbe84. 48 aprobadas y un aviso de Starlette. Quedan A08 y A09 a cargo de HELIUM y la revisión visual independiente.
 - [x] A11 y versionado de A12 · SOL entregó e339305 y 285e2e7 e informó 72 pruebas dirigidas aprobadas en copia aislada con un aviso de Starlette. ASTRA verificó 3.3.1 en paquete, módulo y lanzador y git diff --check entre 9bc9fad y 285e2e7.
 - [ ] EN CURSO · HELIUM mantiene la edición exclusiva de A08–A09. LUNA valida con datos sintéticos y registra la revisión observada. CARBON debe ejecutar la suite completa sobre el commit integrado que incluya A08–A09.
+
+### 3.3.1 · Integración tras dictamen de CARBON sobre e2da318
+- [x] A08 y A09 integrados en 07e5dde y e2da318. HELIUM terminó la edición. Evidencia sintética en .tmp/tero-a08-a09-20261229-helium/evidence.md.
+- [x] CARBON registró 533 aprobadas y un fallo. ASTRA actualizó el contrato de Estado, los errores locales en sólo lectura, los filtros de Ver vacantes y la fecha de lectura ante fallo total de sitios. 40 pruebas dirigidas aprobadas, un aviso de Starlette.
+- [ ] EN CURSO · Suite completa del nuevo commit, revisión independiente de correcciones y recorridos visuales de LUNA. Pendientes zoom nativo 200 % y tacto físico. Sin aprobación de entrega.

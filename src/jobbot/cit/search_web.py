@@ -538,6 +538,8 @@ def install_search(
         age: str = "",
         section: str = "jobs",
         hide_expired: str = "",
+        known_location: str = "",
+        known_validity: str = "",
         sort: str = "date",
         page: int = 1,
         ok: str = "",
@@ -552,6 +554,8 @@ def install_search(
     ):
         if hide_expired not in ("", "1") or discarded not in ("", "1"):
             raise HTTPException(400, "Filtro de vencimiento inválido.")
+        if known_location not in ("", "1") or known_validity not in ("", "1"):
+            raise HTTPException(400, "Filtro de localidad o vigencia inválido.")
         if discarded == "1":
             section = "jobs"
         daily_date = None
@@ -590,9 +594,14 @@ def install_search(
             raise HTTPException(400, "Consulta demasiado larga.")
         if daily_date:
             params.update(daily=daily, published_on=published_on)
+        known_filters = {
+            name: value for name, value in (
+                ("known_location", known_location), ("known_validity", known_validity),
+            ) if value
+        }
         try:
             data = call_search(
-                params=params,
+                params={**params, **dict.fromkeys(known_filters, True)},
                 hide_expired=bool(hide_expired),
                 cit_path=cit_path,
                 sort=sort,
@@ -608,6 +617,7 @@ def install_search(
         # Preserve exact item dicts returned by search() for CLI/web parity.
         raw_rows = data.pop("items")[(page - 1) * 25 : page * 25]
 
+        params.update(known_filters)
         if hide_expired:
             params["hide_expired"] = "1"
         if discarded:

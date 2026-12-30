@@ -822,6 +822,8 @@ def search(
     section="jobs",
     *,
     hide_expired=False,
+    known_location=False,
+    known_validity=False,
     cit_path=None,
     today=None,
     sort="date",
@@ -837,7 +839,8 @@ def search(
 ):
     return _search_impl(
         q, city, source, channel, shift, age, section,
-        hide_expired=hide_expired, cit_path=cit_path, today=today, sort=sort,
+        hide_expired=hide_expired, known_location=known_location, known_validity=known_validity,
+        cit_path=cit_path, today=today, sort=sort,
         modality=modality, state=state, favorite=favorite, compatible=compatible,
         discarded=discarded, tracking_db=tracking_db, cit_link_data=cit_link_data,
         daily=daily, published_on=published_on,
@@ -865,6 +868,8 @@ def _search_impl(
     section="jobs",
     *,
     hide_expired=False,
+    known_location=False,
+    known_validity=False,
     cit_path=None,
     today=None,
     sort="date",
@@ -1188,6 +1193,8 @@ def _search_impl(
             return False
         if hide_expired and g["role"] and g["status"] == "Vencida":
             return False
+        if known_validity and g["role"] and g["status"] not in ("Vigente", "Vencida"):
+            return False
         if state and state != g["tracking"].get("state", "nueva"):
             return False
         if favorite and not g["tracking"].get("favorite"):
@@ -1201,6 +1208,8 @@ def _search_impl(
         if terms and not any(
             t in query_key(g["role"] + " " + g["employer"]) for t in terms
         ):
+            return False
+        if known_location and fold(g["location"]) in ("", fold(UNKNOWN)):
             return False
         if city and (
             not g["location"]

@@ -72,7 +72,7 @@
 </svg>
 {% endmacro %}
 
-{% macro opportunity_card(row, is_company=false, integrated=false, sections=None, tracking_available=false, tracking_map=None, csrf='', op_id_factory=None, return_url='/buscar', unknown='Sin informar', state_labels=None, reason_labels=None, tracking_states=None, index=1, shift_options=None, modality_options=None, channel_options=None, tabular=false, favorite_in_bookmark=false) %}
+{% macro opportunity_card(row, is_company=false, integrated=false, sections=None, tracking_available=false, tracking_map=None, csrf='', op_id_factory=None, return_url='/buscar', unknown='Sin informar', state_labels=None, reason_labels=None, tracking_states=None, index=1, shift_options=None, modality_options=None, channel_options=None, tabular=false, favorite_in_bookmark=false, show_unknown_fields=false) %}
 {% set _states = state_labels or {'nueva':'Nueva','revisada':'Revisada','guardada':'Guardada','por_preparar':'Por preparar','postulada':'Postulada','entrevista':'Entrevista','rechazada':'Rechazada','contratada':'Contratada','archivada':'Archivada'} %}
 {% set _reasons = reason_labels or {'cumplido':'Cumplido','incompatible':'No coincide','desconocido':'Sin dato','deseable':'Deseable'} %}
 {% set _tstates = tracking_states or ('nueva','revisada','guardada','por_preparar','postulada','entrevista','rechazada','contratada','archivada') %}
@@ -98,6 +98,7 @@
 {% set show_discard_btn = integrated and tid and row.discard_available is defined and row.discard_available %}
 {% set detail_href = ('/oportunidades/detalle?target_id=' ~ (tid|urlencode) ~ '&return_to=' ~ (item_return_url|urlencode)) if (integrated and tid) else '' %}
 {% set opp_label = row.role or row.employer or 'oportunidad' %}
+{% set location_unknown = not row.location or row.location|lower == unknown|lower %}
 {% set status_tags = namespace(items=[]) %}
 {% if row.status == 'Vencida' %}
   {% set status_tags.items = status_tags.items + [{'cls': 'red', 'text': '▲ Vencida', 'label': 'Vencida', 'title': ''}] %}
@@ -129,7 +130,15 @@
             {% set review %}<em>Revisar coincidencia</em>{% endset %}
             {% set subtitle = subtitle + [review] %}
           {% endif %}
-          {% if not tabular and row.location and row.location != unknown %}{% set subtitle = subtitle + [row.location] %}{% endif %}
+          {% if not tabular %}
+            {% if not location_unknown %}{% set subtitle = subtitle + [row.location] %}
+            {% elif show_unknown_fields %}{% set subtitle = subtitle + ['Localidad sin informar'] %}{% endif %}
+          {% endif %}
+          {% if show_unknown_fields and row.role and row.status == 'Sin confirmar' %}
+            {% set subtitle = subtitle + ['Vigencia sin confirmar'] %}
+          {% elif show_unknown_fields and row.role and row.status == 'Revisar' %}
+            {% set subtitle = subtitle + ['Vigencia por revisar'] %}
+          {% endif %}
           {% if not tabular and not is_company and row.shift and row.shift != unknown %}{% set subtitle = subtitle + [row.shift] %}{% endif %}
           {% if not tabular %}{% set subtitle = subtitle + [age_text] %}{% endif %}
           {% if _ov %}
@@ -159,7 +168,7 @@
         {% endif %}
       </div>
       <div class="opp-location">
-        {{ row.location or unknown }}
+        {{ 'Localidad sin informar' if show_unknown_fields and location_unknown else row.location or unknown }}
         {% if row.modality %}<small>{{ row.modality }}</small>{% endif %}
       </div>
       {% endif %}

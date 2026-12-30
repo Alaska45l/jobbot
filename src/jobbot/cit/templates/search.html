@@ -8,7 +8,7 @@
 {% if override_notice %}<div class="flash {{ 'err' if override_error or override_notice_kind in ('read', 'conflict') else 'ok' }}" role="status">{{ override_notice }}</div>{% endif %}
 {% if flash_ok %}<div class="flash ok" role="status">{{ flash_ok }}</div>{% endif %}
 {% set is_company = params.section == 'companies' %}
-{% set has_extra_filters = params.source or params.shift or params.age or params.channel or params.hide_expired %}
+{% set has_extra_filters = params.source or params.shift or params.age or params.channel or params.hide_expired or params.known_location or (params.known_validity and not is_company) %}
 {% set tab_counts = filtered_counts|default({'jobs': jobs, 'companies': companies}) %}
 
 <header class="page-head">
@@ -64,13 +64,18 @@
         </label>
         {% endfor %}
       </div>
-      <div class="btn-row" style="margin-top:var(--space-3);justify-content:space-between">
-        {% if daily_label %}<span></span>
-        {% elif not is_company %}
+      <div class="btn-row" style="margin-top:var(--space-3)">
+        <label class="check-inline"><input type="checkbox" name="known_location" value="1"{% if params.known_location %} checked{% endif %}> Solo con localidad informada</label>
+        {% if not is_company %}
+        <label class="check-inline"><input type="checkbox" name="known_validity" value="1"{% if params.known_validity %} checked{% endif %}> Solo con vigencia confirmada</label>
+        {% elif params.known_validity %}
+        <input type="hidden" name="known_validity" value="1">
+        {% endif %}
+        {% if not daily_label and not is_company %}
         <label class="check-inline"><input type="checkbox" name="hide_expired" value="1"{% if params.hide_expired %} checked{% endif %}> Ocultar vencidas</label>
-        {% elif params.hide_expired %}
-        <input type="hidden" name="hide_expired" value="1"><span></span>
-        {% else %}<span></span>{% endif %}
+        {% elif is_company and params.hide_expired %}
+        <input type="hidden" name="hide_expired" value="1">
+        {% endif %}
         <a class="link-u" href="/buscar?section={{ params.section }}{% if discarded %}&amp;discarded=1{% endif %}&amp;city=">Limpiar filtros</a>
       </div>
     </div>
@@ -139,7 +144,8 @@
           modality_options=modality_options|default(None),
           channel_options=channel_options|default(None),
           index=loop.index,
-          tabular=not is_company
+          tabular=not is_company,
+          show_unknown_fields=true
         ) }}
       {% endfor %}
     </div>

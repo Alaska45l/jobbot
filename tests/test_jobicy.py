@@ -1,7 +1,10 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 
+import httpx
 import pytest
 
+from jobbot import jobicy
 from jobbot.jobicy import preview_jobs
 
 
@@ -81,3 +84,124 @@ def test_invalid_feed_is_distinct_from_an_empty_feed(payload):
 
 def test_malformed_row_does_not_discard_valid_row():
     assert [job.id for job in preview(None, row(True), row())] == [1]
+
+
+def response(*jobs):
+    return httpx.Response(200, json={"success": True, "jobs": jobs})
+
+
+@pytest.fixture
+def simulate(monkeypatch):
+    elapsed = [0]
+    monkeypatch.setattr(jobicy, "time", lambda: NOW.timestamp() + elapsed[0])
+    monkeypatch.setattr(jobicy, "monotonic", lambda: 100 + elapsed[0])
+    calls = []
+    replies = []
+
+    def handle(request):
+        calls.append(request)
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    def get(url, *, trust_env, **kwargs):
+        assert not trust_env
+        with httpx.Client(transport=httpx.MockTransport(handle), trust_env=False) as client:
+            return client.get(url, **kwargs)
+
+    monkeypatch.setattr(jobicy.httpx, "get", get)
+    return elapsed, calls, replies
+
+
+def test_client_caches_public_feed_filters_status_by_id_and_keeps_exact_links(simulate):
+    elapsed, calls, replies = simulate
+    url = URL + "?ref=preview"
+    replies.extend([
+        response(
+            row(url=url, expiryDate=(NOW + timedelta(minutes=20)).isoformat()),
+            row(2, url=URL + "-2"), row(3, url=URL + "-3", expiryDate=None),
+            row(4, url=URL + "-4", jobGeo="LATAM"), row(5, url=URL + "-5"),
+        ),
+        response({"id": 3, "status": "unknown"}, {"id": 2, "status": "closed"},
+                 {"id": 1, "status": "active"}),
+    ])
+    client = jobicy.JobicyClient()
+    assert calls == []
+    snapshot = client.snapshot()
+    assert not snapshot.unavailable
+    assert [(job.id, job.status) for job in snapshot.jobs] == [
+        (1, "active"), (3, "unknown"), (5, "unknown"),
+    ]
+    assert (snapshot.jobs[0].source, snapshot.jobs[0].url) == ("Jobicy", url)
+    assert [(request.method, request.url.path, dict(request.url.params)) for request in calls] == [
+        ("GET", "/api/jobs", {"count": "20", "geo": "argentina"}),
+        ("GET", "/api/jobs/status", {"ids": "1,2,3,5"}),
+    ]
+    assert all("authorization" not in request.headers for request in calls)
+    assert client.snapshot(local_links=(URL,)) == snapshot
+    assert [job.id for job in client.snapshot(local_links=(url,)).jobs] == [3, 5]
+    elapsed[0] = 1200
+    assert [job.id for job in client.snapshot().jobs] == [3, 5]
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(("status_code", "header"), [
+    (429, "7200"),
+    (503, format_datetime(NOW + timedelta(hours=2), usegmt=True)),
+])
+def test_retry_after_from_status_blocks_both_endpoints(simulate, status_code, header):
+    elapsed, calls, replies = simulate
+    replies.extend([
+        response(row()),
+        httpx.Response(status_code, headers={"Retry-After": header}),
+        response(row()),
+        response({"id": 1, "status": "active"}),
+    ])
+    client = jobicy.JobicyClient()
+    failed = client.snapshot()
+    assert failed.unavailable and failed.jobs[0].status == "unknown"
+    elapsed[0] = 7199
+    assert client.snapshot() == failed
+    assert len(calls) == 2
+    elapsed[0] = 7200
+    recovered = client.snapshot()
+    assert not recovered.unavailable and recovered.jobs[0].status == "active"
+    assert len(calls) == 4
+
+
+def test_closure_stays_hidden_and_cache_degrades_on_upstream_failure(simulate):
+    elapsed, calls, replies = simulate
+    second = row(2, url=URL + "-2")
+    replies.extend([
+        response(row(), second),
+        response({"id": 1, "status": "active"}, {"id": 2, "status": "active"}),
+        response(row(), second),
+        response({"id": 1, "status": "active"}, {"id": 2, "status": "closed"}),
+        response(row(), second),
+        httpx.ReadTimeout("ficticio"),
+        httpx.Response(200, text="Respuesta ficticia sin JSON"),
+    ])
+    client = jobicy.JobicyClient()
+    assert [job.id for job in client.snapshot().jobs] == [1, 2]
+    elapsed[0] = 3600
+    assert [(job.id, job.status) for job in client.snapshot().jobs] == [(1, "active")]
+    for step in (7200, 10800):
+        elapsed[0] = step
+        snapshot = client.snapshot()
+        assert snapshot.unavailable
+        assert [(job.id, job.status) for job in snapshot.jobs] == [(1, "unknown")]
+        assert client.snapshot() == snapshot
+    assert len(calls) == 7
+
+
+def test_no_status_request_for_empty_feed_and_default_cooldown_for_bad_retry_after(simulate):
+    elapsed, calls, replies = simulate
+    replies.extend([httpx.Response(429, headers={"Retry-After": "invalid"}), response()])
+    client = jobicy.JobicyClient()
+    assert client.snapshot() == jobicy.JobicySnapshot((), True)
+    elapsed[0] = 3599
+    assert client.snapshot() == jobicy.JobicySnapshot((), True)
+    elapsed[0] = 3600
+    assert client.snapshot() == jobicy.JobicySnapshot((), False)
+    assert [request.url.path for request in calls] == ["/api/jobs", "/api/jobs"]

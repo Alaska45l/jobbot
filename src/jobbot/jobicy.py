@@ -127,6 +127,7 @@ class JobicyClient:
     def __init__(self):
         self._lock = Lock()
         self._next_request = 0
+        self._closed: dict[int, None] = {}
         self._jobs: tuple[JobicyJob, ...] = ()
         self._unavailable = False
 
@@ -170,12 +171,18 @@ class JobicyClient:
                             statuses[row["id"]] = row["status"]
             except (httpx.HTTPError, ValueError):
                 self._unavailable = True
-        previously_closed = {job.id for job in self._jobs if job.status == "closed"}
+        # Remember closures even when an ID rotates off the public page.
+        for job in jobs:
+            status = statuses.get(job.id)
+            if status == "active":
+                self._closed.pop(job.id, None)
+            elif status == "closed" or job.id in self._closed:
+                self._closed.pop(job.id, None)
+                self._closed[job.id] = None
+        while len(self._closed) > 2048:
+            del self._closed[next(iter(self._closed))]
         self._jobs = tuple(
-            replace(job, status=(
-                "closed" if job.id in previously_closed and statuses.get(job.id) != "active"
-                else statuses.get(job.id, "unknown")
-            ))
+            replace(job, status="closed" if job.id in self._closed else statuses.get(job.id, "unknown"))
             for job in jobs
         )
 

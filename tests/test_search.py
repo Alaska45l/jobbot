@@ -122,7 +122,8 @@ def test_cli_and_web_use_identical_readonly_data(sample):
         assert {
             (route.path, tuple(sorted(route.methods))) for route in client.app.routes
         } == {
-            ("/", ("GET",)), ("/buscar", ("GET",)), ("/buscar/actualizar", ("POST",)),
+            ("/", ("GET",)), ("/buscar", ("GET",)), ("/buscar", ("POST",)),
+            ("/buscar/actualizar", ("POST",)),
             ("/static/{asset_path:path}", ("GET",)),
         }
     assert len(output["items"]) == 2

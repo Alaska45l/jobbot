@@ -205,3 +205,20 @@ def test_no_status_request_for_empty_feed_and_default_cooldown_for_bad_retry_aft
     elapsed[0] = 3600
     assert client.snapshot() == jobicy.JobicySnapshot((), False)
     assert [request.url.path for request in calls] == ["/api/jobs", "/api/jobs"]
+
+
+def test_closure_survives_page_rotation_until_explicit_reopening(simulate):
+    elapsed, _, replies = simulate
+    replies.extend([
+        response(row()), response({"id": 1, "status": "closed"}),
+        response(),
+        response(row()), response(),
+        response(row()), response({"id": 1, "status": "unknown"}),
+        response(row()), response({"id": 1, "status": "active"}),
+    ])
+    client = jobicy.JobicyClient()
+    for step in range(4):
+        elapsed[0] = 3600 * step
+        assert client.snapshot().jobs == ()
+    elapsed[0] = 14400
+    assert [(job.id, job.status) for job in client.snapshot().jobs] == [(1, "active")]

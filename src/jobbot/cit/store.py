@@ -668,7 +668,8 @@ class Store:
             """, (result.lastrowid, row["notice_id"])).fetchone()
 
     def finish_attempt(self, row: sqlite3.Row, outcome: str, detail: str) -> None:
-        retrying = outcome == "temporal" and row["attempts"] < 3
+        single = row["mode"] == "manual" and os.getenv("JOBBOT_MANUAL_SINGLE_ATTEMPT") == "1"
+        retrying = outcome == "temporal" and row["attempts"] < 3 and not single
         status = "pendiente" if retrying else ("rechazado" if outcome == "temporal" else outcome)
         next_attempt = int(time()) + 60 * 2 ** row["attempts"] if retrying else 0
         with self.connect() as conn:

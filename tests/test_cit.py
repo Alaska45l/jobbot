@@ -824,3 +824,14 @@ def test_bandeja_personalizes_the_manual_profile_and_can_refresh_a_draft(store, 
             assert store.preview(notice)["body"] == body
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("single, expected", [("1", "rechazado"), ("0", "pendiente")])
+def test_personal_manual_attempt_requires_new_confirmation(store, monkeypatch, single, expected):
+    monkeypatch.setenv("JOBBOT_MANUAL_SINGLE_ATTEMPT", single)
+    notice = _ingest(store, _post())
+    token = store.save_draft(notice, _draft())
+    store.confirm(notice, token)
+    row = store.claim(frozenset(), daily_limit=12, interval=0)
+    store.finish_attempt(row, "temporal", "SMTP 450")
+    assert store.get_notice(notice)["status"] == expected

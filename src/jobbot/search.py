@@ -701,15 +701,15 @@ _GENERIC_TRAIT_PHRASE = (
     r"corrid[oa]s?|cortad[oa]s?|flexibles?|reducid[oa]|extendid[oa]|diurn[oa]|nocturn[oa]|laboral|mixt[oa]|"
     r"a\s+convenir|full[\s-]?time|part[\s-]?time))?"
     r"|full[\s-]?time|part[\s-]?time|media\s+jornada"
-    r"|mayores?\s+de\s+\d+(?:\s+anos)?|menores?\s+de\s+\d+(?:\s+anos)?|de\s+\d+\s+a\s+\d+\s+anos|hasta\s+\d+\s+anos"
+    r"|(?:mayor|menor)(?:es)?\s+de\s+\d+(?:\s+anos)?|de\s+\d+\s+a\s+\d+\s+anos|hasta\s+\d+\s+anos"
     r"|sexo\s+(?:femenino|masculino|indistinto)|femenino|masculino|indistinto"
     r"|resolutiv[oa]s?|proactiv[oa]s?|responsables?|dinamic[oa]s?|comprometid[oa]s?|puntuales?|organizad[oa]s?|"
-    r"detallistas?|flexibles?|adaptables?|honest[oa]s?|cordiales?|amables?|empat[ae]s?|autonom[oa]s?|"
+    r"detallistas?|flexibles?|adaptables?|honest[oa]s?|cordiales?|amables?|empat(?:[ae]|ic[oa])s?|autonom[oa]s?|"
     r"versatil(?:es)?|polivalente(?:s)?|eficientes?|entusiastas?|capacidad\s+de\s+(?:trabajo|aprendizaje)"
     r"|en\s+el\s+(?:puesto|rubro|area|cargo)"
 )
 _GENERIC_TRAIT_RE = re.compile(rf"(?:{_GENERIC_TRAIT_PHRASE})")
-_GENERIC_SEP_RE = re.compile(r"[\s,:;/-]+")
+_GENERIC_SEP_RE = re.compile(r"[\s,:;/–—-]+")
 _GENERIC_CONJ_RE = re.compile(r"(?:y|o|e)\b")
 _STANDALONE_EXPERIENCE_RE = re.compile(
     r"^(?:con|sin)\s+(?:o\s+sin\s+)?experiencia(?:\s+(?:previa|comprobable|minima|excluyente))?"

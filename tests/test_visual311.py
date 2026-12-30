@@ -341,6 +341,7 @@ def test_standalone_explorar_stays_isolated(tmp_path: Path, monkeypatch):
         assert routes == {
             ("/", ("GET",)),
             ("/buscar", ("GET",)),
+            ("/buscar", ("POST",)),
             ("/buscar/actualizar", ("POST",)),
             ("/static/{asset_path:path}", ("GET",)),
         }

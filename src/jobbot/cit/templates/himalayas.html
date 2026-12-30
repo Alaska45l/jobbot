@@ -7,17 +7,21 @@
   <h1>Remotos para Argentina</h1>
   <a class="link-u" href="{{ back }}">← Volver a resultados locales</a>
 </header>
-<p class="quiet">Fuente <a class="link-u" href="{{ "https://jobicy.com" if jobicy else "https://himalayas.app" }}" rel="noreferrer">{{ provider|capitalize }}</a> · Primera página, independiente de los filtros locales.</p>
+<p class="quiet">Fuente <a class="link-u" href="{{ "https://jobicy.com" if jobicy else "https://himalayas.app" }}" rel="noreferrer">{{ provider|capitalize }}</a> · Primera página, independiente de los filtros locales.
+{% if jobicy and remote_jobs %}
+  {% set active = remote_jobs|selectattr("status", "equalto", "active")|list|length %}
+  <span id="vigencia-jobicy">Activos: {{ active }} · Vigencia desconocida: {{ remote_jobs|length - active }}</span>
+{% endif %}</p>
 {% if error %}
 <p class="flash warn" role="status">{{ error }}</p>
 {% endif %}
 {% if remote_jobs or not error %}
 <ul id="avisos-{{ provider }}" class="status-list" style="padding:0" aria-label="Avisos de {{ provider|capitalize }}"{% if not remote_jobs %} hidden{% endif %}>
   {% for job in remote_jobs %}
-  <li class="list-row" data-expiry="{{ (job.expires_at.timestamp() if job.expires_at else "") if jobicy else job.expiry }}">
+  <li class="list-row"{% if jobicy %} data-status="{{ job.status }}"{% endif %} data-expiry="{{ (job.expires_at.timestamp() if job.expires_at else "") if jobicy else job.expiry }}">
     <div class="opp-main" style="overflow-wrap:anywhere">
       <a class="link-u" href="{{ job.url if jobicy else job.application_link }}" rel="noreferrer">{{ job.title }}</a>
-      <div class="quiet">{{ job.employer }}{% if jobicy %} · {{ "Activo" if job.status == "active" else "Vigencia desconocida" }}{% endif %}</div>
+      <div class="quiet">{{ job.employer }}{% if jobicy %} · {{ "Activo" if job.status == "active" else "Vigencia desconocida" }} · {% if job.expires_at %}Vence el {{ job.expires_at.strftime("%d/%m/%Y %H:%M %z") }}{% else %}Sin fecha de vencimiento informada{% endif %}{% endif %}</div>
     </div>
   </li>
   {% endfor %}
@@ -39,6 +43,11 @@
       else next = Math.min(next, expiry);
     }
     list.hidden = !list.children.length;
+    {% if jobicy %}
+    const active = list.querySelectorAll('[data-status="active"]').length;
+    document.getElementById("vigencia-jobicy").textContent =
+      `Activos: ${active} · Vigencia desconocida: ${list.children.length - active}`;
+    {% endif %}
     document.getElementById("sin-avisos-{{ provider }}").hidden = !list.hidden;
     if (Number.isFinite(next)) timer = setTimeout(pruneExpired, Math.min(next - now, 2147483647));
   };

@@ -220,6 +220,6 @@ def test_jobicy_opt_in_and_partial_status(explorar, monkeypatch):
     })
     assert len(calls) == 1 and LOCAL_LINK in calls[0]
     assert response.status_code == 200
-    for label in ("Vigencia desconocida", "No se pudo confirmar", "QA &lt;Web&gt;",
+    for label in ("Activos: 0 · Vigencia desconocida: 1", "Sin fecha de vencimiento informada", "No se pudo confirmar", "QA &lt;Web&gt;",
                   'href="https://jobicy.com/jobs/1"', '/buscar?city=#consulta-jobicy'):
         assert label in response.text

@@ -19,9 +19,11 @@ _PREFERENCES = ("roles", "skills", "shifts", "modalities", "availability", "chan
 _FACTORS = {"cumplido": 1, "deseable": 0.5, "desconocido": 0, "incompatible": 0}
 _ROLE_TERMS = {
     "caja": ("caja",),
-    "reposicion": ("reposicion", "repositor", "repositora"),
+    "reposicion": ("reposicion", "repositor", "repositores", "repositora", "repositoras"),
     "atencion al cliente": ("atencion al cliente", "atencion al publico", "servicio al cliente"),
-    "administracion": ("administracion", "administrativo", "administrativa"),
+    "administracion": (
+        "administracion", "administrativo", "administrativos", "administrativa", "administrativas",
+    ),
     "comercial": ("comercial", "venta", "ventas", "vendedor", "vendedores", "vendedora", "vendedoras"),
 }
 

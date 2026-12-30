@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from jobbot import search, search_refresh
+from jobbot.aticma.directory import corporate_domains
 from jobbot.cit import web
 from jobbot.cit.store import Store
 from jobbot.scraper import navigation, public_origins
@@ -19,10 +20,13 @@ DIRECTORY = public_origins.DIRECTORY_URL
 EMPLOYER = "https://empresa.example/empleos"
 BLOCKED = "https://bloqueada.example/empleos"
 DIRECTORY_HTML = """
-<main><h1>Socios</h1><ul>
-<li><h2><a href="/socios/estudio-demo/">Estudio Demo</a></h2></li>
-<li><h2>Cooperativa Demo</h2></li>
-<li><h2><a href="https://estudio.example/">ESTUDIO DEMO</a></h2></li>
+<main><h1>Socios</h1><ul class="socios">
+<li class="socio"><div class="socio__caja">
+  <h2 class="socio__nombre"><a href="../socios/estudio-demo/">Estudio Demo</a></h2>
+  <a class="socio__web" href="https://estudio.example/">Estudio</a>
+  <a class="socio__red" href="https://red.example/">Red social</a>
+</div></li>
+<li class="socio"><h2 class="socio__nombre">Cooperativa Demo</h2></li>
 </ul><h2>¿Por qué asociarse?</h2><h2>Sumate a ATICMA</h2></main>
 """
 WEB_HTML = """
@@ -119,10 +123,15 @@ def test_verify_only_is_opt_in_and_never_imports(settings, monkeypatch, clock):
     calls = []
     failure = False
     directory_html = DIRECTORY_HTML.replace(
-        '<h2><a href="https://estudio.example/">ESTUDIO DEMO</a></h2>',
-        '<h2>ESTUDIO DEMO</h2><a href="https://estudio.example/">Estudio</a>'
-        '<a href="https://socio-nuevo.example/">Sitio nuevo</a>',
+        '</ul><h2>¿Por qué',
+        '</ul><a class="socio__web" href="https://fuera.example/">Patrocinador</a><h2>¿Por qué',
+    ).replace(
+        '<h2 class="socio__nombre">Cooperativa Demo</h2>',
+        '<h2 class="socio__nombre">Cooperativa Demo</h2>'
+        '<a class="socio__web" href="https://socio-nuevo.example/">Sitio nuevo</a>',
     )
+
+    assert corporate_domains(directory_html) == {"estudio.example", "socio-nuevo.example"}
 
     def fake_page(origin, _stop):
         assert origin.verify and origin.block
@@ -428,7 +437,7 @@ def test_truncated_directory_keeps_members_and_last_valid_read(settings, monkeyp
     entries, states = search_refresh.cached(path)
     valid = states["ATICMA"]["stamp"]
     clock.current += timedelta(days=1)
-    html = DIRECTORY_HTML.replace("<li><h2>Cooperativa Demo</h2></li>", "")
+    html = DIRECTORY_HTML.replace('<li class="socio"><h2 class="socio__nombre">Cooperativa Demo</h2></li>', "")
     asyncio.run(search_refresh.refresh("ATICMA"))
     after, states = search_refresh.cached(path)
     assert after == entries and len(after) == 2
@@ -437,7 +446,7 @@ def test_truncated_directory_keeps_members_and_last_valid_read(settings, monkeyp
 
 
 def test_directory_retires_member_only_when_published_total_matches(settings, monkeypatch, clock):
-    html = DIRECTORY_HTML.replace("<ul>", "<h2>Total de socios: 2</h2><ul>")
+    html = DIRECTORY_HTML.replace('<ul class="socios">', '<h2>Total de socios: 2</h2><ul class="socios">')
     monkeypatch.setattr(search_refresh, "read_page", lambda *_: (html, "", None))
     path = search.paths()[2]
     asyncio.run(search_refresh.refresh("ATICMA"))
@@ -445,7 +454,7 @@ def test_directory_retires_member_only_when_published_total_matches(settings, mo
     valid = states["ATICMA"]["stamp"]
     assert len(entries) == 2
 
-    html = html.replace("<li><h2>Cooperativa Demo</h2></li>", "")
+    html = html.replace('<li class="socio"><h2 class="socio__nombre">Cooperativa Demo</h2></li>', "")
     clock.current += timedelta(days=1)
     asyncio.run(search_refresh.refresh("ATICMA"))
     after, states = search_refresh.cached(path)

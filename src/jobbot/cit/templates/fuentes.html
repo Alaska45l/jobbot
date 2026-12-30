@@ -57,13 +57,37 @@
         <span class="tag {{ 'mint' if src in enabled else '' }}">{{ 'Habilitada' if src in enabled else 'Sólo lectura' }}</span>
       </div>
     </div>
-    <p class="quiet">Última lectura válida: <strong>{{ st.stamp if st and st.stamp else 'Sin registro' }}</strong></p>
-    <p class="quiet">Último intento: <strong>{{ st.last_attempt if st and st.last_attempt else 'Sin registro' }}</strong></p>
-    {% if st %}
-      <p class="quiet">Procedencia: <strong>{{ prov_map.get(st.provenance, 'Sin datos locales') }}</strong></p>
-      <p class="quiet">Vacantes: <strong>{{ st.vacancies|default(0) }}</strong> · Empresas/directorio: <strong>{{ st.companies|default(0) }}</strong></p>
+    {% if st.catalog_jobs is defined %}
+      {% if st.local_error %}<p class="warn">Catálogo parcial · Se muestran los datos que se pudieron leer.</p>{% endif %}
+      {% set jobs = st.catalog_counts.jobs %}
+      {% set companies = st.catalog_counts.companies %}
+      <p>Vacantes: <strong>{{ st.catalog_jobs }}</strong></p>
+      <div class="btn-row">
+        <a href="/buscar?source={{ src }}&amp;city=">Ver vacantes visibles ({{ jobs.visible }})</a>
+        {% if jobs.discarded %}<a href="/buscar?source={{ src }}&amp;city=&amp;discarded=1">Ver descartadas ({{ jobs.discarded }})</a>{% endif %}
+        {% if jobs.archived %}<span class="quiet">Archivadas ({{ jobs.archived }})</span>{% endif %}
+      </div>
+      {% if src != 'CIT' or st.catalog_companies %}
+        <p>Empresas/directorio: <strong>{{ st.catalog_companies }}</strong></p>
+        <div class="btn-row">
+          <a href="/buscar?section=companies&amp;source={{ src }}&amp;city=">Ver empresas ({{ companies.visible }})</a>
+          {% if companies.archived %}<span class="quiet">Archivadas ({{ companies.archived }})</span>{% endif %}
+          {% if companies.discarded %}<span class="quiet">Descartadas ({{ companies.discarded }})</span>{% endif %}
+        </div>
+      {% endif %}
+      <p class="quiet">Última detección local: <strong>{{ st.last_detection or 'Fecha desconocida' }}</strong></p>
+    {% else %}
+      <p class="warn">No se pudo consultar el catálogo.</p>
     {% endif %}
-    {% if st and (st.local_error or st.error) and st_code != 'disabled' %}
+    {% if st_code in ('disabled', 'unconfigured') %}
+      <p class="quiet">{% if src == 'Web' and not st.configured %}No hay sitios web autorizados configurados.{% elif src == 'ATICMA' and not st.configured %}Falta configurar el archivo del directorio ATICMA.{% else %}Actualización manual deshabilitada en la configuración.{% endif %}</p>
+    {% endif %}
+    <p class="quiet">Actualización manual · Última lectura válida: <strong>{{ st.stamp if st and st.stamp else 'Sin registro' }}</strong></p>
+    <p class="quiet">Último intento: <strong>{{ st.last_attempt if st and st.last_attempt else 'Sin registro' }}</strong></p>
+    {% if st.stamp or st.last_attempt %}
+      <p class="quiet">Caché de actualización: <strong>{{ prov_map.get(st.provenance, 'Sin datos locales') }}</strong></p>
+    {% endif %}
+    {% if st and (st.local_error or st.error) %}
       <p class="err-text">▲ {{ st.local_error or st.error }}{% if st.cache_usable %} ({{ 'caché vieja utilizable' if st.stale else 'caché utilizable' }}){% endif %}</p>
     {% elif st_code == 'empty' %}
       <p class="quiet">● Consulta válida sin resultados nuevos (no es una caída).</p>
@@ -84,12 +108,11 @@
         </ul>
       {% endif %}
     </details>
-    {% if src != 'CIT' %}<a href="/buscar?section=companies&amp;source={{ src }}&amp;city=">Ver empresas</a>{% endif %}
-    <a href="/buscar?source={{ src }}&amp;city=">Ver vacantes</a>
   </article>
   {% endfor %}
 </div>
 
+<p><a href="/buscar#consulta-himalayas">Consultar remotos en Himalayas desde Explorar</a> · Consulta a pedido, fuera del catálogo local.</p>
 {% set diag_warnings = search_warnings if (search_warnings is defined) else warnings %}
 <section id="diagnostico" class="panel">
   <div class="panel-head"><h2>Diagnóstico ({{ diag_warnings|length }})</h2></div>
@@ -105,6 +128,6 @@
     <dt>Empresas sin vacante</dt><dd>{{ companies }}</dd>
     <dt>Fuentes con datos</dt><dd>{{ sources }}</dd>
   </dl>
-  <p class="quiet" style="margin-top:8px">Las fechas desconocidas no acreditan vigencia.</p>
+  <p class="quiet" style="margin-top:8px">Cada registro cuenta una vez en el total y en cada fuente de origen. Las empresas del directorio no tienen vacante. Las fechas desconocidas no acreditan vigencia.</p>
 </section>
 {% endblock %}

@@ -952,6 +952,7 @@ def _search_impl(
         source_state = states.setdefault(label, {
             "stamp": "", "error": "", "status": "uninitialized",
         })
+        source_state["configured"] = configured(label)
         errors = [message for message in (local_errors.get(label), source_state.get("local_error")) if message]
         if errors:
             if label in selected and source_state["error"] and source_state["error"] not in errors:
@@ -960,7 +961,7 @@ def _search_impl(
             diagnostic = "error"
         elif label not in selected:
             diagnostic = "disabled"
-        elif not configured(label):
+        elif not source_state["configured"]:
             diagnostic = "unconfigured"
         elif source_state.get("stale") and source_state["status"] in ("fresh", "empty"):
             diagnostic = "stale"
@@ -1258,11 +1259,33 @@ def _search_impl(
             -date.fromisoformat(g["first_published"]).toordinal() if g["first_published"] else 0,
             g["target_id"],
         ))
-    consolidated_by_source = Counter(src for group in groups if group["role"] for src in group["sources"])
+    catalog_counts = defaultdict(Counter)
+    for group in groups:
+        section_key = "jobs" if group["role"] else "companies"
+        if group["discarded"]:
+            bucket = "discarded"
+        elif group["tracking"].get("state") == "archivada":
+            bucket = "archived"
+        else:
+            bucket = "visible"
+        for label in group["sources"]:
+            catalog_counts[label, section_key][bucket] += 1
+    last_detection = {}
+    for row in rows:
+        label = row["source"]
+        last_detection[label] = max(last_detection.get(label, ""), row["detected"])
     visible_by_source = Counter(src for item in items if item["role"] for src in item["sources"])
     for label in SOURCES:
-        consolidated = consolidated_by_source[label]
+        jobs_by_status = catalog_counts[label, "jobs"]
+        companies_by_status = catalog_counts[label, "companies"]
+        consolidated = sum(jobs_by_status.values())
         visible = visible_by_source[label]
+        # Snapshot totals include the historical catalogue, independently
+        # of the last manual refresh. A merged group can have several origins.
+        states[label]["catalog_jobs"] = consolidated
+        states[label]["catalog_companies"] = sum(companies_by_status.values())
+        states[label]["catalog_counts"] = {"jobs": jobs_by_status, "companies": companies_by_status}
+        states[label]["last_detection"] = last_detection.get(label, "")
         states[label]["index_stages"] = {
             "duplicates": max(0, indexed_by_source[label] - consolidated),
             "excluded": consolidated - visible,

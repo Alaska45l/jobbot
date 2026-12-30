@@ -18,12 +18,18 @@ from jobbot.cit.ocr import Line, check_ocr, read_image
 
 @pytest.mark.parametrize("fragment", [
     "contar con", "a domicilio", "Para incorporarse a nuestro", "Puestos disponibles",
+    "lll ||| iii", "lIl | lIl", "Vacantes disponibles",
 ])
 def test_stored_ocr_fragment_requires_title_review(fragment):
     assert review_stored_title(fragment, fragment) == ("Puesto por identificar", True)
     evidence = f"Puesto: {fragment}"
     assert review_stored_title(fragment, evidence) == ("Puesto por identificar", True)
     assert not extract_notice((Line(evidence, 95.0),)).role
+
+
+@pytest.mark.parametrize("title", ["Vendedores disponibles", "QA", "CEO", "III", "ILL | III"])
+def test_stored_ocr_keeps_occupations_and_acronyms(title):
+    assert review_stored_title(title, "Se busca cocinero") == (title, False)
 
 
 def test_home_service_phrase_keeps_complete_occupation():

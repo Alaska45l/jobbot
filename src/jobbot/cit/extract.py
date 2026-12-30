@@ -35,8 +35,10 @@ _MULTIPLE = re.compile(r"\b(?:y|o|tambien|ademas)\b|[,;/&+]")
 _TITLE_TRIM = " \t.!¡¿?:-•·▪▸►✓+~=|,;»«‘’“”\"_%@£€$*#^°¬§¤©®™–—[](){}<>"
 _STANDALONE_TITLE_FRAGMENTS = frozenset({"contar con", "a domicilio"})
 _RECRUITMENT_FRAGMENT = re.compile(r"^para\s+incorporarse\b")
-_VACANCY_HEADING = re.compile(r"puestos?\s+disponibles?")
+_VACANCY_HEADING = re.compile(r"(?:puestos?|vacantes?)\s+disponibles?")
 _SCAN_NOISE = re.compile(r"[dilsty|@£€$*#•·✓~=_:\-,;.\s]+")
+# Require multiple runs and a lowercase stroke to preserve isolated acronyms.
+_OCR_STROKE_RUNS = re.compile(r"(?=.*[il])[ILil]{3,}(?:[\s|]+[ILil]{3,})+")
 _NOISE_EDGE_TOKEN = re.compile(r"^(?:[^\w]+|[tilsd|@£])$", re.IGNORECASE)
 _SHIFT_TITLE = re.compile(
     r"^(?:full[\s-]?time|part[\s-]?time|media\s+jornada|"
@@ -437,6 +439,8 @@ def _is_rejected_title(canonical: str, raw: str) -> bool:
         return True
     label = canonical.strip(_TITLE_TRIM)
     if label in _STANDALONE_TITLE_FRAGMENTS or _VACANCY_HEADING.fullmatch(label):
+        return True
+    if _OCR_STROKE_RUNS.fullmatch(raw.strip(_TITLE_TRIM)):
         return True
     if _RECRUITMENT_FRAGMENT.match(label):
         return True

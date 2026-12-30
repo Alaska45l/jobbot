@@ -22,7 +22,7 @@ _ROLE_TERMS = {
     "reposicion": ("reposicion", "repositor", "repositora"),
     "atencion al cliente": ("atencion al cliente", "atencion al publico", "servicio al cliente"),
     "administracion": ("administracion", "administrativo", "administrativa"),
-    "comercial": ("comercial", "venta", "ventas", "vendedor", "vendedora"),
+    "comercial": ("comercial", "venta", "ventas", "vendedor", "vendedores", "vendedora", "vendedoras"),
 }
 
 

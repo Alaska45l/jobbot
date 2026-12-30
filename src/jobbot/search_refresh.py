@@ -8,7 +8,10 @@ import threading
 from collections import Counter
 from contextlib import closing
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from threading import Event
+
+from .scraper.public_origins import ENV as ORIGINS_FILE, load_origins, read_page
 
 from .matching import retain_cit_entries, target_key
 from .search import _EXTRA_FIELDS, SOURCES, ZONE, catalogue, cit_search_role, columns, connect, listing, paths, text
@@ -114,7 +117,7 @@ def _parse_meta(raw: bytes | None) -> dict:
     sites = data.get("sites", {})
     if not isinstance(sites, dict) or any(
         not isinstance(site, dict)
-        or site.get("status") not in ("read", "unavailable", "unchecked")
+        or site.get("status") not in ("read", "blocked", "unavailable", "unchecked")
         or not isinstance(site.get("last_success", ""), str)
         for site in sites.values()
     ):
@@ -123,6 +126,9 @@ def _parse_meta(raw: bytes | None) -> dict:
 
 
 def configured(source):
+    if source in {"Web", "ATICMA"} and os.getenv(ORIGINS_FILE):
+        origins, _ = load_origins()
+        return any(origin.source == source and not origin.block for origin in origins)
     if source == "ATICMA":
         return bool(os.getenv("ATICMA_FILE"))
     if source == "Web":
@@ -578,6 +584,11 @@ def save(path, source, entries, error, *, retain=False, status=None, meta=None):
                     merged = retain_cit_entries(entries, older)
                     cached_count = max(0, len(merged) - len(entries))
                     entries = merged
+                elif meta is not None and "read_urls" in meta:
+                    read_urls = set(meta["read_urls"])
+                    kept_older = [item for item in older if item["url"] not in read_urls]
+                    cached_count = len(kept_older)
+                    entries = [*entries, *kept_older]
                 else:
                     def observation(entry):
                         return target_key(entry), entry["url"], entry["published"]
@@ -590,11 +601,12 @@ def save(path, source, entries, error, *, retain=False, status=None, meta=None):
                     cached_count = len(kept_older)
                     entries = [*entries, *kept_older]
         stored_meta = dict(meta or {})
+        read_urls = stored_meta.pop("read_urls", None)
         try:
             prior_sites = _parse_meta(previous["meta"]).get("sites", {}) if previous else {}
         except (ValueError, RecursionError):
             prior_sites = {}
-        if prior_sites:
+        if prior_sites and read_urls is None:
             sites = stored_meta.setdefault("sites", {})
             for domain, prior in prior_sites.items():
                 if "last_success" not in prior:
@@ -609,6 +621,8 @@ def save(path, source, entries, error, *, retain=False, status=None, meta=None):
         update_valid = not error or is_partial
         # Keep the prior stamp when partial reads retain cached items so cache age is not masked.
         update_stamp = (not error) or (is_partial and not (cached_count > 0 and previous_stamp))
+        if read_urls is not None:
+            update_stamp = bool(read_urls) and not (error and previous_stamp)
         stages = stored_meta.get("stages", {})
         if stages.get("sites_checked", 0) and stages.get("sites_read") == 0:
             update_stamp = False
@@ -635,8 +649,149 @@ def save(path, source, entries, error, *, retain=False, status=None, meta=None):
         )
 
 
-async def refresh(only=None, *, cit_path=None):
+_PUBLIC_INTERVAL = timedelta(days=1)
+
+
+def _instant(value):
+    try:
+        result = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return datetime.min.replace(tzinfo=timezone.utc)
+    return result if result.tzinfo else result.replace(tzinfo=ZONE)
+
+
+def _site_history(path, source):
+    if not path.is_file():
+        return {}
+    try:
+        with closing(connect(path)) as db:
+            if not columns(db, "public_search", "meta"):
+                return {}
+            row = db.execute(
+                "SELECT CAST(meta AS BLOB) FROM public_search WHERE source=?", (source,),
+            ).fetchone()
+            return _parse_meta(row[0]).get("sites", {}) if row else {}
+    except (sqlite3.Error, ValueError, RecursionError):
+        return {}
+
+
+def configured_origins(source):
+    if source not in {"Web", "ATICMA"} or not os.getenv(ORIGINS_FILE):
+        return [], ""
+    origins, error = load_origins()
+    return [origin for origin in origins if origin.source == source], error
+
+
+def _origin_entries(origin, html, now):
+    if origin.source == "ATICMA":
+        from .aticma.directory import member_names
+
+        return [
+            listing(origin.source, {"employer": name}, url=origin.url, detected=now.isoformat())
+            for name in member_names(html)
+        ]
+    from .scoring.vacancies import detect_vacancies
+    from .utils.html import parse_page
+
+    page = parse_page(html)
+    if not page.text:
+        raise ValueError("Página sin contenido legible.")
+    documents = ((origin.url, page),)
+    score = {"evidencia": {"vacantes": [
+        asdict(ad) for ad in detect_vacancies(page, origin.url, today=now.date())
+        if ad.evidence == "JobPosting"
+    ]}}
+    ads = enrich(score, documents, now.date())["evidencia"]["vacantes"]
+    entries = [
+        listing(origin.source, ad, company=origin.employer, url=origin.url, detected=now.isoformat())
+        for ad in ads
+    ]
+    return entries or [
+        listing(origin.source, {"employer": origin.employer}, url=origin.url, detected=now.isoformat()),
+    ]
+
+
+async def _read_origin(origin):
+    stop = Event()
+    worker = asyncio.create_task(asyncio.to_thread(read_page, origin, stop))
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        # Hold the shared refresh lock until the in-flight request stops.
+        stop.set()
+        await asyncio.gather(worker, return_exceptions=True)
+        raise
+
+
+async def _refresh_origins(path, source):
+    origins, config_error = configured_origins(source)
+    if config_error:
+        raise ValueError(config_error)
+    previous = _site_history(path, source)
+    for origin in origins:
+        now = datetime.now(ZONE)
+        prior = previous.get(origin.url, {})
+        if origin.block or now < _instant(prior.get("next_attempt")):
+            continue
+        try:
+            html, reason, retry_until = await _read_origin(origin)
+        except Exception:
+            html, reason, retry_until = "", "No se pudo leer el origen.", None
+        entries = []
+        if not reason:
+            try:
+                entries = _origin_entries(origin, html, now)
+            except (ValueError, AssertionError, RecursionError):
+                reason = "Cambió el formato del origen o la página está incompleta."
+        now = datetime.now(ZONE)
+        success = not reason
+        failures = prior.get("failures", 0)
+        failures = 0 if success else min(9, 1 + max(0, failures if type(failures) is int else 0))
+        delay = _PUBLIC_INTERVAL if success else timedelta(hours=min(168, 2 ** (failures - 1)))
+        blocked = reason.startswith((
+            "HTTP 401", "HTTP 403", "HTTP 451", "Ruta denegada", "Redirección", "Cadencia del origen",
+        ))
+        if blocked:
+            delay = max(delay, _PUBLIC_INTERVAL)
+        next_attempt = max(now + delay, retry_until) if retry_until else now + delay
+        previous[origin.url] = {
+            "status": "read" if success else "blocked" if blocked else "unavailable",
+            "last_success": now.isoformat(timespec="seconds") if success else prior.get("last_success", ""),
+            "last_attempt": now.isoformat(timespec="seconds"),
+            "next_attempt": next_attempt.isoformat(timespec="seconds"),
+            "error": reason,
+            "failures": failures,
+        }
+        sites = {item.url: previous[item.url] for item in origins if not item.block and item.url in previous}
+        unavailable = sum(site["status"] != "read" for site in sites.values())
+        error = f"Orígenes sin lectura en el último intento: {unavailable}." if unavailable else ""
+        meta = {
+            "sites": sites, "read_urls": [origin.url] if success else [],
+            "failed_count": unavailable, "fresh_count": len(entries),
+        }
+        # Persist each attempt before another origin can fail or the process can stop.
+        # A failed origin retains its prior entries. A valid read replaces only its own.
+        status = "fresh" if not error else "partial" if unavailable < len(sites) else "error"
+        unique = {target_key(entry): entry for entry in entries}
+        save(path, source, list(unique.values()), error, retain=True, status=status, meta=meta)
+
+
+async def refresh_periodically(cit_path):
+    while True:
+        try:
+            await refresh(cit_path=cit_path, periodic=True)
+        except (ValueError, OSError, sqlite3.Error):
+            # The manual refresh may hold the lock. Try again at the next tick.
+            pass
+        await asyncio.sleep(60)
+
+
+async def refresh(only=None, *, cit_path=None, periodic=False):
     sources = enabled()
+    if periodic:
+        sources = [source for source in sources if source in {"Web", "ATICMA"} and os.getenv(ORIGINS_FILE)]
+        if not sources:
+            return
     if only:
         if only not in sources:
             raise ValueError("Fuente deshabilitada")
@@ -657,6 +812,13 @@ async def refresh(only=None, *, cit_path=None):
         ):
             raise ValueError("Ruta de caché no válida.")
         for source in sources:
+            if source != "CIT" and os.getenv(ORIGINS_FILE):
+                try:
+                    await _refresh_origins(path, source)
+                except (ValueError, OSError, sqlite3.Error):
+                    if only or not periodic:
+                        raise
+                continue
             error, entries, status, meta = "", [], "error", None
             if not configured(source):
                 error = "Sin archivo configurado." if source == "ATICMA" else "Sin sitios configurados."

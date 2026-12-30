@@ -27,7 +27,8 @@ def copiar(origen, destino):
                 verificar(dst)
 
 
-FUENTES = ("JOBBOT_SEARCH_SOURCES", "ATICMA_FILE", "JOBBOT_WEB_SITES")
+ORIGINS = "JOBBOT_PUBLIC_ORIGINS_FILE"
+FUENTES = ("JOBBOT_SEARCH_SOURCES", "ATICMA_FILE", "JOBBOT_WEB_SITES", ORIGINS)
 
 
 def configurar_fuentes():
@@ -40,7 +41,7 @@ def configurar_fuentes():
             value = settings.get(key)
             if value is None or key in os.environ:
                 continue
-            if key == "ATICMA_FILE" and value:
+            if key in {"ATICMA_FILE", ORIGINS} and value:
                 value = str(folder / Path(value).expanduser())
             os.environ[key] = value
     selected = os.environ.get("JOBBOT_SEARCH_SOURCES")
@@ -48,11 +49,19 @@ def configurar_fuentes():
     sources = ["cit"]
     # El catálogo personal sólo consulta la lista explícita, sin ampliar sitios.
     os.environ["JOBBOT_WEB_DISCOVERY"] = "0"
-    if os.getenv("JOBBOT_WEB_SITES", "").strip() and (
+    if os.getenv(ORIGINS):
+        from jobbot.scraper.public_origins import load_origins
+
+        origins, _ = load_origins()
+        approved = {origin.source.lower() for origin in origins if not origin.block}
+        sources.extend(source for source in ("web", "aticma") if source in approved and (
+            allowed is None or source in allowed
+        ))
+    elif os.getenv("JOBBOT_WEB_SITES", "").strip() and (
         allowed is None or "web" in allowed
     ):
         sources.append("web")
-    if os.getenv("ATICMA_FILE") and (allowed is None or "aticma" in allowed):
+    if not os.getenv(ORIGINS) and os.getenv("ATICMA_FILE") and (allowed is None or "aticma" in allowed):
         sources.append("aticma")
     os.environ["JOBBOT_SEARCH_SOURCES"] = ",".join(sources)
 
@@ -73,6 +82,7 @@ def configurar():
         JOBBOT_CANDIDATE_FILE=str(SOURCE / ".jobbot/candidato.json"),
         JOBBOT_CANDIDATE_PHOTO=str(SOURCE / "cvs/perfil.webp"),
         JOBBOT_MANUAL_SINGLE_ATTEMPT="1",
+        JOBBOT_PUBLIC_ORIGINS_PERIODIC="1" if os.getenv(ORIGINS) else "0",
     )
 
 

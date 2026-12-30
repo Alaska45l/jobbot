@@ -8,7 +8,7 @@
   <div>
     <span class="eyebrow">Configuración · fuentes</span>
     <h1>Fuentes y diagnóstico</h1>
-    <p class="page-sub">Actualizá copias locales a pedido. Si una fuente falla, se conservan los últimos datos válidos.</p>
+    <p class="page-sub">Consultá el estado de las fuentes y actualizá sus copias locales. Si una fuente falla, se conservan los últimos datos válidos.</p>
   </div>
 </header>
 
@@ -26,7 +26,7 @@
     <input type="hidden" name="next" value="/fuentes">
     <button type="submit">↻ Actualizar todas</button>
     {% for src in enabled %}
-      <button type="submit" class="btn-ghost" name="only" value="{{ src }}">{{ 'Importar directorio y consultar sitios ATICMA' if src=='ATICMA' else 'Actualizar ' ~ src }}</button>
+      <button type="submit" class="btn-ghost" name="only" value="{{ src }}">Actualizar {{ src }}</button>
     {% endfor %}
     <span role="status" class="quiet" hidden>Actualizando fuentes…</span>
   </form>
@@ -48,6 +48,7 @@
   } %}
   {% for src in all_sources %}
   {% set st = states.get(src, {}) %}
+  {% set origins, config_error = public_origins.get(src, ([], '')) %}
   {% set st_code = st.diagnostic_status|default(st.status|default('uninitialized')) %}
   <article class="card" data-source-card="{{ src }}" data-source-status="{{ st_code }}">
     <div class="panel-head" style="margin-bottom:0">
@@ -80,9 +81,9 @@
       <p class="warn">No se pudo consultar el catálogo.</p>
     {% endif %}
     {% if st_code in ('disabled', 'unconfigured') %}
-      <p class="quiet">{% if src == 'Web' and not st.configured %}No hay sitios web autorizados configurados.{% elif src == 'ATICMA' and not st.configured %}Falta configurar el archivo del directorio ATICMA.{% else %}Actualización manual deshabilitada en la configuración.{% endif %}</p>
+      <p class="quiet">{% if config_error %}{{ config_error }}{% elif origins and not st.configured %}No hay orígenes habilitados. Revisá los motivos abajo.{% elif src == 'Web' and not st.configured %}No hay sitios web autorizados configurados.{% elif src == 'ATICMA' and not st.configured %}Falta configurar el archivo del directorio ATICMA o autorizar su consulta pública.{% else %}Actualización manual deshabilitada en la configuración.{% endif %}</p>
     {% endif %}
-    <p class="quiet">Actualización manual · Última lectura válida: <strong>{{ st.stamp if st and st.stamp else 'Sin registro' }}</strong></p>
+    <p class="quiet">Última lectura válida: <strong>{{ st.stamp if st and st.stamp else 'Sin registro' }}</strong></p>
     <p class="quiet">Último intento: <strong>{{ st.last_attempt if st and st.last_attempt else 'Sin registro' }}</strong></p>
     {% if st.stamp or st.last_attempt %}
       <p class="quiet">Caché de actualización: <strong>{{ prov_map.get(st.provenance, 'Sin datos locales') }}</strong></p>
@@ -100,7 +101,28 @@
       <summary>Resultados por etapa</summary>
       {{ source_stages(src, st) }}
       {% if st.retry_posts %}<p>Publicaciones CIT pendientes de reintento: {{ st.retry_posts|length }}</p>{% endif %}
-      {% if st.sites %}
+      {% if origins %}
+        {% if periodic_public and src in enabled %}<p>Consulta periódica cada 24 horas por origen. Los fallos pueden demorar el próximo intento.</p>{% endif %}
+        {% if src == 'Web' %}<p>Se importan avisos estructurados publicados en la página autorizada.</p>{% endif %}
+        <ul>
+        {% for origin in origins %}
+          {% set reading = st.sites|default({}) %}
+          {% set site = reading.get(origin.url, {}) %}
+          <li>
+            <a href="{{ origin.url }}">{{ origin.employer if src == 'Web' else 'Directorio oficial de ATICMA' }}</a>
+            · <a href="{{ origin.evidence }}">Procedencia o permiso</a>
+            {% if origin.block %}· Bloqueado · {{ origin.block }}{% elif src not in enabled %}· Actualización deshabilitada
+            {% else %}
+              · {{ {'read': 'Leído', 'blocked': 'Bloqueado', 'unavailable': 'No se pudo leer'}.get(site.status, 'Sin intento registrado') }}
+              {% if site.error %}· {{ site.error }}{% endif %}
+              · Última lectura válida: {{ site.last_success|default('') or 'Sin registro' }}
+              {% if site.last_attempt %}· Último intento: {{ site.last_attempt }}{% endif %}
+              {% if site.next_attempt %}· Próximo intento habilitado: {{ site.next_attempt }}{% endif %}
+            {% endif %}
+          </li>
+        {% endfor %}
+        </ul>
+      {% elif st.sites %}
         <ul>
         {% for domain, site in st.sites|dictsort if site is mapping %}
           <li>{{ domain }} · {{ {'read': 'Leído', 'unavailable': 'No se pudo leer', 'unchecked': 'Sin intento registrado'}.get(site.status, 'Sin dato') }} · Última lectura válida: {{ site.last_success|default('Sin registro') }}</li>

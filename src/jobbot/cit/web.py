@@ -81,7 +81,7 @@ from jobbot.matching import cit_asset_keys, reconcile_cit_targets
 from jobbot.outreach.mailer import ConfigSMTP
 from jobbot.outreach.wa_sender import whatsapp_url
 from jobbot.search import CITY, DAILY_VIEWS, SOURCES, UNKNOWN, cit_search_role, in_daily_view, listing, paths
-from jobbot.search_refresh import cached, enabled
+from jobbot.search_refresh import cached, configured_origins, enabled, refresh_periodically
 
 _ZONE = ZoneInfo("America/Argentina/Buenos_Aires")
 _EDITABLE = {None, "borrador", "rechazado", "obsoleto"}
@@ -1248,6 +1248,8 @@ def create_app(
                 asyncio.create_task(dispatch_forever(store, frozenset(), asyncio.Event())),
             ]
         _app.state.dispatch_task = tasks[-1] if tasks else None
+        if os.getenv("JOBBOT_PUBLIC_ORIGINS_PERIODIC") == "1":
+            tasks.append(asyncio.create_task(refresh_periodically(store.path)))
         try:
             yield
         finally:
@@ -3631,6 +3633,8 @@ def create_app(
             "fuentes.html",
             active_nav="fuentes",
             all_sources=SOURCES,
+            public_origins={source: configured_origins(source) for source in ("Web", "ATICMA")},
+            periodic_public=os.getenv("JOBBOT_PUBLIC_ORIGINS_PERIODIC") == "1",
             enabled=enabled(),
             states=snapshot["states"],
             warnings=snapshot["warnings"],

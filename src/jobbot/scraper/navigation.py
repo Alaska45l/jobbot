@@ -9,11 +9,14 @@ import socket
 import ssl
 import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from fnmatch import fnmatchcase
 from functools import cache
 from html.parser import HTMLParser
 from threading import Event, Timer
 from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
+from urllib.robotparser import RobotFileParser
 
 from jobbot.utils.domain import extract_domain, normalize_http_url
 
@@ -209,7 +212,7 @@ def _robots_rules(data: bytes) -> tuple[tuple[bool, str, int], ...]:
 
 
 class Navegacion:
-    def __init__(self, site: str, stop: Event):
+    def __init__(self, site: str, stop: Event, *, exact: bool = False):
         self.site = site
         self.deadline = time.monotonic() + SITE_TIMEOUT_S
         self.stop = stop
@@ -217,6 +220,22 @@ class Navegacion:
         self.unavailable: set[tuple[str, str]] = set()
         self.restringido = False
         self.next_request = 0.0
+        self.exact = exact
+        self.retry_until = None
+        self.request_interval = 2 if exact else REQUEST_INTERVAL_S
+
+    def _retry_after(self, response: Respuesta) -> None:
+        value = response.headers.get("Retry-After", "").strip()
+        try:
+            if value.isascii() and value.isdecimal():
+                self.retry_until = datetime.now(timezone.utc) + timedelta(seconds=int(value))
+            else:
+                retry = parsedate_to_datetime(value)
+                self.retry_until = retry if retry.tzinfo else retry.replace(tzinfo=timezone.utc)
+        except OverflowError:
+            self.retry_until = datetime.max.replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            pass
 
     def _get(self, url: str, *, robots: bool) -> tuple[str, Respuesta]:
         for _ in range(MAX_REDIRECTS + 1):
@@ -225,6 +244,8 @@ class Navegacion:
             if not robots and not self._permitted(url):
                 raise AccesoDenegado("Ruta denegada por robots.txt")
             pause = self.next_request - time.monotonic()
+            if self.exact and pause > self.deadline - time.monotonic():
+                raise AccesoDenegado("Cadencia del origen superior al presupuesto de consulta")
             if pause > 0 and self.stop.wait(pause):
                 raise TimeoutError("Rastreo cancelado")
             response = _request(
@@ -232,9 +253,16 @@ class Navegacion:
                 limit=MAX_ROBOTS_BYTES if robots else MAX_HTML_BYTES,
                 robots=robots,
             )
-            self.next_request = time.monotonic() + REQUEST_INTERVAL_S
+            self.next_request = time.monotonic() + self.request_interval
+            if self.exact and response.status in {429, 503}:
+                self._retry_after(response)
+                raise OSError(f"HTTP {response.status}")
+            if self.exact and response.status in {401, 403, 451}:
+                raise AccesoDenegado(f"HTTP {response.status}")
             if response.status not in _REDIRECTS:
                 return url, response
+            if self.exact:
+                raise AccesoDenegado("Redirección fuera de la URL aprobada")
             location = response.headers.get("Location")
             destination = _resolve(url, location) if location else ""
             if not destination or extract_domain(destination) != self.site:
@@ -256,8 +284,21 @@ class Navegacion:
             except (OSError, http.client.HTTPException):
                 self.unavailable.add(origin)
                 raise
-            if response.status == 200 and response.headers.get_content_type() == "text/plain":
-                self.rules[origin] = _robots_rules(response.body[:MAX_ROBOTS_BYTES])
+            if (
+                response.status == 200 and response.headers.get_content_type() == "text/plain"
+                and (not self.exact or len(response.body) <= MAX_ROBOTS_BYTES)
+            ):
+                data = response.body[:MAX_ROBOTS_BYTES]
+                self.rules[origin] = _robots_rules(data)
+                if self.exact:
+                    robots = RobotFileParser()
+                    robots.parse(data.decode("utf-8-sig", "replace").splitlines())
+                    rate = robots.request_rate(BOT_NAME)
+                    delay = robots.crawl_delay(BOT_NAME) or 0
+                    if rate and rate.requests > 0:
+                        delay = max(delay, rate.seconds / rate.requests)
+                    self.request_interval = max(self.request_interval, delay)
+                    self.next_request = time.monotonic() + self.request_interval
             elif response.status in {404, 410}:
                 self.rules[origin] = ()
             elif response.status >= 500:

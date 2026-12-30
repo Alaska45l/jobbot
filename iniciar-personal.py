@@ -27,8 +27,39 @@ def copiar(origen, destino):
                 verificar(dst)
 
 
+FUENTES = ("JOBBOT_SEARCH_SOURCES", "ATICMA_FILE", "JOBBOT_WEB_SITES")
+
+
+def configurar_fuentes():
+    from dotenv import dotenv_values
+
+    # Sólo las opciones del buscador. Nunca inferir sitios del catálogo personal.
+    for folder in (ROOT, SOURCE):
+        settings = dotenv_values(folder / ".env", interpolate=False)
+        for key in FUENTES:
+            value = settings.get(key)
+            if value is None or key in os.environ:
+                continue
+            if key == "ATICMA_FILE" and value:
+                value = str(folder / Path(value).expanduser())
+            os.environ[key] = value
+    selected = os.environ.get("JOBBOT_SEARCH_SOURCES")
+    allowed = None if selected is None else {s.strip().lower() for s in selected.split(",")}
+    sources = ["cit"]
+    # El catálogo personal sólo consulta la lista explícita, sin ampliar sitios.
+    os.environ["JOBBOT_WEB_DISCOVERY"] = "0"
+    if os.getenv("JOBBOT_WEB_SITES", "").strip() and (
+        allowed is None or "web" in allowed
+    ):
+        sources.append("web")
+    if os.getenv("ATICMA_FILE") and (allowed is None or "aticma" in allowed):
+        sources.append("aticma")
+    os.environ["JOBBOT_SEARCH_SOURCES"] = ",".join(sources)
+
+
 def configurar():
     from dotenv import dotenv_values
+    configurar_fuentes()
     config = dotenv_values(SOURCE / ".env", interpolate=False)
     for key in ("SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SENDER_NAME", "GITHUB_USER"):
         if config.get(key):
@@ -36,7 +67,7 @@ def configurar():
         else:
             os.environ.pop(key, None)
     os.environ.update(
-        PYTHON_DOTENV_DISABLED="1", JOBBOT_SEARCH_SOURCES="cit",
+        PYTHON_DOTENV_DISABLED="1",
         JOBBOT_DB_PATH=str(LIVE / BASES[0]), CIT_DB_PATH=str(LIVE / BASES[1]),
         JOBBOT_CV_STORE_PATH=str(LIVE / ".jobbot-cv/profiles.json"),
         JOBBOT_CANDIDATE_FILE=str(SOURCE / ".jobbot/candidato.json"),
@@ -52,6 +83,7 @@ def main():
         import subprocess
         return subprocess.call([
             "systemd-run", "--user", "--collect", "--unit=tero-personal",
+            *("--setenv=" + key for key in FUENTES if key in os.environ),
             "-p", "StandardOutput=null", "-p", "StandardError=null",
             "-p", "UMask=0077", "-p", "LimitCORE=0",
             str(ROOT / ".venv/bin/python"), str(Path(__file__).resolve()), "--servir",

@@ -129,3 +129,26 @@ def test_fuentes_partitions_cit_without_changing_explore_defaults(tmp_path, monk
         default = client.get("/buscar?source=CIT")
         assert default.context["params"]["city"] == "Miramar"
         assert [row["role"] for row in default.context["rows"]] == ["Barista"]
+
+
+def test_personal_sources(tmp_path, monkeypatch):
+    import runpy
+    from pathlib import Path
+    config = runpy.run_path(str(Path(__file__).resolve().parents[1] / "iniciar-personal.py"))
+    setup = config["configurar_fuentes"]
+    for key in config["FUENTES"]:
+        monkeypatch.delenv(key, raising=False)
+        monkeypatch.setenv(key, "")
+        monkeypatch.delenv(key)
+    monkeypatch.setenv("JOBBOT_WEB_DISCOVERY", "1")
+    monkeypatch.setitem(setup.__globals__, "SOURCE", tmp_path)
+    monkeypatch.setitem(setup.__globals__, "ROOT", tmp_path / "project")
+    (tmp_path / ".env").write_text("ATICMA_FILE=socios.json\nJOBBOT_WEB_SITES=https://uno.example\n")
+    setup()
+    import os
+    assert os.environ["JOBBOT_WEB_DISCOVERY"] == "0"
+    assert os.environ["JOBBOT_SEARCH_SOURCES"] == "cit,web,aticma"
+    assert os.environ["ATICMA_FILE"] == str(tmp_path / "socios.json")
+    monkeypatch.setenv("JOBBOT_SEARCH_SOURCES", "cit")
+    setup()
+    assert os.environ["JOBBOT_SEARCH_SOURCES"] == "cit"

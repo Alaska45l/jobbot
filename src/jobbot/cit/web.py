@@ -14,7 +14,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from email.utils import parseaddr
 from pathlib import Path
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
@@ -1526,6 +1526,28 @@ def create_app(
             if rem:
                 reminders.append({**rec, "reminder": rem, "overdue": rem < today_iso})
         reminders.sort(key=lambda r: r["reminder"])
+        visible_reminders = reminders[:6]
+        resume_reminder_url = ""
+        for index, rec in enumerate(reminders):
+            if rec["reminder"] > today_iso:
+                break
+            target_id = rec["target_id"]
+            if not target_id.strip() or len(target_id) > 240:
+                continue
+            try:
+                if date.fromisoformat(rec["reminder"]).isoformat() != rec["reminder"]:
+                    continue
+            except ValueError:
+                continue
+            anchor = (
+                f"rem-{card_anchor(target_id) or index + 1}"
+                if index < len(visible_reminders) else "proximas-acciones"
+            )
+            resume_reminder_url = "/seguimiento/detalle?" + urlencode({
+                "target_id": target_id,
+                "return_to": f"/inicio#{anchor}",
+            })
+            break
         search_available = snapshot.get("search_available", True)
         warnings = list(dict.fromkeys(
             warning for warning in (*snapshot["warnings"], profile_error) if warning and warning != tracking_error
@@ -1574,7 +1596,8 @@ def create_app(
             source_diagnostics=snapshot["states"],
             all_sources=SOURCES,
             reminder_count=len(reminders),
-            reminders=reminders[:6],
+            reminders=visible_reminders,
+            resume_reminder_url=resume_reminder_url,
             tracking_map=tracking_map,
             tracking_available=tracked is not None,
             tracking_error=tracking_error,

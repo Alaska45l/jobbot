@@ -89,6 +89,9 @@
   <div class="panel-head inicio-list-title">
     <h2>Últimas oportunidades</h2>
     <div class="btn-row" style="gap:var(--space-3)">
+      {% if resume_reminder_url %}
+        <a class="link-u rem-link" href="{{ resume_reminder_url }}">Retomar recordatorio →</a>
+      {% endif %}
       {% if reminders %}
         <a class="link-u rem-link" href="#proximas-acciones">Próximas acciones ({{ reminder_count|default(reminders|length) }}) ↓</a>
       {% endif %}

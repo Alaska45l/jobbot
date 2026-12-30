@@ -436,6 +436,56 @@ def test_truncated_directory_keeps_members_and_last_valid_read(settings, monkeyp
     assert states["ATICMA"]["sites"][DIRECTORY]["status"] == "unavailable"
 
 
+def test_directory_retires_member_only_when_published_total_matches(settings, monkeypatch, clock):
+    html = DIRECTORY_HTML.replace("<ul>", "<h2>Total de socios: 2</h2><ul>")
+    monkeypatch.setattr(search_refresh, "read_page", lambda *_: (html, "", None))
+    path = search.paths()[2]
+    asyncio.run(search_refresh.refresh("ATICMA"))
+    entries, states = search_refresh.cached(path)
+    valid = states["ATICMA"]["stamp"]
+    assert len(entries) == 2
+
+    html = html.replace("<li><h2>Cooperativa Demo</h2></li>", "")
+    clock.current += timedelta(days=1)
+    asyncio.run(search_refresh.refresh("ATICMA"))
+    after, states = search_refresh.cached(path)
+    assert after == entries
+    assert states["ATICMA"]["stamp"] == valid
+    assert states["ATICMA"]["sites"][DIRECTORY]["status"] == "unavailable"
+
+    html = html.replace("Total de socios: 2", "Total de socios: 1")
+    clock.current += timedelta(days=1)
+    asyncio.run(search_refresh.refresh("ATICMA"))
+    after, states = search_refresh.cached(path)
+    assert [entry["employer"] for entry in after] == ["Estudio Demo"]
+    assert states["ATICMA"]["stamp"] > valid
+    assert states["ATICMA"]["sites"][DIRECTORY]["status"] == "read"
+
+
+@pytest.mark.parametrize(("broken", "closing"), [
+    ('{"@type":"JobPosting","title":"Segundo aviso"', "</script>"),
+    ('{"@type":"JobPosting","description":"' + "x" * 128_000 + '"}', "</script>"),
+    ('{"@type":"JobPosting","title":"Segundo aviso"}', ""),
+], ids=["invalid-json", "oversized-block", "unclosed-block"])
+def test_malformed_web_block_keeps_both_postings(settings, monkeypatch, clock, broken, closing):
+    second = WEB_HTML.replace("Técnica de laboratorio", "Segundo aviso").replace("D1", "D2")
+    html = WEB_HTML + second
+    monkeypatch.setattr(search_refresh, "read_page", lambda *_: (html, "", None))
+    path = search.paths()[2]
+    asyncio.run(search_refresh.refresh("Web"))
+    entries, states = search_refresh.cached(path)
+    valid = states["Web"]["stamp"]
+    assert len(entries) == 2
+
+    html = WEB_HTML + f'<script type="application/ld+json">{broken}{closing}'
+    clock.current += timedelta(days=1)
+    asyncio.run(search_refresh.refresh("Web"))
+    after, states = search_refresh.cached(path)
+    assert after == entries
+    assert states["Web"]["stamp"] == valid
+    assert states["Web"]["sites"][EMPLOYER]["status"] == "unavailable"
+
+
 def test_incomplete_web_snapshot_preserves_previously_valid_posting(settings, monkeypatch, clock):
     html = WEB_HTML
     monkeypatch.setattr(search_refresh, "read_page", lambda *_: (html, "", None))

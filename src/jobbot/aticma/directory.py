@@ -1,5 +1,6 @@
 """Lee fichas públicas de la sección Socios, sin consultar sus enlaces."""
 
+import re
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
 
@@ -67,7 +68,11 @@ def _member_headings(html, *, sibling_links=False):
 
 def members(html):
     names = {}
+    totals = set()
     for label, links in _member_headings(html):
+        if not links and (total := re.fullmatch(r"total de socios:\s*([0-9]{1,6})", label.casefold())):
+            totals.add(int(total[1]))
+            continue
         profile, company_url = "", ""
         for link in links:
             url = normalize_http_url(urljoin(DIRECTORY_URL, link))
@@ -82,7 +87,9 @@ def members(html):
         key = label.casefold()
         name, old_profile, old_company_url = names.get(key, (label, "", ""))
         names[key] = (name, old_profile or profile, old_company_url or company_url)
-    return list(names.values())
+    if totals and totals != {len(names)}:
+        raise ValueError("El total publicado no coincide con las fichas del directorio ATICMA.")
+    return list(names.values()), bool(totals)
 
 
 def corporate_domains(html):

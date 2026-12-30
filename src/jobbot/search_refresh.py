@@ -17,6 +17,7 @@ from .scraper.public_origins import ENV as ORIGINS_FILE, load_origins, read_page
 from .matching import retain_cit_entries, target_key
 from .search import _EXTRA_FIELDS, SOURCES, ZONE, catalogue, cit_search_role, columns, connect, listing, paths, text
 from .utils.domain import extract_domain, normalize_http_url, url_publicada
+from .utils.html import _PageParser
 
 
 def enabled():
@@ -726,23 +727,27 @@ def configured_origins(source):
     return [origin for origin in origins if origin.source == source], error
 
 
-def _origin_entries(origin, html, now):
-    if origin.source == "ATICMA":
-        from .aticma.directory import members
+class _ImportPageParser(_PageParser):
+    def handle_data(self, data):
+        # A skipped block could be the only evidence for a previously imported job.
+        if self._ld and (len(data) > 128_000 or not isinstance(json.loads(data), (dict, list))):
+            raise ValueError("Bloque JSON-LD inválido.")
+        super().handle_data(data)
 
-        return [
-            dict(
-                listing(origin.source, {"employer": name}, url=profile or origin.url,
-                        detected=now.isoformat()),
-                origin_url=origin.url, company_url=company_url,
-            )
-            for name, profile, company_url in members(html)
-        ]
+    def close(self):
+        super().close()
+        if self._ld:
+            raise ValueError("Bloque JSON-LD sin cerrar.")
+
+
+def _web_entries(origin, html, now):
     from .matching import fold
     from .scoring.vacancies import _postings, detect_vacancies
-    from .utils.html import parse_page
 
-    page = parse_page(html)
+    parser = _ImportPageParser()
+    parser.feed(html)
+    parser.close()
+    page = parser.page
     today = now.date()
     postings = [ad for raw in page.json_ld for ad in _postings(raw)]
     detected = [
@@ -776,6 +781,22 @@ def _origin_entries(origin, html, now):
                      company=origin.employer, detected=now.isoformat()),
              origin_url=origin.url)
         for ad in ads
+    ]
+
+
+def _directory_entries(origin, html, now, last_count):
+    from .aticma.directory import members
+
+    rows, confirmed_total = members(html)
+    if len(rows) < last_count and not confirmed_total:
+        raise ValueError("Directorio reducido sin total confirmado.")
+    return [
+        dict(
+            listing(origin.source, {"employer": name}, url=profile or origin.url,
+                    detected=now.isoformat()),
+            origin_url=origin.url, company_url=company_url,
+        )
+        for name, profile, company_url in rows
     ]
 
 
@@ -904,7 +925,6 @@ async def _refresh_origins(path, source):
         entries = []
         if not reason:
             try:
-                entries = _origin_entries(origin, html, now)
                 if source == "ATICMA":
                     last_count = prior.get("member_count")
                     if type(last_count) is not int:
@@ -913,8 +933,9 @@ async def _refresh_origins(path, source):
                             and item.get("origin_url", item["url"]) == origin.url
                             for item in cached(path)[0]
                         )
-                    if len(entries) < last_count:
-                        raise ValueError("Directorio reducido o incompleto.")
+                    entries = _directory_entries(origin, html, now, last_count)
+                else:
+                    entries = _web_entries(origin, html, now)
             except (ValueError, TypeError, AssertionError, RecursionError):
                 entries = []
                 reason = "Lectura incompleta o sin confirmación. Se conserva la última lectura válida."

@@ -16,7 +16,9 @@ from jobbot.cit.extract import extract_details, extract_notice, review_stored_ti
 from jobbot.cit.ocr import Line, check_ocr, read_image
 
 
-@pytest.mark.parametrize("fragment", ["contar con", "a domicilio"])
+@pytest.mark.parametrize("fragment", [
+    "contar con", "a domicilio", "Para incorporarse a nuestro", "Puestos disponibles",
+])
 def test_stored_ocr_fragment_requires_title_review(fragment):
     assert review_stored_title(fragment, fragment) == ("Puesto por identificar", True)
     evidence = f"Puesto: {fragment}"

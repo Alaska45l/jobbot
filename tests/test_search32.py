@@ -52,7 +52,9 @@ def add_notice(store, notice_id, item, *, discarded=False):
         db.execute("INSERT INTO cit_post_notices VALUES (?, ?, '')", (post_id, notice_id))
 
 
-@pytest.mark.parametrize("fragment", ["contar con", "a domicilio"])
+@pytest.mark.parametrize("fragment", [
+    "contar con", "a domicilio", "Para incorporarse a nuestro", "Puestos disponibles",
+])
 def test_cit_ocr_fragment_is_unscored_until_corrected(isolated, fragment):
     store, cache, tracking_db = isolated
     item = cit_item(fragment, "fp-fragment", evidence=fragment)

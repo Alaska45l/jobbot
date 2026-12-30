@@ -1,0 +1,49 @@
+{% extends "shell.html" %}
+{% block title %}Remotos para Argentina{% endblock %}
+{% block crumb %}Explorar / Remotos para Argentina{% endblock %}
+{% block content %}
+<header class="page-head">
+  <h1>Remotos para Argentina</h1>
+  <a class="link-u" href="{{ back }}">← Volver a resultados locales</a>
+</header>
+<p class="quiet">Fuente <a class="link-u" href="https://himalayas.app" rel="noreferrer">Himalayas</a> · Primera página, independiente de los filtros locales.</p>
+{% if error %}
+<p class="flash warn" role="status">{{ error }}</p>
+{% else %}
+<ul id="avisos-himalayas" class="status-list" style="padding:0" aria-label="Avisos de Himalayas"{% if not remote_jobs %} hidden{% endif %}>
+  {% for job in remote_jobs %}
+  <li class="list-row" data-expiry="{{ job.expiry }}">
+    <div class="opp-main" style="overflow-wrap:anywhere">
+      <a class="link-u" href="{{ job.application_link }}" rel="noreferrer">{{ job.title }}</a>
+      <div class="quiet">{{ job.employer }}</div>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+<p id="sin-avisos-himalayas" role="status"{% if remote_jobs %} hidden{% endif %}>No hay avisos vigentes compatibles para mostrar en esta página.</p>
+{% if remote_jobs and request.state.search_nonce is defined %}
+<script nonce="{{ request.state.search_nonce }}">
+(() => {
+  const list = document.getElementById("avisos-himalayas");
+  let timer;
+  const pruneExpired = () => {
+    clearTimeout(timer);
+    const now = Date.now();
+    let next = Infinity;
+    for (const row of Array.from(list.children)) {
+      const expiry = Number(row.dataset.expiry) * 1000;
+      if (expiry <= now) row.remove();
+      else next = Math.min(next, expiry);
+    }
+    list.hidden = !list.children.length;
+    document.getElementById("sin-avisos-himalayas").hidden = !list.hidden;
+    if (Number.isFinite(next)) timer = setTimeout(pruneExpired, Math.min(next - now, 2147483647));
+  };
+  window.addEventListener("pageshow", pruneExpired);
+  document.addEventListener("visibilitychange", pruneExpired);
+  pruneExpired();
+})();
+</script>
+{% endif %}
+{% endif %}
+{% endblock %}

@@ -5,6 +5,7 @@ API terms: https://himalayas.app/terms §113.
 """
 import time
 from dataclasses import dataclass
+from threading import Lock
 from urllib.parse import urlsplit
 
 import httpx
@@ -42,30 +43,47 @@ def _parse(row):
 
 
 class Preview:
-    """One page per process, with a short cache even on upstream failure."""
+    """One cached page per instance, with a cooldown even on upstream failure."""
 
     def __init__(self):
+        self._lock = Lock()
         self._next_request = 0
-        self._jobs = {}
+        self._jobs = ()
         self.unavailable = False
 
     def jobs(self):
-        if time.monotonic() >= self._next_request:
-            self._next_request = time.monotonic() + 900
-            try:
-                response = httpx.get(ENDPOINT, timeout=8, trust_env=False)
-                response.raise_for_status()
-                data = response.json()
-                if not isinstance(data, dict) or not isinstance(data.get("jobs"), list):
-                    raise ValueError
-                self._jobs = {job.guid: job for row in data["jobs"] if (job := _parse(row))}
-                self.unavailable = False
-            except (httpx.HTTPError, ValueError):
-                self.unavailable = True
-                self._jobs.clear()
-        now = time.time()
-        self._jobs = {key: job for key, job in self._jobs.items() if job.expiry > now}
-        return tuple(self._jobs.values())
+        return self.snapshot()[0]
+
+    def snapshot(self, *, local_links=()):
+        with self._lock:
+            if time.monotonic() >= self._next_request:
+                try:
+                    response = httpx.get(ENDPOINT, timeout=8, trust_env=False)
+                    response.raise_for_status()
+                    data = response.json()
+                    if not isinstance(data, dict) or not isinstance(data.get("jobs"), list):
+                        raise ValueError
+                    self._jobs = tuple(job for row in data["jobs"] if (job := _parse(row)))
+                    self.unavailable = False
+                except (httpx.HTTPError, ValueError):
+                    self.unavailable = True
+                    self._jobs = ()
+                self._next_request = time.monotonic() + 900
+            now = time.time()
+            self._jobs = tuple(job for job in self._jobs if job.expiry > now)
+            jobs, unavailable = self._jobs, self.unavailable
+
+        # A GUID present in the local catalogue through any feed link is already represented.
+        links = set(local_links)
+        seen_guids = {job.guid for job in jobs if job.application_link in links}
+        unique = []
+        for job in jobs:
+            if job.guid in seen_guids or job.application_link in links:
+                continue
+            unique.append(job)
+            seen_guids.add(job.guid)
+            links.add(job.application_link)
+        return tuple(unique), unavailable
 
 
 def main():

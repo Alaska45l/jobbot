@@ -112,6 +112,14 @@
     <h2>{{ total }} {{ 'resultado' if total == 1 else 'resultados' }}</h2>
     {% if enabled %}<a class="link-u" href="#actualizar">Actualizar fuentes ↓</a>{% endif %}
   </div>
+  {% if not is_company and not discarded %}
+  <form id="consulta-himalayas" method="post" action="/buscar" class="btn-row" tabindex="-1" data-guard-submit>
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="next" value="{{ link(page=page) }}">
+    <button type="submit" name="intent" value="himalayas" class="btn btn-ghost btn-sm">Consultar remotos para Argentina en Himalayas</button>
+    <span role="status" class="quiet" hidden>Consultando Himalayas…</span>
+  </form>
+  {% endif %}
 
   {% if rows %}
   <div id="missing-anchor-note" class="flash warn" role="status" hidden>Este aviso ya no figura en esta vista (pudo haberse descartado, filtrado o cambiado de página).</div>

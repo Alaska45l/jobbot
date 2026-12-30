@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
 from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
+from ..himalayas import Preview
 from ..search import CITY, DAILY_VIEWS, FILTERS, UNKNOWN, paths, search
 from ..search_refresh import enabled, refresh
 from .site import local_app
@@ -526,6 +527,7 @@ def install_search(
     cit_store=None,
 ):
     token = csrf or secrets.token_urlsafe(32)
+    remote_preview = Preview()
 
     @app.get("/buscar")
     def results(
@@ -720,6 +722,46 @@ def install_search(
                 state_labels=STATE_LABELS,
                 reason_labels=REASON_LABELS,
                 op_id_factory=new_operation_id,
+            ),
+        )
+
+    @app.post("/buscar")
+    async def explore_remote_jobs(request: Request):
+        fields = await parse_form_urlencoded(request, token, max_fields=3)
+        if (set(fields) != {"token", "intent", "next"}
+                or fields["intent"] != ["himalayas"]
+                or len(fields["next"]) != 1 or len(fields["token"]) != 1):
+            raise HTTPException(400, "Consulta externa inválida.")
+        back = safe_internal_return(fields["next"][0], "/buscar")
+        if urlsplit(back).path != "/buscar":
+            back = "/buscar"
+        back = with_fragment(back, "consulta-himalayas")
+
+        def consult():
+            links = set()
+            for item, _ in discard_items(cit_path=cit_path, tracking_db=tracking_db):
+                for origin in item["origins"]:
+                    links.update((origin.get("url"), origin.get("form")))
+                    links.update(origin.get("other_urls") or ())
+                    links.update(pub.get("url") for pub in origin.get("publications", ()))
+            return remote_preview.snapshot(local_links=links)
+
+        try:
+            remote_jobs, unavailable = await asyncio.to_thread(consult)
+            error = "Himalayas no está disponible por el momento." if unavailable else ""
+        except (sqlite3.Error, OSError, ValueError):
+            remote_jobs = ()
+            error = "No se pudieron comprobar los enlaces del catálogo local."
+
+        return views.TemplateResponse(
+            request=request,
+            name="himalayas.html",
+            context=dict(
+                integrated=integrated,
+                active_nav="buscar",
+                remote_jobs=remote_jobs,
+                error=error,
+                back=back,
             ),
         )
 

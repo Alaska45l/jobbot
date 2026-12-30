@@ -1,5 +1,7 @@
 import asyncio
 import json
+import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from email.message import Message
 from multiprocessing import get_context
@@ -60,6 +62,119 @@ def test_manifest_requires_explicit_approval_and_rejects_conflicting_host(settin
     assert public_origins.load_origins()[1]
     config.write_text(json.dumps([dict(data[1], approved=False)]))
     assert not public_origins.load_origins()[0]
+    config.write_text(json.dumps([dict(data[1], verify=True)]))
+    assert public_origins.load_origins()[1]
+    config.write_text(json.dumps([dict(data[2], verify=True, approved=True)]))
+    assert public_origins.load_origins()[1]
+    config.write_text(json.dumps([dict(data[2], verify="true")]))
+    assert public_origins.load_origins()[1]
+
+
+@pytest.mark.parametrize(("robots_rule", "page_status", "expected", "error"), [
+    ("Disallow: /empleos", 200, [("robots.txt", False)], "Ruta denegada"),
+    ("Allow: /", 302, [("robots.txt", False), ("empleos", True)], "Redirección"),
+    ("Allow: /", 405, [("robots.txt", False), ("empleos", True)], "HTTP 405"),
+    ("Allow: /", 200, [("robots.txt", False), ("empleos", True)], ""),
+])
+def test_verification_uses_head_on_exact_web_url(monkeypatch, robots_rule, page_status, expected, error):
+    calls = []
+
+    def fake_request(url, *, robots, head=False, **kwargs):
+        assert url.startswith("https://empresa.example/")
+        calls.append((url.rsplit("/", 1)[1], head))
+        headers = Message()
+        headers["Content-Type"] = "text/plain"
+        headers["Location"] = "https://empresa.example/otra"
+        status = 200 if robots else page_status
+        body = f"User-agent: *\n{robots_rule}\n".encode() if robots else b""
+        return navigation.Respuesta(status, headers, body)
+
+    monkeypatch.setattr(navigation, "_request", fake_request)
+    monkeypatch.setattr(Event, "wait", lambda _event, _seconds: False)
+    origin = public_origins.Origin("Web", EMPLOYER, EMPLOYER, "Laboratorio Demo", verify=True)
+    html, reason, retry = public_origins.read_page(origin, Event())
+    assert not html and reason.startswith(error) and retry is None
+    assert bool(reason) == bool(error)
+    assert calls == expected
+
+
+def test_verify_only_is_opt_in_and_never_imports(settings, monkeypatch, clock):
+    config, data = settings
+    directory = dict(data[0], approved=False, blocked="Permiso de copia pendiente")
+    employer = dict(data[1], approved=False, blocked="Permiso de copia pendiente")
+    config.write_text(json.dumps([directory, employer, data[2]]))
+    monkeypatch.setenv("JOBBOT_SEARCH_SOURCES", "")
+    monkeypatch.setenv("JOBBOT_PUBLIC_ORIGINS_PERIODIC", "1")
+    cit, catalog, cache = search.paths()
+    store = Store(cit)
+    store.init()
+    with closing(sqlite3.connect(catalog)) as db, db:
+        db.execute("CREATE TABLE empresas(nombre, dominio, fuente)")
+        db.executemany("INSERT INTO empresas VALUES (?,?,?)", [
+            ("Estudio ficticio", "www.estudio.example", "aticma"),
+            ("Empresa ficticia", "fuera.example", "web"),
+            ("Ficha sin sitio", "ficticia.local", "aticma"),
+        ])
+    catalogue_before = catalog.read_bytes()
+    calls = []
+    failure = False
+    directory_html = DIRECTORY_HTML.replace(
+        '<h2><a href="https://estudio.example/">ESTUDIO DEMO</a></h2>',
+        '<h2>ESTUDIO DEMO</h2><a href="https://estudio.example/">Estudio</a>'
+        '<a href="https://socio-nuevo.example/">Sitio nuevo</a>',
+    )
+
+    def fake_page(origin, _stop):
+        assert origin.verify and origin.block
+        calls.append(origin.url)
+        if failure and origin.source == "ATICMA":
+            return "", "HTTP 429", clock.current + timedelta(days=2)
+        return (directory_html if origin.source == "ATICMA" else ""), "", None
+
+    monkeypatch.setattr(search_refresh, "read_page", fake_page)
+    asyncio.run(search_refresh.refresh(periodic=True))
+    assert not calls and not cache.exists()
+
+    config.write_text(json.dumps([dict(directory, verify=True), dict(employer, verify=True), data[2]]))
+    with pytest.raises(ValueError, match="Fuente deshabilitada"):
+        asyncio.run(search_refresh.refresh("Web"))
+    assert not calls
+    asyncio.run(search_refresh.refresh(periodic=True))
+    assert calls == [DIRECTORY, EMPLOYER]
+    assert search_refresh.cached(cache) == ([], {})
+    assert catalog.read_bytes() == catalogue_before
+    states, error = search_refresh.verification_status(cache)
+    initial_success = states[DIRECTORY]["last_success"]
+    assert not error and initial_success
+    assert (states[DIRECTORY]["matched"], states[DIRECTORY]["total"]) == (1, 2)
+    assert states[EMPLOYER]["status"] == "read" and states[EMPLOYER]["matched"] is None
+    assert b"socio-nuevo.example" not in cache.read_bytes()
+
+    clock.current += timedelta(days=1)
+    failure = True
+    asyncio.run(search_refresh.refresh(periodic=True))
+    assert calls == [DIRECTORY, EMPLOYER] * 2
+    clock.current += timedelta(days=1)
+    asyncio.run(search_refresh.refresh(periodic=True))
+    assert calls[-1] == EMPLOYER and len(calls) == 5
+    app = web.create_app(store, frozenset(), port=18997, start_workers=False, tracking_db=catalog)
+    origin = "http://127.0.0.1:18997"
+    with TestClient(app, base_url=origin, client=("127.0.0.1", 12345)) as client:
+        page = client.get("/fuentes")
+        assert "Importación bloqueada" in page.text
+        assert "1 de 2 dominios locales coinciden" in page.text
+        assert "HTTP 429" in page.text and initial_success in page.text
+        assert "URL accesible por HTTP" in page.text
+        assert "Cada 24 horas" in page.text
+        clock.current += timedelta(days=1)
+        reply = client.post(
+            "/buscar/actualizar",
+            headers={"Origin": origin},
+            data={"token": page.context["token"], "only": "verify-Web", "next": "/fuentes"},
+            follow_redirects=False,
+        )
+        assert reply.status_code == 303 and reply.headers["Location"] == "/fuentes"
+    assert calls == [DIRECTORY, EMPLOYER] * 2 + [EMPLOYER, EMPLOYER]
 
 
 def test_periodic_read_persists_and_links_to_explorar(settings, monkeypatch):

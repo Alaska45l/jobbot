@@ -8,7 +8,7 @@ from jobbot.utils.domain import extract_domain, normalize_http_url
 
 
 class _Headings(HTMLParser):
-    def __init__(self):
+    def __init__(self, *, sibling_links=False):
         super().__init__()
         self.tag = ""
         self.parts = []
@@ -16,6 +16,7 @@ class _Headings(HTMLParser):
         self.hidden = ""
         self.anchor = ""
         self.links = []
+        self.sibling_links = sibling_links
 
     def handle_starttag(self, tag, attrs):
         if not self.hidden and tag in {"script", "style", "template"}:
@@ -24,6 +25,8 @@ class _Headings(HTMLParser):
             self.anchor = dict(attrs).get("href") or ""
             if self.tag and self.anchor:
                 self.links.append(self.anchor)
+            elif self.sibling_links and self.anchor and self.headings:
+                self.headings[-1][2].append(self.anchor)
         if not self.hidden and tag in {"h1", "h2", "h3"}:
             self.tag, self.parts = tag, []
             self.links = [self.anchor] if self.anchor else []
@@ -42,11 +45,11 @@ class _Headings(HTMLParser):
             self.tag = ""
 
 
-def members(html):
-    parser = _Headings()
+def _member_headings(html, *, sibling_links=False):
+    parser = _Headings(sibling_links=sibling_links)
     parser.feed(html)
     parser.close()
-    names = {}
+    headings = []
     started = False
     for level, label, links in parser.headings:
         if level == "h1":
@@ -54,22 +57,46 @@ def members(html):
                 break
             started = label.casefold() == "socios"
         elif started and level == "h2" and label.casefold().startswith("¿por qué asociarse?"):
-            if names:
-                return list(names.values())
+            if headings:
+                return headings
             break
         elif started and label and len(label) <= 250:
-            profile, company_url = "", ""
-            for link in links:
-                url = normalize_http_url(urljoin(DIRECTORY_URL, link))
-                if not url.startswith("https://"):
-                    continue
-                if extract_domain(url) == extract_domain(DIRECTORY_URL):
-                    path = urlsplit(url).path.rstrip("/")
-                    if path.startswith("/socios/") and "/" not in path.removeprefix("/socios/"):
-                        profile = profile or url
-                else:
-                    company_url = company_url or url
-            key = label.casefold()
-            name, old_profile, old_company_url = names.get(key, (label, "", ""))
-            names[key] = (name, old_profile or profile, old_company_url or company_url)
+            headings.append((label, links))
     raise ValueError("Cambió el formato del directorio de socios ATICMA.")
+
+
+def members(html):
+    names = {}
+    for label, links in _member_headings(html):
+        profile, company_url = "", ""
+        for link in links:
+            url = normalize_http_url(urljoin(DIRECTORY_URL, link))
+            if not url.startswith("https://"):
+                continue
+            if extract_domain(url) == extract_domain(DIRECTORY_URL):
+                path = urlsplit(url).path.rstrip("/")
+                if path.startswith("/socios/") and "/" not in path.removeprefix("/socios/"):
+                    profile = profile or url
+            else:
+                company_url = company_url or url
+        key = label.casefold()
+        name, old_profile, old_company_url = names.get(key, (label, "", ""))
+        names[key] = (name, old_profile or profile, old_company_url or company_url)
+    return list(names.values())
+
+
+def corporate_domains(html):
+    from .loader import extract_domain as company_domain
+
+    hosts = set()
+    for _, links in _member_headings(html, sibling_links=True):
+        for link in links:
+            try:
+                host = company_domain(urljoin(DIRECTORY_URL, link))
+            except ValueError:
+                continue
+            if host and host != extract_domain(DIRECTORY_URL):
+                hosts.add(host)
+    if not hosts:
+        raise ValueError("No se reconocieron enlaces corporativos en ATICMA.")
+    return hosts

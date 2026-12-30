@@ -81,7 +81,7 @@ from jobbot.matching import cit_asset_keys, reconcile_cit_targets
 from jobbot.outreach.mailer import ConfigSMTP
 from jobbot.outreach.wa_sender import whatsapp_url
 from jobbot.search import CITY, DAILY_VIEWS, SOURCES, UNKNOWN, cit_search_role, in_daily_view, listing, paths
-from jobbot.search_refresh import cached, configured_origins, enabled, refresh_periodically
+from jobbot.search_refresh import cached, configured_origins, enabled, refresh_periodically, verification_status
 
 _ZONE = ZoneInfo("America/Argentina/Buenos_Aires")
 _EDITABLE = {None, "borrador", "rechazado", "obsoleto"}
@@ -3628,6 +3628,7 @@ def create_app(
     @app.get("/fuentes", response_class=HTMLResponse)
     def fuentes(request: Request):
         snapshot = _safe_search_snapshot(section="jobs", sort="date")
+        verification, verification_error = verification_status(paths()[2])
         return view(
             request,
             "fuentes.html",
@@ -3635,6 +3636,8 @@ def create_app(
             all_sources=SOURCES,
             public_origins={source: configured_origins(source) for source in ("Web", "ATICMA")},
             periodic_public=os.getenv("JOBBOT_PUBLIC_ORIGINS_PERIODIC") == "1",
+            verification=verification,
+            verification_error=verification_error,
             enabled=enabled(),
             states=snapshot["states"],
             warnings=snapshot["warnings"],

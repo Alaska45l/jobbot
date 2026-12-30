@@ -25,6 +25,7 @@ class Origin:
     employer: str
     block: str = ""
     empty_text: str = ""
+    verify: bool = False
 
     @property
     def host(self):
@@ -65,17 +66,23 @@ def load_origins():
             employer = row.get("employer", extract_domain(url))
             block = row.get("blocked", "")
             empty_text = row.get("empty_text", "")
+            verify = row.get("verify", False)
             if (
                 source not in {"Web", "ATICMA"}
                 or (url == DIRECTORY_URL) != (source == "ATICMA")
                 or not isinstance(employer, str) or not employer.strip() or len(employer) > 250
                 or not isinstance(block, str) or len(block) > 250
                 or not isinstance(empty_text, str) or len(empty_text) > 250
+                or type(verify) is not bool
                 or (not block.strip() and row.get("approved") is not True)
+                or (verify and (not block.strip() or row.get("approved") is True))
             ):
                 raise ValueError
             host = extract_domain(url)
-            origin = Origin(source, url, evidence, employer.strip(), block.strip(), " ".join(empty_text.split()))
+            origin = Origin(
+                source, url, evidence, employer.strip(), block.strip(),
+                " ".join(empty_text.split()), verify=verify,
+            )
             if host in origins and origins[host] != origin:
                 raise ValueError
             origins[host] = origin
@@ -89,6 +96,9 @@ def load_origins():
 def read_page(origin, stop: Event):
     navigation = Navegacion(extract_domain(origin.url), stop, exact=True)
     try:
+        if origin.verify and origin.source == "Web":
+            navigation.verify_link(origin.url)
+            return "", "", None
         _, html = navigation.page(origin.url)
     except AccesoDenegado as exc:
         # Mensajes de Navegacion son constantes o códigos HTTP.

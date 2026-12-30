@@ -49,6 +49,7 @@
   {% for src in all_sources %}
   {% set st = states.get(src, {}) %}
   {% set origins, config_error = public_origins.get(src, ([], '')) %}
+  {% set checks = origins|selectattr('verify')|list %}
   {% set st_code = st.diagnostic_status|default(st.status|default('uninitialized')) %}
   <article class="card" data-source-card="{{ src }}" data-source-status="{{ st_code }}">
     <div class="panel-head" style="margin-bottom:0">
@@ -111,7 +112,7 @@
           <li>
             <a href="{{ origin.url }}">{{ origin.employer if src == 'Web' else 'Directorio oficial de ATICMA' }}</a>
             · <a href="{{ origin.evidence }}">Procedencia o permiso</a>
-            {% if origin.block %}· Bloqueado · {{ origin.block }}{% elif src not in enabled %}· Actualización deshabilitada
+            {% if origin.block %}· Importación bloqueada · {{ origin.block }}{% elif src not in enabled %}· Actualización deshabilitada
             {% else %}
               · {{ {'read': 'Leído', 'blocked': 'Bloqueado', 'unavailable': 'No se pudo leer'}.get(site.status, 'Sin intento registrado') }}
               {% if site.error %}· {{ site.error }}{% endif %}
@@ -132,6 +133,35 @@
         </ul>
       {% endif %}
     </details>
+    {% if checks %}
+    <details open>
+      <summary>Verificación de enlaces · {{ src }}</summary>
+      <p class="quiet">{% if periodic_public %}Cada 24 horas si el último intento fue válido. Los errores pueden demorar el próximo intento.{% else %}Sólo a pedido.{% endif %} La importación sigue bloqueada.</p>
+      {% if verification_error %}<p class="err-text">{{ verification_error }}</p>{% endif %}
+      <ul>
+      {% for origin in checks %}
+        {% set check = verification.get(origin.url, {}) %}
+        <li>
+          <a href="{{ origin.url }}">{{ origin.employer if src == 'Web' else 'Directorio oficial de ATICMA' }}</a>
+          · <a href="{{ origin.evidence }}">Procedencia</a>
+          {% if src == 'ATICMA' %}
+            {% if check.matched is defined and check.matched is not none %}· Último cotejo válido: {{ check.matched }} de {{ check.total }} dominios locales coinciden{% endif %}
+          {% elif check.status == 'read' %}· URL accesible por HTTP
+          {% endif %}
+          · Última verificación válida: {{ check.last_success or 'Sin registro' }}
+          {% if check.last_attempt %}· Último intento: {{ check.last_attempt }}{% endif %}
+          {% if check.error %}· <span class="err-text">{{ check.error }}</span>{% endif %}
+          {% if check.next_attempt %}· Próximo intento habilitado: {{ check.next_attempt }}{% endif %}
+        </li>
+      {% endfor %}
+      </ul>
+      <form method="post" action="/buscar/actualizar" data-guard-submit class="btn-row">
+        <input type="hidden" name="token" value="{{ token }}">
+        <input type="hidden" name="next" value="/fuentes">
+        <button type="submit" class="btn-ghost" name="only" value="verify-{{ src }}">Verificar enlaces de {{ src }}</button>
+      </form>
+    </details>
+    {% endif %}
   </article>
   {% endfor %}
 </div>

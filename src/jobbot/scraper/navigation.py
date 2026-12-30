@@ -106,7 +106,7 @@ class _PublicHTTPSConnection(http.client.HTTPSConnection):
             raise
 
 
-def _request(url: str, *, deadline: float, limit: int, robots: bool = False) -> Respuesta:
+def _request(url: str, *, deadline: float, limit: int, robots: bool = False, head: bool = False) -> Respuesta:
     """Hace una sola solicitud sin proxies, scripts, cookies ni redirección implícita."""
     start = time.monotonic()
     deadline = min(deadline, start + REQUEST_TIMEOUT_S)
@@ -140,13 +140,13 @@ def _request(url: str, *, deadline: float, limit: int, robots: bool = False) -> 
         timer = Timer(remaining, interrumpir)
         timer.start()
         sock.settimeout(remaining)
-        connection.request("GET", target, headers=headers)
+        connection.request("HEAD" if head else "GET", target, headers=headers)
         with connection.getresponse() as response:
             status = response.status
             mime = response.headers.get_content_type()
             encoding = response.headers.get("Content-Encoding", "identity").lower()
             body = bytearray()
-            if status == 200 and (robots or mime in {"text/html", "application/xhtml+xml"}):
+            if not head and status == 200 and (robots or mime in {"text/html", "application/xhtml+xml"}):
                 if encoding != "identity":
                     raise http.client.HTTPException("Codificación HTTP inesperada")
                 while len(body) <= limit:
@@ -237,7 +237,7 @@ class Navegacion:
         except (TypeError, ValueError):
             pass
 
-    def _get(self, url: str, *, robots: bool) -> tuple[str, Respuesta]:
+    def _get(self, url: str, *, robots: bool, head: bool = False) -> tuple[str, Respuesta]:
         for _ in range(MAX_REDIRECTS + 1):
             if self.stop.is_set():
                 raise TimeoutError("Rastreo cancelado")
@@ -252,6 +252,7 @@ class Navegacion:
                 url, deadline=self.deadline,
                 limit=MAX_ROBOTS_BYTES if robots else MAX_HTML_BYTES,
                 robots=robots,
+                **({"head": True} if head else {}),
             )
             self.next_request = time.monotonic() + self.request_interval
             if self.exact and response.status in {429, 503}:
@@ -329,6 +330,13 @@ class Navegacion:
         except (LookupError, UnicodeError):
             text = response.body.decode("utf-8", errors="replace")
         return final_url, text
+
+    def verify_link(self, url: str) -> None:
+        if not self.exact:
+            raise ValueError("La verificación requiere una URL exacta")
+        _, response = self._get(url, robots=False, head=True)
+        if not 200 <= response.status < 300:
+            raise AccesoDenegado(f"HTTP {response.status}")
 
 
 class _Anchors(HTMLParser):

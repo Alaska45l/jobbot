@@ -791,6 +791,98 @@ async def _read_origin(origin):
         raise
 
 
+def _attempt_state(now, prior, reason, retry_until, *, last_success):
+    failures = prior.get("failures", 0)
+    failures = 0 if not reason else min(9, 1 + max(0, failures if type(failures) is int else 0))
+    delay = _PUBLIC_INTERVAL if not reason else timedelta(hours=min(168, 2 ** (failures - 1)))
+    blocked = reason.startswith((
+        "HTTP 401", "HTTP 403", "HTTP 451", "Ruta denegada", "Redirección", "Cadencia del origen",
+    ))
+    if blocked:
+        delay = max(delay, _PUBLIC_INTERVAL)
+    next_attempt = max(now + delay, retry_until) if retry_until else now + delay
+    return {
+        "status": "read" if not reason else "blocked" if blocked else "unavailable",
+        "last_success": now.isoformat(timespec="seconds") if not reason else last_success,
+        "last_attempt": now.isoformat(timespec="seconds"),
+        "next_attempt": next_attempt.isoformat(timespec="seconds"),
+        "error": reason,
+        "failures": failures,
+    }, next_attempt
+
+
+def verification_status(path):
+    if not path.is_file():
+        return {}, ""
+    try:
+        with closing(connect(path)) as db:
+            if not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='public_verification'"
+            ).fetchone():
+                return {}, ""
+            return {
+                row["url"]: dict(row) for row in db.execute("SELECT * FROM public_verification")
+            }, ""
+    except sqlite3.Error:
+        return {}, "No se pudieron leer los resultados de verificación."
+
+
+def _catalogue_domains(catalogue_path):
+    from .aticma.loader import extract_domain as company_domain
+
+    with closing(connect(catalogue_path)) as db:
+        return {
+            host for row in db.execute("SELECT DISTINCT dominio FROM empresas")
+            if (host := company_domain(row["dominio"]))
+        }
+
+
+async def _verify_links(path, catalogue_path, origins):
+    from .aticma.directory import corporate_domains
+
+    previous, error = verification_status(path)
+    if error:
+        raise ValueError(error)
+    for origin in origins:
+        prior = previous.get(origin.url, {})
+        now = datetime.now(ZONE)
+        if not _reserve_domain(path, origin.host, now, _instant(prior.get("next_attempt"))):
+            continue
+        reason = ""
+        retry_until = None
+        matched, total = prior.get("matched"), prior.get("total")
+        if origin.source == "ATICMA":
+            try:
+                catalog_hosts = _catalogue_domains(catalogue_path)
+            except sqlite3.Error:
+                reason = "No se pudieron leer los dominios del catálogo local."
+        if not reason:
+            try:
+                html, reason, retry_until = await _read_origin(origin)
+                if not reason and origin.source == "ATICMA":
+                    matched = len(catalog_hosts & corporate_domains(html))
+                    total = len(catalog_hosts)
+            except (ValueError, TypeError, AssertionError, RecursionError):
+                reason = "No se pudieron reconocer enlaces corporativos del directorio."
+            except Exception:
+                reason = "No se pudo verificar el origen."
+        report, next_attempt = _attempt_state(
+            datetime.now(ZONE), prior, reason, retry_until, last_success=prior.get("last_success", ""),
+        )
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("""CREATE TABLE IF NOT EXISTS public_verification(
+                url TEXT PRIMARY KEY, status TEXT, last_success TEXT, last_attempt TEXT,
+                next_attempt TEXT, error TEXT, failures INTEGER, matched INTEGER, total INTEGER
+            )""")
+            db.execute("""
+                INSERT OR REPLACE INTO public_verification(
+                    url, status, last_success, last_attempt, next_attempt, error, failures, matched, total
+                ) VALUES (:url, :status, :last_success, :last_attempt, :next_attempt, :error, :failures, :matched, :total)
+            """, dict(report, url=origin.url, matched=matched, total=total))
+            _write_domain_wait(db, origin.host, next_attempt)
+
+
 async def _refresh_origins(path, source):
     origins, config_error = configured_origins(source)
     if config_error:
@@ -828,24 +920,10 @@ async def _refresh_origins(path, source):
                 reason = "Lectura incompleta o sin confirmación. Se conserva la última lectura válida."
         now = datetime.now(ZONE)
         success = not reason
-        failures = prior.get("failures", 0)
-        failures = 0 if success else min(9, 1 + max(0, failures if type(failures) is int else 0))
-        delay = _PUBLIC_INTERVAL if success else timedelta(hours=min(168, 2 ** (failures - 1)))
-        blocked = reason.startswith((
-            "HTTP 401", "HTTP 403", "HTTP 451", "Ruta denegada", "Redirección", "Cadencia del origen",
-        ))
-        if blocked:
-            delay = max(delay, _PUBLIC_INTERVAL)
-        next_attempt = max(now + delay, retry_until) if retry_until else now + delay
         exact_prior = previous.get(origin.url, {})
-        previous[origin.url] = {
-            "status": "read" if success else "blocked" if blocked else "unavailable",
-            "last_success": now.isoformat(timespec="seconds") if success else exact_prior.get("last_success", ""),
-            "last_attempt": now.isoformat(timespec="seconds"),
-            "next_attempt": next_attempt.isoformat(timespec="seconds"),
-            "error": reason,
-            "failures": failures,
-        }
+        previous[origin.url], next_attempt = _attempt_state(
+            now, prior, reason, retry_until, last_success=exact_prior.get("last_success", ""),
+        )
         if source == "ATICMA":
             count = len(entries) if success else prior.get("member_count")
             if count is not None:
@@ -904,15 +982,27 @@ def _refresh_lock(path, protected):
 
 async def refresh(only=None, *, cit_path=None, periodic=False):
     sources = enabled()
+    checks = []
+    if periodic or only in ("verify-Web", "verify-ATICMA"):
+        origins, error = load_origins()
+        if error:
+            raise ValueError(error)
+        checks = [
+            origin for origin in origins if origin.verify
+            and (not only or only == f"verify-{origin.source}")
+        ]
     if periodic:
         sources = [source for source in sources if source in {"Web", "ATICMA"} and os.getenv(ORIGINS_FILE)]
-        if not sources:
+        if not sources and not checks:
             return
     if only:
-        if only not in sources:
+        if checks:
+            sources = []
+        elif only not in sources:
             raise ValueError("Fuente deshabilitada")
-        sources = [only]
-    if not sources:
+        else:
+            sources = [only]
+    if not sources and not checks:
         raise ValueError("No hay fuentes públicas habilitadas para actualizar.")
     cit, catalog, path = paths()
     protected = {cit.resolve(), catalog.resolve()}
@@ -946,3 +1036,5 @@ async def refresh(only=None, *, cit_path=None, periodic=False):
                         "Falló la consulta. Se conserva la última lectura disponible."
                     )
             save(path, source, entries, error, retain=True, status=status, meta=meta)
+        if checks:
+            await _verify_links(path, catalog, checks)

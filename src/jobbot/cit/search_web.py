@@ -18,6 +18,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from ..himalayas import Preview
+from ..jobicy import JobicyClient
 from ..search import CITY, DAILY_VIEWS, FILTERS, UNKNOWN, paths, search
 from ..search_refresh import enabled, refresh
 from .site import local_app
@@ -528,6 +529,7 @@ def install_search(
 ):
     token = csrf or secrets.token_urlsafe(32)
     remote_preview = Preview()
+    jobicy_preview = JobicyClient()
 
     @app.get("/buscar")
     def results(
@@ -729,13 +731,15 @@ def install_search(
     async def explore_remote_jobs(request: Request):
         fields = await parse_form_urlencoded(request, token, max_fields=3)
         if (set(fields) != {"token", "intent", "next"}
-                or fields["intent"] != ["himalayas"]
+                or fields["intent"] not in (["himalayas"], ["jobicy"])
                 or len(fields["next"]) != 1 or len(fields["token"]) != 1):
             raise HTTPException(400, "Consulta externa inválida.")
         back = safe_internal_return(fields["next"][0], "/buscar")
         if urlsplit(back).path != "/buscar":
             back = "/buscar"
-        back = with_fragment(back, "consulta-himalayas")
+        provider = fields["intent"][0]
+        is_jobicy = provider == "jobicy"
+        back = with_fragment(back, f"consulta-{provider}")
 
         def consult():
             links = set()
@@ -744,11 +748,18 @@ def install_search(
                     links.update((origin.get("url"), origin.get("form")))
                     links.update(origin.get("other_urls") or ())
                     links.update(pub.get("url") for pub in origin.get("publications", ()))
+            if is_jobicy:
+                snapshot = jobicy_preview.snapshot(local_links=links)
+                return snapshot.jobs, snapshot.unavailable
             return remote_preview.snapshot(local_links=links)
 
         try:
             remote_jobs, unavailable = await asyncio.to_thread(consult)
-            error = "Himalayas no está disponible por el momento." if unavailable else ""
+            error = ""
+            if unavailable:
+                error = f"{provider.capitalize()} no está disponible por el momento."
+                if is_jobicy and remote_jobs:
+                    error = "No se pudo confirmar la vigencia en Jobicy. Revisá cada aviso en origen."
         except (sqlite3.Error, OSError, ValueError):
             remote_jobs = ()
             error = "No se pudieron comprobar los enlaces del catálogo local."
@@ -759,6 +770,7 @@ def install_search(
             context=dict(
                 integrated=integrated,
                 active_nav="buscar",
+                provider=provider,
                 remote_jobs=remote_jobs,
                 error=error,
                 back=back,

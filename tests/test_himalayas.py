@@ -199,3 +199,27 @@ def test_explorar_reports_cached_failure_and_rejects_external_return(explorar, m
         assert "Himalayas no está disponible por el momento" in response.text
         assert 'href="/buscar#consulta-himalayas">← Volver' in response.text
     assert calls == [feed.ENDPOINT]
+
+
+def test_jobicy_opt_in_and_partial_status(explorar, monkeypatch):
+    from jobbot.jobicy import JobicyClient, JobicyJob, JobicySnapshot
+
+    client, _ = explorar
+    calls = []
+
+    def snapshot(self, *, local_links):
+        calls.append(local_links)
+        return JobicySnapshot((JobicyJob(1, "QA <Web>", "Equipo", "https://jobicy.com/jobs/1", None),), True)
+
+    monkeypatch.setattr(JobicyClient, "snapshot", snapshot)
+    html = client.get("/buscar").text
+    assert not calls
+    token = re.search(r'<form id="consulta-jobicy".*?name="token" value="([^"]+)"', html, re.S)[1]
+    response = client.post("/buscar", headers={"Origin": LOCAL_ORIGIN}, data={
+        "token": token, "intent": "jobicy", "next": "/buscar?city=",
+    })
+    assert len(calls) == 1 and LOCAL_LINK in calls[0]
+    assert response.status_code == 200
+    for label in ("Vigencia desconocida", "No se pudo confirmar", "QA &lt;Web&gt;",
+                  'href="https://jobicy.com/jobs/1"', '/buscar?city=#consulta-jobicy'):
+        assert label in response.text

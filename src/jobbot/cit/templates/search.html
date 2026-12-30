@@ -113,12 +113,14 @@
     {% if enabled %}<a class="link-u" href="#actualizar">Actualizar fuentes ↓</a>{% endif %}
   </div>
   {% if not is_company and not discarded %}
-  <form id="consulta-himalayas" method="post" action="/buscar" class="btn-row" tabindex="-1" data-guard-submit>
+  {% for portal in ("Himalayas", "Jobicy") %}
+  <form id="consulta-{{ portal|lower }}" method="post" action="/buscar" class="btn-row" tabindex="-1" data-guard-submit>
     <input type="hidden" name="token" value="{{ token }}">
     <input type="hidden" name="next" value="{{ link(page=page) }}">
-    <button type="submit" name="intent" value="himalayas" class="btn btn-ghost btn-sm">Consultar remotos para Argentina en Himalayas</button>
-    <span role="status" class="quiet" hidden>Consultando Himalayas…</span>
+    <button type="submit" name="intent" value="{{ portal|lower }}" class="btn btn-ghost btn-sm">Consultar remotos para Argentina en {{ portal }}</button>
+    <span role="status" class="quiet" hidden>Consultando {{ portal }}…</span>
   </form>
+  {% endfor %}
   {% endif %}
 
   {% if rows %}

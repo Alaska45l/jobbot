@@ -24,6 +24,11 @@ class Origin:
     evidence: str
     employer: str
     block: str = ""
+    empty_text: str = ""
+
+    @property
+    def host(self):
+        return extract_domain(self.url)
 
 
 def _public_url(value):
@@ -59,16 +64,18 @@ def load_origins():
             evidence = _public_url(row["evidence"])
             employer = row.get("employer", extract_domain(url))
             block = row.get("blocked", "")
+            empty_text = row.get("empty_text", "")
             if (
                 source not in {"Web", "ATICMA"}
                 or (url == DIRECTORY_URL) != (source == "ATICMA")
                 or not isinstance(employer, str) or not employer.strip() or len(employer) > 250
                 or not isinstance(block, str) or len(block) > 250
+                or not isinstance(empty_text, str) or len(empty_text) > 250
                 or (not block.strip() and row.get("approved") is not True)
             ):
                 raise ValueError
             host = extract_domain(url)
-            origin = Origin(source, url, evidence, employer.strip(), block.strip())
+            origin = Origin(source, url, evidence, employer.strip(), block.strip(), " ".join(empty_text.split()))
             if host in origins and origins[host] != origin:
                 raise ValueError
             origins[host] = origin

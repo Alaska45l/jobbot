@@ -2,6 +2,7 @@ import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 from email.message import Message
+from multiprocessing import get_context
 from threading import Event
 
 import pytest
@@ -17,16 +18,16 @@ EMPLOYER = "https://empresa.example/empleos"
 BLOCKED = "https://bloqueada.example/empleos"
 DIRECTORY_HTML = """
 <main><h1>Socios</h1><ul>
-<li><h2>Estudio Demo</h2><a href="https://estudio.example/">estudio.example</a></li>
+<li><h2><a href="/socios/estudio-demo/">Estudio Demo</a></h2></li>
 <li><h2>Cooperativa Demo</h2></li>
-<li><h2>ESTUDIO DEMO</h2></li>
+<li><h2><a href="https://estudio.example/">ESTUDIO DEMO</a></h2></li>
 </ul><h2>¿Por qué asociarse?</h2><h2>Sumate a ATICMA</h2></main>
 """
 WEB_HTML = """
 <h1>Técnica de laboratorio</h1>
 <script type="application/ld+json">
 {"@type":"JobPosting","title":"Técnica de laboratorio",
- "identifier":{"value":"D1"}, "jobLocation":{"address":{"addressLocality":"Miramar"}}}
+ "url":"https://empresa.example/empleos/D1","identifier":{"value":"D1"}, "jobLocation":{"address":{"addressLocality":"Miramar"}}}
 </script>
 """
 
@@ -37,7 +38,7 @@ def settings(tmp_path, monkeypatch):
     data = [
         {"source": "ATICMA", "url": DIRECTORY, "evidence": "https://permiso.example/directorio", "approved": True},
         {"source": "Web", "url": EMPLOYER, "evidence": "https://empresa.example/condiciones",
-         "approved": True, "employer": "Laboratorio Demo"},
+         "approved": True, "employer": "Laboratorio Demo", "empty_text": "No hay vacantes abiertas."},
         {"source": "Web", "url": BLOCKED, "evidence": "https://bloqueada.example/condiciones",
          "blocked": "Permiso pendiente"},
     ]
@@ -76,8 +77,12 @@ def test_periodic_read_persists_and_links_to_explorar(settings, monkeypatch):
     cit, catalog, path = search.paths()
     items, states = search_refresh.cached(path)
     assert {(item["employer"], item["url"]) for item in items} == {
-        ("Estudio Demo", DIRECTORY), ("Cooperativa Demo", DIRECTORY), ("Laboratorio Demo", EMPLOYER),
+        ("Estudio Demo", DIRECTORY + "estudio-demo/"), ("Cooperativa Demo", DIRECTORY),
+        ("Laboratorio Demo", EMPLOYER + "/D1"),
     }
+    studio = next(item for item in items if item["employer"] == "Estudio Demo")
+    assert studio["origin_url"] == DIRECTORY and studio["company_url"] == "https://estudio.example/"
+    assert not studio["role"]
     assert next(item for item in items if item["source"] == "Web")["location"] == "Miramar"
     assert all(st["stamp"] for st in states.values())
     store = Store(cit)
@@ -128,6 +133,12 @@ def test_retry_after_and_last_valid_survive_failures(settings, monkeypatch):
     assert calls == [EMPLOYER, EMPLOYER]
     Clock.current = retry
     retry, html = None, "<h1>Empleos</h1>"
+    asyncio.run(search_refresh.refresh("Web"))
+    after, states = search_refresh.cached(path)
+    assert after == entries and states["Web"]["stamp"] == first
+    assert states["Web"]["status"] == "error"
+    Clock.current += timedelta(hours=2)
+    html = "<h1>Empleos</h1><p>No hay vacantes abiertas.</p>"
     asyncio.run(search_refresh.refresh("Web"))
     after, states = search_refresh.cached(path)
     assert len(after) == 1 and not after[0]["role"] and states["Web"]["stamp"] != first
@@ -216,8 +227,115 @@ def test_failed_origin_does_not_prevent_another_origin_persisting(settings, monk
     monkeypatch.setattr(search_refresh, "read_page", read)
     asyncio.run(search_refresh.refresh("Web"))
     entries, states = search_refresh.cached(search.paths()[2])
-    assert [entry["url"] for entry in entries] == [other]
+    assert [entry["origin_url"] for entry in entries] == [other]
     assert states["Web"]["status"] == "partial"
     assert states["Web"]["sites"][EMPLOYER]["status"] == "blocked"
     assert states["Web"]["sites"][EMPLOYER]["error"] == "Ruta denegada por robots.txt"
     assert states["Web"]["sites"][other]["last_success"]
+
+
+def _hold_refresh_lock(ready, release):
+    _cit, _catalog, path = search.paths()
+    with search_refresh._refresh_lock(path, set()):
+        ready.set()
+        assert release.wait(10)
+
+
+def test_refresh_lock_excludes_another_process(settings, monkeypatch):
+    context = get_context("spawn")
+    ready, release = context.Event(), context.Event()
+    process = context.Process(target=_hold_refresh_lock, args=(ready, release))
+    process.start()
+    try:
+        assert ready.wait(10)
+        with pytest.raises(ValueError, match="en curso"):
+            asyncio.run(search_refresh.refresh("Web"))
+    finally:
+        release.set()
+        process.join(10)
+        if process.is_alive():
+            process.terminate()
+            process.join()
+    assert process.exitcode == 0
+    monkeypatch.setattr(search_refresh, "read_page", lambda *_: (WEB_HTML, "", None))
+    asyncio.run(search_refresh.refresh("Web"))
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    class Clock(datetime):
+        current = datetime(2026, 12, 30, 12, tzinfo=timezone.utc)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current.astimezone(tz)
+
+    monkeypatch.setattr(search_refresh, "datetime", Clock)
+    return Clock
+
+
+def test_changed_url_keeps_429_wait_and_other_domain_advances(settings, monkeypatch, clock):
+    config, data = settings
+    other = "https://otro.example/empleos"
+    changed = "https://www.empresa.example/seleccion"
+    data.append(dict(data[1], url=other, employer="Otro laboratorio"))
+    config.write_text(json.dumps(data))
+    calls = []
+    retry = clock.current + timedelta(days=3)
+
+    def read(origin, _stop):
+        calls.append(origin.url)
+        if origin.url == EMPLOYER and clock.current < retry:
+            return "", "HTTP 429", retry
+        return WEB_HTML.replace(EMPLOYER, origin.url), "", None
+
+    monkeypatch.setattr(search_refresh, "read_page", read)
+    asyncio.run(search_refresh.refresh("Web"))
+    data[1]["url"] = changed
+    config.write_text(json.dumps(data))
+    for _ in range(2):
+        clock.current += timedelta(days=1)
+        asyncio.run(search_refresh.refresh("Web"))
+    assert calls == [EMPLOYER, other, other, other]
+    _, states = search_refresh.cached(search.paths()[2])
+    assert states["Web"]["status"] == "partial"
+    assert states["Web"]["domain_waits"]["empresa.example"] == retry.isoformat(timespec="seconds")
+    clock.current = retry
+    asyncio.run(search_refresh.refresh("Web"))
+    assert calls[-2:] == [changed, other]
+
+
+def test_truncated_directory_keeps_members_and_last_valid_read(settings, monkeypatch, clock):
+    html = DIRECTORY_HTML
+    monkeypatch.setattr(search_refresh, "read_page", lambda *_: (html, "", None))
+    asyncio.run(search_refresh.refresh("ATICMA"))
+    path = search.paths()[2]
+    entries, states = search_refresh.cached(path)
+    valid = states["ATICMA"]["stamp"]
+    clock.current += timedelta(days=1)
+    html = DIRECTORY_HTML.replace("<li><h2>Cooperativa Demo</h2></li>", "")
+    asyncio.run(search_refresh.refresh("ATICMA"))
+    after, states = search_refresh.cached(path)
+    assert after == entries and len(after) == 2
+    assert states["ATICMA"]["stamp"] == valid
+    assert states["ATICMA"]["sites"][DIRECTORY]["status"] == "unavailable"
+
+
+def test_incomplete_web_snapshot_preserves_previously_valid_posting(settings, monkeypatch, clock):
+    html = WEB_HTML
+    monkeypatch.setattr(search_refresh, "read_page", lambda *_: (html, "", None))
+    asyncio.run(search_refresh.refresh("Web"))
+    path = search.paths()[2]
+    entries, states = search_refresh.cached(path)
+    valid = states["Web"]["stamp"]
+    clock.current += timedelta(days=1)
+    html += (
+        '<script type="application/ld+json">'
+        '{"@type":"JobPosting","title":"Un aviso que no aparece en la página"}'
+        '</script>'
+    )
+    asyncio.run(search_refresh.refresh("Web"))
+    after, states = search_refresh.cached(path)
+    assert after == entries
+    assert states["Web"]["stamp"] == valid
+    assert states["Web"]["status"] == "error"

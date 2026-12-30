@@ -1,12 +1,13 @@
 """Explicit public collection. No scanner, mail queue or submission workflow."""
 
 import asyncio
+import fcntl
 import json
 import os
 import sqlite3
-import threading
+import stat
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from threading import Event
@@ -15,9 +16,7 @@ from .scraper.public_origins import ENV as ORIGINS_FILE, load_origins, read_page
 
 from .matching import retain_cit_entries, target_key
 from .search import _EXTRA_FIELDS, SOURCES, ZONE, catalogue, cit_search_role, columns, connect, listing, paths, text
-from .utils.domain import normalize_http_url, url_publicada
-
-_busy = threading.Lock()
+from .utils.domain import extract_domain, normalize_http_url, url_publicada
 
 
 def enabled():
@@ -32,6 +31,8 @@ def _decode_items(source, payload):
     template = listing(source, {})
     required = template.keys() - _EXTRA_FIELDS
     allowed_extra = {"fingerprint", "original_roles", "cit_text", "verified"} if source == "CIT" else set()
+    if source != "CIT":
+        allowed_extra = {"origin_url", "company_url"}
     for item in items:
         if (
             not isinstance(item, dict) or item.get("source") != source
@@ -64,8 +65,9 @@ def _decode_items(source, payload):
                 not isinstance(role, str) or not role or role != text(role) for role in roles
             ):
                 raise ValueError
-        for key in ("url", "form"):
-            item[key] = normalize_http_url(item[key])
+        for key in ("url", "form", "origin_url", "company_url"):
+            if key in item:
+                item[key] = normalize_http_url(item[key])
         for key in ("published", "detected", "until", "verified"):
             stamp = item.get(key)
             if stamp and (not isinstance(stamp, str) or datetime.fromisoformat(stamp).date().isoformat() != stamp):
@@ -142,6 +144,11 @@ def cached(path):
         return entries, states
     try:
         with closing(connect(path)) as db:
+            waits = {}
+            if db.execute("PRAGMA table_info(public_domain_wait)").fetchone():
+                waits = dict(db.execute("SELECT domain, next_attempt FROM public_domain_wait"))
+                if not db.execute("PRAGMA table_info(public_search)").fetchone():
+                    return entries, states  # First request reserved, no completed read yet.
             fields = columns(db, "public_search", "source stamp error items last_attempt status meta")
             # Decode metadata per source, including invalid UTF-8 stored as SQLite text.
             fields = fields.replace(",meta", ",CAST(meta AS BLOB) AS meta")
@@ -176,6 +183,7 @@ def cached(path):
                     "stages": meta.get("stages", {}),
                     "failed_domains": meta.get("failed_domains", []),
                     "sites": meta.get("sites", {}),
+                    "domain_waits": waits,
                     "retry_posts": [
                         url for value in meta.get("retry_posts", []) if (url := normalize_http_url(value))
                     ],
@@ -319,7 +327,7 @@ async def discover():
     return list(sites.values())
 
 
-def enrich(score, documents, today):
+def enrich(score, documents, today, *, exact_posting_urls=False):
     """Keep distinct public JobPosting identifiers for the same visible title."""
     from .matching import fold
     from .scoring.vacancies import _current, _postings
@@ -381,6 +389,8 @@ def enrich(score, documents, today):
                                 )
                             },
                         )
+                        if exact_posting_urls:
+                            details["posting_url"] = normalize_http_url(ad.get("url"))
                         if details not in matches:
                             matches.append(details)
         expanded.extend(matches or [vacancy])
@@ -547,7 +557,7 @@ async def collect_with_status(source):
     }
 
 
-def save(path, source, entries, error, *, retain=False, status=None, meta=None):
+def save(path, source, entries, error, *, retain=False, status=None, meta=None, domain_wait=None):
     fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     os.close(fd)
     with closing(sqlite3.connect(path)) as db, db:
@@ -586,7 +596,12 @@ def save(path, source, entries, error, *, retain=False, status=None, meta=None):
                     entries = merged
                 elif meta is not None and "read_urls" in meta:
                     read_urls = set(meta["read_urls"])
-                    kept_older = [item for item in older if item["url"] not in read_urls]
+                    replaced_hosts = {extract_domain(url) for url in read_urls}
+                    kept_older = [
+                        item for item in older
+                        if item["url"] not in read_urls
+                        and extract_domain(item.get("origin_url", "")) not in replaced_hosts
+                    ]
                     cached_count = len(kept_older)
                     entries = [*entries, *kept_older]
                 else:
@@ -626,6 +641,8 @@ def save(path, source, entries, error, *, retain=False, status=None, meta=None):
         stages = stored_meta.get("stages", {})
         if stages.get("sites_checked", 0) and stages.get("sites_read") == 0:
             update_stamp = False
+        if domain_wait is not None:
+            _write_domain_wait(db, *domain_wait)
         db.execute(
             """INSERT INTO public_search(source,stamp,error,items,last_attempt,status,meta) VALUES(?,?,?,?,?,?,?)
                ON CONFLICT(source) DO UPDATE SET
@@ -650,6 +667,33 @@ def save(path, source, entries, error, *, retain=False, status=None, meta=None):
 
 
 _PUBLIC_INTERVAL = timedelta(days=1)
+
+
+def _write_domain_wait(db, host, next_attempt):
+    db.execute(
+        "INSERT OR REPLACE INTO public_domain_wait(domain, next_attempt) VALUES (?, ?)",
+        (host, next_attempt.isoformat(timespec="seconds")),
+    )
+
+
+def _reserve_domain(path, host, now, prior_wait):
+    """Reserve a request before I/O so an interrupted run keeps a cooldown."""
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    os.close(fd)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS public_domain_wait("
+            "domain TEXT PRIMARY KEY, next_attempt TEXT NOT NULL)"
+        )
+        row = db.execute(
+            "SELECT next_attempt FROM public_domain_wait WHERE domain = ?", (host,)
+        ).fetchone()
+        if now < max(prior_wait, _instant(row[0] if row else None)):
+            return False
+        _write_domain_wait(db, host, now + _PUBLIC_INTERVAL)
+        return True
 
 
 def _instant(value):
@@ -684,30 +728,54 @@ def configured_origins(source):
 
 def _origin_entries(origin, html, now):
     if origin.source == "ATICMA":
-        from .aticma.directory import member_names
+        from .aticma.directory import members
 
         return [
-            listing(origin.source, {"employer": name}, url=origin.url, detected=now.isoformat())
-            for name in member_names(html)
+            dict(
+                listing(origin.source, {"employer": name}, url=profile or origin.url,
+                        detected=now.isoformat()),
+                origin_url=origin.url, company_url=company_url,
+            )
+            for name, profile, company_url in members(html)
         ]
-    from .scoring.vacancies import detect_vacancies
+    from .matching import fold
+    from .scoring.vacancies import _postings, detect_vacancies
     from .utils.html import parse_page
 
     page = parse_page(html)
-    if not page.text:
-        raise ValueError("Página sin contenido legible.")
-    documents = ((origin.url, page),)
-    score = {"evidencia": {"vacantes": [
-        asdict(ad) for ad in detect_vacancies(page, origin.url, today=now.date())
+    today = now.date()
+    postings = [ad for raw in page.json_ld for ad in _postings(raw)]
+    detected = [
+        ad for ad in detect_vacancies(page, origin.url, today=today)
         if ad.evidence == "JobPosting"
-    ]}}
-    ads = enrich(score, documents, now.date())["evidencia"]["vacantes"]
-    entries = [
-        listing(origin.source, ad, company=origin.employer, url=origin.url, detected=now.isoformat())
-        for ad in ads
     ]
-    return entries or [
-        listing(origin.source, {"employer": origin.employer}, url=origin.url, detected=now.isoformat()),
+    titles = {fold(ad.title) for ad in detected}
+    for posting in postings:
+        title = posting.get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise ValueError("Aviso incompleto.")
+        start, end = (
+            datetime.fromisoformat(stamp).date() if stamp is not None else None
+            for stamp in (posting.get("datePosted"), posting.get("validThrough"))
+        )
+        if (end is None or end >= today) and (start is None or start <= today):
+            if fold(text(title)[:160]) not in titles:
+                raise ValueError("Aviso incompleto.")
+    if not detected:
+        if postings or not origin.empty_text or origin.empty_text not in page.blocks:
+            raise ValueError("No se pudo confirmar que el listado esté vacío.")
+        return [dict(
+            listing(origin.source, {"employer": origin.employer}, url=origin.url,
+                    detected=now.isoformat()),
+            origin_url=origin.url,
+        )]
+    score = {"evidencia": {"vacantes": [asdict(ad) for ad in detected]}}
+    ads = enrich(score, ((origin.url, page),), today, exact_posting_urls=True)["evidencia"]["vacantes"]
+    return [
+        dict(listing(origin.source, dict(ad, source_url=ad.get("posting_url") or origin.url),
+                     company=origin.employer, detected=now.isoformat()),
+             origin_url=origin.url)
+        for ad in ads
     ]
 
 
@@ -730,8 +798,12 @@ async def _refresh_origins(path, source):
     previous = _site_history(path, source)
     for origin in origins:
         now = datetime.now(ZONE)
-        prior = previous.get(origin.url, {})
-        if origin.block or now < _instant(prior.get("next_attempt")):
+        host = origin.host
+        history = {
+            url: site for url, site in previous.items() if extract_domain(url) == host
+        }
+        prior = max(history.values(), key=lambda site: _instant(site.get("next_attempt")), default={})
+        if origin.block or not _reserve_domain(path, host, now, _instant(prior.get("next_attempt"))):
             continue
         try:
             html, reason, retry_until = await _read_origin(origin)
@@ -741,8 +813,19 @@ async def _refresh_origins(path, source):
         if not reason:
             try:
                 entries = _origin_entries(origin, html, now)
-            except (ValueError, AssertionError, RecursionError):
-                reason = "Cambió el formato del origen o la página está incompleta."
+                if source == "ATICMA":
+                    last_count = prior.get("member_count")
+                    if type(last_count) is not int:
+                        last_count = sum(
+                            item["source"] == source and not item["role"]
+                            and item.get("origin_url", item["url"]) == origin.url
+                            for item in cached(path)[0]
+                        )
+                    if len(entries) < last_count:
+                        raise ValueError("Directorio reducido o incompleto.")
+            except (ValueError, TypeError, AssertionError, RecursionError):
+                entries = []
+                reason = "Lectura incompleta o sin confirmación. Se conserva la última lectura válida."
         now = datetime.now(ZONE)
         success = not reason
         failures = prior.get("failures", 0)
@@ -754,26 +837,40 @@ async def _refresh_origins(path, source):
         if blocked:
             delay = max(delay, _PUBLIC_INTERVAL)
         next_attempt = max(now + delay, retry_until) if retry_until else now + delay
+        exact_prior = previous.get(origin.url, {})
         previous[origin.url] = {
             "status": "read" if success else "blocked" if blocked else "unavailable",
-            "last_success": now.isoformat(timespec="seconds") if success else prior.get("last_success", ""),
+            "last_success": now.isoformat(timespec="seconds") if success else exact_prior.get("last_success", ""),
             "last_attempt": now.isoformat(timespec="seconds"),
             "next_attempt": next_attempt.isoformat(timespec="seconds"),
             "error": reason,
             "failures": failures,
         }
-        sites = {item.url: previous[item.url] for item in origins if not item.block and item.url in previous}
-        unavailable = sum(site["status"] != "read" for site in sites.values())
+        if source == "ATICMA":
+            count = len(entries) if success else prior.get("member_count")
+            if count is not None:
+                previous[origin.url]["member_count"] = count
+        approved = {item.url for item in origins if not item.block}
+        approved_hosts = {extract_domain(url) for url in approved}
+        if success:
+            for old_url in history.keys() - {origin.url}:
+                previous.pop(old_url)
+        sites = {
+            url: site for url, site in previous.items()
+            if url in approved or extract_domain(url) in approved_hosts
+        }
+        unavailable = sum(sites.get(url, {}).get("status") != "read" for url in approved)
         error = f"Orígenes sin lectura en el último intento: {unavailable}." if unavailable else ""
         meta = {
-            "sites": sites, "read_urls": [origin.url] if success else [],
+            "sites": sites, "read_urls": [origin.url, *history] if success else [],
             "failed_count": unavailable, "fresh_count": len(entries),
         }
         # Persist each attempt before another origin can fail or the process can stop.
         # A failed origin retains its prior entries. A valid read replaces only its own.
-        status = "fresh" if not error else "partial" if unavailable < len(sites) else "error"
+        status = "fresh" if not error else "partial" if unavailable < len(approved) else "error"
         unique = {target_key(entry): entry for entry in entries}
-        save(path, source, list(unique.values()), error, retain=True, status=status, meta=meta)
+        save(path, source, list(unique.values()), error, retain=True, status=status, meta=meta,
+             domain_wait=(host, next_attempt))
 
 
 async def refresh_periodically(cit_path):
@@ -784,6 +881,25 @@ async def refresh_periodically(cit_path):
             # The manual refresh may hold the lock. Try again at the next tick.
             pass
         await asyncio.sleep(60)
+
+
+@contextmanager
+def _refresh_lock(path, protected):
+    lock = path.with_name(path.name + ".lock")
+    if lock.resolve() in protected:
+        raise ValueError("Ruta de bloqueo no válida.")
+    fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("Ruta de bloqueo no válida.")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("Ya hay una actualización en curso.") from None
+        yield
+    finally:
+        os.close(fd)
 
 
 async def refresh(only=None, *, cit_path=None, periodic=False):
@@ -798,19 +914,17 @@ async def refresh(only=None, *, cit_path=None, periodic=False):
         sources = [only]
     if not sources:
         raise ValueError("No hay fuentes públicas habilitadas para actualizar.")
-    if not _busy.acquire(blocking=False):
-        raise ValueError("Ya hay una actualización en curso.")
-    try:
-        cit, catalog, path = paths()
-        protected = {cit.resolve(), catalog.resolve()}
-        if cit_path is not None:
-            protected.add(cit_path.resolve())
-        if (
-            path.is_symlink()
-            or path.resolve() in protected
-            or (path.exists() and (not path.is_file() or path.stat().st_nlink != 1))
-        ):
-            raise ValueError("Ruta de caché no válida.")
+    cit, catalog, path = paths()
+    protected = {cit.resolve(), catalog.resolve()}
+    if cit_path is not None:
+        protected.add(cit_path.resolve())
+    if (
+        path.is_symlink()
+        or path.resolve() in protected
+        or (path.exists() and (not path.is_file() or path.stat().st_nlink != 1))
+    ):
+        raise ValueError("Ruta de caché no válida.")
+    with _refresh_lock(path, protected):
         for source in sources:
             if source != "CIT" and os.getenv(ORIGINS_FILE):
                 try:
@@ -832,5 +946,3 @@ async def refresh(only=None, *, cit_path=None, periodic=False):
                         "Falló la consulta. Se conserva la última lectura disponible."
                     )
             save(path, source, entries, error, retain=True, status=status, meta=meta)
-    finally:
-        _busy.release()

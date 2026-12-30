@@ -117,7 +117,9 @@
               {% if site.error %}· {{ site.error }}{% endif %}
               · Última lectura válida: {{ site.last_success|default('') or 'Sin registro' }}
               {% if site.last_attempt %}· Último intento: {{ site.last_attempt }}{% endif %}
-              {% if site.next_attempt %}· Próximo intento habilitado: {{ site.next_attempt }}{% endif %}
+              {% set next_attempt = st.domain_waits|default({}) %}
+              {% set next_attempt = next_attempt.get(origin.host) or site.next_attempt %}
+              {% if next_attempt %}· Próximo intento habilitado: {{ next_attempt }}{% endif %}
             {% endif %}
           </li>
         {% endfor %}

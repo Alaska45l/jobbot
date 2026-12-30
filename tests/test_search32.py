@@ -1,6 +1,9 @@
 """Search integration for CIT identities and local discards, with synthetic data."""
 
+from contextlib import closing
 from datetime import date
+import json
+import sqlite3
 
 import pytest
 
@@ -80,6 +83,38 @@ def test_cit_ocr_fragment_is_unscored_until_corrected(isolated, fragment):
     assert after["origins"] == before["origins"]
     assert after["role"] == "Peluquera a domicilio"
     assert not after["uncertain_title"] and after["score"] is not None
+
+
+@pytest.mark.parametrize("web_storage", ["catalog", "cache"])
+@pytest.mark.parametrize(("title", "needs_review"), [
+    ("Persona con experiencia", True),
+    ("Peluquera a domicilio", False),
+])
+def test_mixed_cit_title_review_is_independent_of_origin_order(isolated, web_storage, title, needs_review):
+    _, cache, tracking_db = isolated
+    cit = cit_item(title.lower(), "fp-mixed", reference="1234", evidence=title.lower())
+    web_url = "https://web.example.com/mixed"
+    vacancy = {"role": title, "reference": "1234", "published": cit["published"]}
+    search_refresh.save(cache, "CIT", [cit], "")
+    if web_storage == "catalog":
+        with closing(sqlite3.connect(paths()[1])) as db, db:
+            db.execute("CREATE TABLE empresas (nombre TEXT, origen_url TEXT, evidencia_scraping TEXT)")
+            db.execute("INSERT INTO empresas VALUES (?, ?, ?)",
+                       (cit["employer"], web_url, json.dumps({"vacantes": [vacancy]})))
+    else:
+        web = listing("Web", vacancy, company=cit["employer"], url=web_url)
+        search_refresh.save(cache, "Web", [web], "")
+
+    item, = search(today=TODAY, tracking_db=tracking_db)["items"]
+    expected_origins = [("Web", title, web_url), ("CIT", cit["role"], cit["url"])]
+    if web_storage == "cache":
+        expected_origins.reverse()
+    assert [(o["source"], o["role"], o["url"]) for o in item["origins"]] == expected_origins
+    assert item["target_id"] == cit_target_key(cit)
+    assert bool(item.get("uncertain_title")) is needs_review
+    assert item["review"] is needs_review
+    assert (item["score"] is None) is needs_review
+    assert item["role"] == ("Puesto por identificar" if needs_review else expected_origins[0][1])
 
 
 def test_cit_cache_regeneration_keeps_historical_id_and_application(isolated):

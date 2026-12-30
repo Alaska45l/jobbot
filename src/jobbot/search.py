@@ -775,7 +775,7 @@ def _review_cit(group):
         original = origin["role"]
         evidence = origin["evidence"]
         title, uncertain = review_stored_title(original, evidence)
-        if uncertain and group["role"] == original:
+        if uncertain and fold(group["role"]) == fold(original):
             group.update(role=title, review=True, uncertain_title=True)
         details = extract_details(evidence)
         origin["requirements"] = strings([*origin["requirements"], *details.requirements])

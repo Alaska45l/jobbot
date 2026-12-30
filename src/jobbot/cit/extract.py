@@ -33,6 +33,7 @@ _CONTEXT_LINE = re.compile(
 )
 _MULTIPLE = re.compile(r"\b(?:y|o|tambien|ademas)\b|[,;/&+]")
 _TITLE_TRIM = " \t.!¡¿?:-•·▪▸►✓+~=|,;»«‘’“”\"_%@£€$*#^°¬§¤©®™–—[](){}<>"
+_STANDALONE_TITLE_FRAGMENTS = frozenset({"contar con", "a domicilio"})
 _SCAN_NOISE = re.compile(r"[dilsty|@£€$*#•·✓~=_:\-,;.\s]+")
 _NOISE_EDGE_TOKEN = re.compile(r"^(?:[^\w]+|[tilsd|@£])$", re.IGNORECASE)
 _SHIFT_TITLE = re.compile(
@@ -431,6 +432,8 @@ def _is_rejected_title(canonical: str, raw: str) -> bool:
     if not canonical or not re.search(r"[a-z]", canonical):
         return True
     if _EMAIL.search(raw) or "@" in canonical or "£" in canonical:
+        return True
+    if canonical.strip(_TITLE_TRIM) in _STANDALONE_TITLE_FRAGMENTS:
         return True
     alpha_len = sum(ch.isalpha() for ch in canonical)
     if alpha_len < 3 and canonical not in _KNOWN_SHORT_ROLES:

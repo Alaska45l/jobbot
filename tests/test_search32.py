@@ -52,6 +52,34 @@ def add_notice(store, notice_id, item, *, discarded=False):
         db.execute("INSERT INTO cit_post_notices VALUES (?, ?, '')", (post_id, notice_id))
 
 
+@pytest.mark.parametrize("fragment", ["contar con", "a domicilio"])
+def test_cit_ocr_fragment_is_unscored_until_corrected(isolated, fragment):
+    store, cache, tracking_db = isolated
+    item = cit_item(fragment, "fp-fragment", evidence=fragment)
+    add_notice(store, 41, item)
+    search_refresh.save(cache, "CIT", [item], "")
+
+    before, = search(today=TODAY, source="CIT", tracking_db=tracking_db)["items"]
+    assert before["score"] is None
+    assert before["role"] == "Puesto por identificar"
+    assert before["review"] and before["uncertain_title"]
+    assert before["target_id"] == cit_target_key(item)
+    assert before["notice_id"] == 41
+    assert before["origins"][0]["role"] == fragment
+    assert before["origins"][0]["url"] == item["url"]
+
+    tracking.save_override(
+        before["target_id"], {"role": "Peluquera a domicilio"},
+        operation_id="correct-fragment", version=0, db_path=tracking_db,
+    )
+    after, = search(today=TODAY, source="CIT", tracking_db=tracking_db)["items"]
+    assert after["target_id"] == before["target_id"]
+    assert after["notice_id"] == before["notice_id"]
+    assert after["origins"] == before["origins"]
+    assert after["role"] == "Peluquera a domicilio"
+    assert not after["uncertain_title"] and after["score"] is not None
+
+
 def test_cit_cache_regeneration_keeps_historical_id_and_application(isolated):
     store, cache, tracking_db = isolated
     original = cit_item("@", "fp-budines")

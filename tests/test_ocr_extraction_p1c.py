@@ -12,8 +12,24 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 import pytest
 
-from jobbot.cit.extract import extract_details, extract_notice
+from jobbot.cit.extract import extract_details, extract_notice, review_stored_title
 from jobbot.cit.ocr import Line, check_ocr, read_image
+
+
+@pytest.mark.parametrize("fragment", ["contar con", "a domicilio"])
+def test_stored_ocr_fragment_requires_title_review(fragment):
+    assert review_stored_title(fragment, fragment) == ("Puesto por identificar", True)
+    evidence = f"Puesto: {fragment}"
+    assert review_stored_title(fragment, evidence) == ("Puesto por identificar", True)
+    assert not extract_notice((Line(evidence, 95.0),)).role
+
+
+def test_home_service_phrase_keeps_complete_occupation():
+    title = "Peluquera a domicilio"
+    evidence = f"Puesto: {title}"
+    assert review_stored_title(title, evidence) == (title, False)
+    assert review_stored_title("a domicilio", evidence) == (title, True)
+    assert extract_notice((Line(evidence, 95.0),)).role == title
 
 
 def _ocr_ready() -> bool:

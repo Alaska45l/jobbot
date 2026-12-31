@@ -214,6 +214,33 @@ def read_tracking_target_snapshot(target_id: str) -> dict:
         return {"tracking": json.loads(row[0]), "history": _read_history(conn, target_id)}
 
 
+def read_tracking_page(*, limit: int, after: str | None = None) -> dict:
+    """Read a bounded page in target_id order with an exclusive cursor."""
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError("El límite de seguimiento debe ser un entero entre 1 y 100.")
+    if after is not None and not isinstance(after, str):
+        raise ValueError("El cursor de seguimiento debe ser texto.")
+
+    with _reader(None, table="jobbot_tracking", snapshot=True) as conn:
+        if conn is None:
+            return {"tracking": [], "next_cursor": None}
+        if after is None:
+            rows = conn.execute(
+                "SELECT target_id, data FROM jobbot_tracking ORDER BY target_id LIMIT ?",
+                (limit + 1,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """SELECT target_id, data FROM jobbot_tracking
+                   WHERE target_id > ? ORDER BY target_id LIMIT ?""",
+                (after, limit + 1),
+            ).fetchall()
+        return {
+            "tracking": [json.loads(row[1]) for row in rows[:limit]],
+            "next_cursor": rows[limit - 1][0] if len(rows) > limit else None,
+        }
+
+
 def _text(value, limit: int) -> str:
     if not isinstance(value, str) or len(value) > limit or any(
         not (char.isprintable() or char in "\n\t") for char in value

@@ -23,3 +23,11 @@ def read_workspace_tracking_target(*, root: Path, workspace_id: str, target_id: 
     _require_target(target_id)
     with workspace_paths(root, workspace_id):
         return tracking.read_tracking_target_snapshot(target_id)
+
+
+def read_workspace_tracking_page(
+    *, root: Path, workspace_id: str, limit: int, after: str | None = None,
+) -> dict:
+    """Read a page and return its next cursor, or None at the end."""
+    with workspace_paths(root, workspace_id):
+        return tracking.read_tracking_page(limit=limit, after=after)

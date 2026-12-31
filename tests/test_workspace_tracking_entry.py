@@ -244,3 +244,78 @@ def test_workspace_target_isolates_concurrent_reads(tmp_path, personal_catalog, 
             assert result["tracking"] == records[name]
             assert [event["state"] for event in result["history"]] == [records[name]["state"]]
     assert not personal_catalog.exists()
+
+
+def read_workspace_page(**kwargs):
+    from jobbot.workspace_tracking import read_workspace_tracking_page
+
+    return read_workspace_tracking_page(**kwargs)
+
+
+def test_workspace_page_uses_exclusive_key_cursor_and_reports_end(tmp_path):
+    seed(tmp_path, "Espacio", "Batán", "guardada")
+    with workspace_paths(tmp_path, "Espacio"):
+        tracking.save_tracking("vac-d'abril", {"operation_id": "literal"})
+        expected = tracking.list_tracking()
+
+    query = {"root": tmp_path, "workspace_id": "Espacio"}
+    first = read_workspace_page(**query, limit=2)
+    assert first == {"tracking": expected[:2], "next_cursor": "vac-d'abril"}
+    last = read_workspace_page(**query, limit=1, after=first["next_cursor"])
+    assert last == {"tracking": expected[2:], "next_cursor": None}
+    assert read_workspace_page(**query, limit=100, after=TARGET) == {
+        "tracking": [], "next_cursor": None,
+    }
+
+
+def test_workspace_page_leaves_lookahead_and_unrelated_data_undecoded(tmp_path):
+    _, first, _ = seed(tmp_path, "Espacio", "Batán", "guardada")
+    catalog = tmp_path / "Espacio" / "jobbot.db"
+    with closing(sqlite3.connect(catalog)) as conn, conn:
+        conn.execute("UPDATE jobbot_profile SET data='invalid'")
+        conn.execute("UPDATE jobbot_tracking_history SET snapshot='invalid'")
+        conn.execute("UPDATE jobbot_tracking SET data='invalid' WHERE target_id=?", (TARGET,))
+
+    assert read_workspace_page(root=tmp_path, workspace_id="Espacio", limit=1) == {
+        "tracking": [first], "next_cursor": first["target_id"],
+    }
+
+
+def test_workspace_page_validates_limit_and_handles_missing_catalog(tmp_path, personal_catalog):
+    empty = tmp_path / "Vacio"
+    empty.mkdir()
+    query = {"root": tmp_path, "workspace_id": "Vacio"}
+    for invalid in (0, -1, 101, True, 1.0, "1", None):
+        with pytest.raises(ValueError, match="límite"):
+            read_workspace_page(**query, limit=invalid)
+    with pytest.raises(ValueError, match="cursor"):
+        read_workspace_page(**query, limit=1, after=0)
+    for limit in (1, 100):
+        assert read_workspace_page(**query, limit=limit) == {"tracking": [], "next_cursor": None}
+    assert not list(empty.iterdir())
+    assert not personal_catalog.exists()
+
+
+def test_workspace_page_isolates_concurrent_reads(tmp_path, personal_catalog, monkeypatch):
+    records = {
+        "Norte": seed(tmp_path, "Norte", "Batán", "guardada")[2],
+        "Sur": seed(tmp_path, "Sur", "Miramar", "revisada")[2],
+    }
+    barrier = Barrier(2, timeout=5)
+    connect = search.connect
+
+    def concurrent_connect(path):
+        barrier.wait()
+        return connect(path)
+
+    monkeypatch.setattr(search, "connect", concurrent_connect)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = {
+            name: executor.submit(
+                read_workspace_page, root=tmp_path, workspace_id=name, limit=1, after="otra-vacante",
+            )
+            for name in records
+        }
+        for name, future in futures.items():
+            assert future.result() == {"tracking": [records[name]], "next_cursor": None}
+    assert not personal_catalog.exists()

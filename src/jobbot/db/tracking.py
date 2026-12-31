@@ -231,6 +231,15 @@ def read_tracking_state(target_id: str) -> str | None:
 
 def read_tracking_page(*, limit: int, after: str | None = None) -> dict:
     """Read a bounded page in target_id order with an exclusive cursor."""
+    return _read_tracking_page(limit=limit, after=after, states_only=False)
+
+
+def read_tracking_states_page(*, limit: int, after: str | None = None) -> dict:
+    """Read a bounded page containing only target identifiers and states."""
+    return _read_tracking_page(limit=limit, after=after, states_only=True)
+
+
+def _read_tracking_page(*, limit: int, after: str | None, states_only: bool) -> dict:
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("El límite de seguimiento debe ser un entero entre 1 y 100.")
     if after is not None and not isinstance(after, str):
@@ -239,19 +248,21 @@ def read_tracking_page(*, limit: int, after: str | None = None) -> dict:
     with _reader(None, table="jobbot_tracking", snapshot=True) as conn:
         if conn is None:
             return {"tracking": [], "next_cursor": None}
-        if after is None:
-            rows = conn.execute(
-                "SELECT target_id, data FROM jobbot_tracking ORDER BY target_id LIMIT ?",
-                (limit + 1,),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                """SELECT target_id, data FROM jobbot_tracking
-                   WHERE target_id > ? ORDER BY target_id LIMIT ?""",
-                (after, limit + 1),
-            ).fetchall()
+        projection = "json_extract(data, '$.state')" if states_only else "data"
+        where = "" if after is None else "WHERE target_id > ?"
+        params = (limit + 1,) if after is None else (after, limit + 1)
+        rows = conn.execute(
+            f"SELECT target_id, {projection} FROM jobbot_tracking {where} ORDER BY target_id LIMIT ?",
+            params,
+        ).fetchall()
+        page = rows[:limit]
+        records = (
+            [{"target_id": target_id, "state": state} for target_id, state in page]
+            if states_only
+            else [json.loads(data) for _, data in page]
+        )
         return {
-            "tracking": [json.loads(row[1]) for row in rows[:limit]],
+            "tracking": records,
             "next_cursor": rows[limit - 1][0] if len(rows) > limit else None,
         }
 

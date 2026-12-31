@@ -14,6 +14,7 @@ from .workspace_tracking import (
     read_workspace_tracking_history_page,
     read_workspace_tracking_page,
     read_workspace_tracking_state,
+    read_workspace_tracking_states_page,
 )
 
 
@@ -48,6 +49,15 @@ class WorkspaceHistoryAccess:
         """Read a tracking page after checking workspace membership."""
         self._require_workspace(workspace_id)
         return read_workspace_tracking_page(
+            root=self._root, workspace_id=workspace_id, limit=limit, after=after,
+        )
+
+    def read_tracking_states_page(
+        self, *, workspace_id: str, limit: int, after: str | None = None,
+    ) -> dict:
+        """Read only target identifiers and states after checking membership."""
+        self._require_workspace(workspace_id)
+        return read_workspace_tracking_states_page(
             root=self._root, workspace_id=workspace_id, limit=limit, after=after,
         )
 

@@ -40,6 +40,14 @@ def read_workspace_tracking_page(
         return tracking.read_tracking_page(limit=limit, after=after)
 
 
+def read_workspace_tracking_states_page(
+    *, root: Path, workspace_id: str, limit: int, after: str | None = None,
+) -> dict:
+    """Read a page of target identifiers and states in a trusted workspace."""
+    with workspace_paths(root, workspace_id):
+        return tracking.read_tracking_states_page(limit=limit, after=after)
+
+
 def read_workspace_tracking_history_page(
     *, root: Path, workspace_id: str, target_id: str, limit: int, after: int | None = None,
 ) -> dict:

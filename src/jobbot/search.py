@@ -107,22 +107,37 @@ def experience_months(value, requirements, evidence):
 
 
 def explicit_expiration(evidence):
+    date_pattern = r"(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{4})"
+    if not isinstance(evidence, str):
+        return ""
+    evidence = "\n".join(fold(text(line)) for line in evidence.splitlines())[:4000]
     dates = set()
-    for stamp in re.findall(
-        r"\b(?:vence|vigente hasta|postulaciones hasta)\s*[: ]\s*"
-        r"(\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{4})\b",
-        fold(evidence),
+    # Bare closing labels must start a clause or name the vacancy as their subject.
+    closing_label = (
+        r"(?:(?:^|(?<=[.!?;,\n]))\s*|\b(?:aviso|oferta|vacante|convocatoria)\s+)"
+        r"(?:vence|vigente hasta)|\bpostulaciones hasta"
+    )
+    for match in re.finditer(
+        rf"(?:{closing_label})(?:\s*:\s*|\s+)(?:el\s+)?(?P<date>{date_pattern})\b"
+        rf"(?P<alternative>\s*(?:(?:o|y|a|al)\s+|[-–—/]\s*)(?:el\s+)?{date_pattern}\b)?",
+        evidence,
     ):
+        if match["alternative"]:
+            return ""
+        stamp = match["date"]
         if "/" in stamp:
             day_part, month, year = map(int, stamp.split("/"))
             stamp = f"{year:04}-{month:02}-{day_part:02}"
-        if normalized := day(stamp):
-            dates.add(normalized)
+        normalized = day(stamp)
+        if not normalized:
+            return ""
+        dates.add(normalized)
     return next(iter(dates)) if len(dates) == 1 else ""
 
 
 def listing(source, data, *, company="", city="", detected="", url=""):
-    evidence = text(data.get("text") or data.get("evidence") or data.get("evidencia"))
+    raw_evidence = data.get("text") or data.get("evidence") or data.get("evidencia")
+    evidence = text(raw_evidence)
     reference = text(data.get("reference") or data.get("referencia") or data.get("ref"))
     if not reference:
         hit = re.search(
@@ -194,7 +209,7 @@ def listing(source, data, *, company="", city="", detected="", url=""):
         "detected": day(data.get("discovered") or detected),
         "until": day(
             data.get("validThrough") or data.get("vence") or data.get("expires")
-        ) or explicit_expiration(evidence),
+        ) or explicit_expiration(raw_evidence),
         "status": fold(text(data.get("estado") or data.get("status"))),
     }
 
@@ -946,8 +961,9 @@ def _search_impl(
     extra, states = cached(cache)
     for item in extra:
         if item["source"] == "CIT":
-            # CIT has no structured shift, so cached values can be derived again.
+            # CIT has no structured shift or deadline. Reparse cached evidence.
             item["shift"] = schedule(item["evidence"])
+            item["until"] = explicit_expiration(item.get("cit_text") or item["evidence"])
     selected = enabled()
     if states.get("Actualización"):
         source_warnings.append("No se pudo leer la caché local de fuentes.")

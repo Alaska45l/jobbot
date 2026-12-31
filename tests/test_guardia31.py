@@ -66,3 +66,66 @@ def test_jb014_shift_filter_and_affinity(stores, evidence, shift, affinity, cach
 )
 def test_jb014_preserves_explicit_schedules(data, expected):
     assert listing("CIT", data)["shift"] == expected
+
+
+@pytest.mark.parametrize("cached", [False, True], ids=["base-cit", "cache-cit"])
+@pytest.mark.parametrize(
+    ("evidence", "deadline"),
+    [
+        ("Vence el 27/12/2026", date(2026, 12, 27)),
+        ("Enviar CV\nVence el 27/12/2026", date(2026, 12, 27)),
+        ("Postulaciones hasta el 20/12/2026", date(2026, 12, 20)),
+    ],
+)
+def test_jb015_hide_expired_keeps_deadline_day(stores, evidence, deadline, cached):
+    cit, cache = stores
+    if cached:
+        item = listing("CIT", {"role": "Cajera", "employer": "Comercio ficticio", "text": evidence})
+        item["until"] = ""  # Caché previa al reconocimiento de «el».
+        item["cit_text"] = evidence
+        save(cache, "CIT", [item], "")
+    else:
+        add_cit(cit, evidence)
+
+    item, = search(city="", today=deadline, hide_expired=True)["items"]
+    assert item["until"] == deadline.isoformat()
+    assert item["status"] == "Vigente"
+    next_day = date.fromordinal(deadline.toordinal() + 1)
+    item, = search(city="", today=next_day)["items"]
+    assert item["status"] == "Vencida"
+    assert search(city="", today=next_day, hide_expired=True)["items"] == []
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        "Vence el 31/02/2026.",
+        "Vence el 27/12/2026. Postulaciones hasta el 20/12/2026.",
+        "Vence 27/12/2026. Postulaciones hasta 31/02/2026.",
+        "Vence el 27/12/2026 o el 28/12/2026.",
+        "Se publicó el 25/12/2026. Entrevistas el 27/12/2026.",
+        "No vence el 27/12/2026.",
+        "El certificado de manipulación vence el 27/12/2026.",
+    ],
+)
+def test_jb015_leaves_invalid_conflicting_or_unrelated_dates_unknown(stores, evidence):
+    cit, _ = stores
+    add_cit(cit, evidence)
+    item, = search(city="", today=date(2026, 12, 31), hide_expired=True)["items"]
+    assert item["until"] == ""
+    assert item["status"] == "Sin confirmar"
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        ({"text": "Vence: 7/1/2027"}, "2027-01-07"),
+        ({"text": "Vence el\n7/1/2027"}, "2027-01-07"),
+        ({"text": "La oferta vence el 7/1/2027."}, "2027-01-07"),
+        ({"text": "Vigente hasta: el 2027-01-07"}, "2027-01-07"),
+        ({"text": "Vence el 7/1/2027. Postulaciones hasta 2027-01-07."}, "2027-01-07"),
+        ({"text": "Vence el 7/1/2027", "validThrough": "2027-01-06"}, "2027-01-06"),
+    ],
+)
+def test_jb015_preserves_explicit_dates(data, expected):
+    assert listing("Web", data)["until"] == expected

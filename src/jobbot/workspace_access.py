@@ -21,6 +21,10 @@ from .workspace_tracking import (
 )
 
 
+def _is_valid_workspace_id(workspace_id: object) -> bool:
+    return isinstance(workspace_id, str) and _WORKSPACE_ID.fullmatch(workspace_id) is not None
+
+
 class WorkspaceHistoryAccess:
     """Apply one workspace membership policy to tracking reads."""
 
@@ -44,11 +48,11 @@ class WorkspaceHistoryAccess:
         return sorted(
             workspace_id
             for workspace_id in self._allowed_workspaces()
-            if isinstance(workspace_id, str) and _WORKSPACE_ID.fullmatch(workspace_id)
+            if _is_valid_workspace_id(workspace_id)
         )
 
     def _require_workspace(self, workspace_id: str) -> None:
-        if not isinstance(workspace_id, str) or workspace_id not in self._allowed_workspaces():
+        if not _is_valid_workspace_id(workspace_id) or workspace_id not in self._allowed_workspaces():
             raise PermissionError("Acceso al espacio denegado.")
 
     def read_tracking_state(self, *, workspace_id: str, target_id: str) -> str | None:

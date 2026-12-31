@@ -329,3 +329,24 @@ def test_workspace_selection_refreshes_and_denies_previous_choice(selection_root
 
     with pytest.raises(PermissionError, match="^Acceso al espacio denegado\\.$"):
         access.read_tracking_state(workspace_id=selected, target_id=TARGET)
+
+
+@pytest.mark.parametrize(("method", "kwargs"), [
+    ("read_history_page", {"target_id": TARGET, "limit": 1}),
+    ("read_tracking_page", {"limit": 1}),
+    ("read_tracking_states_page", {"limit": 1}),
+    ("read_tracking_state", {"target_id": TARGET}),
+])
+def test_workspace_access_denies_malformed_membership_before_storage(selection_root, method, kwargs):
+    invalid_ids = ("Norte-*", "_Norte", "Norte\n", "A" * 65, "", 42)
+    access = WorkspaceHistoryAccess(
+        root=selection_root, principal_id="operadora",
+        memberships={"operadora": frozenset(("Norte", *invalid_ids))},
+    )
+    assert access.list_workspace_ids() == ["Norte"]
+
+    read = getattr(access, method)
+    for workspace_id in invalid_ids:
+        with pytest.raises(PermissionError) as denial:
+            read(workspace_id=workspace_id, **kwargs)
+        assert denial.value.args == ("Acceso al espacio denegado.",)

@@ -17,7 +17,7 @@ from .scraper.public_origins import ENV as ORIGINS_FILE, load_origins, read_page
 from .matching import retain_cit_entries, target_key
 from .search import _EXTRA_FIELDS, SOURCES, ZONE, catalogue, cit_search_role, columns, connect, listing, paths, text
 from .utils.domain import extract_domain, normalize_http_url, url_publicada
-from .utils.html import _PageParser
+from .utils.html import _PageParser, parse_page
 
 
 def enabled():
@@ -403,6 +403,11 @@ def enrich(score, documents, today, *, exact_posting_urls=False):
                                 )
                             },
                         )
+                        description = ad.get("description")
+                        if isinstance(description, str):
+                            description_text = "\n".join(parse_page(description).blocks)
+                            if description_text:
+                                details["text"] = description_text
                         if exact_posting_urls:
                             details["posting_url"] = normalize_http_url(ad.get("url"))
                         if details not in matches:
@@ -517,8 +522,6 @@ async def collect_with_status(source):
                 pages = await obtener_sitio(site)
                 if pages.estado != "ok" or not pages.paginas:
                     raise RuntimeError("Sitio no disponible")
-                from .utils.html import parse_page
-
                 documents = tuple(
                     (url_publicada(url), parse_page(html)) for url, html in pages.paginas
                 )

@@ -63,3 +63,40 @@ def test_workspace_access_denies_before_path_or_storage(
     with pytest.raises(PermissionError) as denial:
         access.read_history_page(workspace_id=workspace_id, target_id=TARGET, limit=1)
     assert denial.value.args == ("Acceso al espacio denegado.",)
+
+
+def test_workspace_access_reads_authorized_tracking_pages(workspace_catalogs):
+    with workspace_paths(workspace_catalogs, "Norte"):
+        second = tracking.save_tracking("segundo-propio", {"operation_id": "crear-segundo"})
+    with workspace_paths(workspace_catalogs, "Norte-2"):
+        tracking.save_tracking("otro-espacio", {"operation_id": "crear-ajeno"})
+
+    access = WorkspaceHistoryAccess(
+        root=workspace_catalogs, principal_id="operadora", memberships={"operadora": frozenset({"Norte"})},
+    )
+    first = access.read_tracking_page(workspace_id="Norte", limit=1)
+    assert [(record["target_id"], record["state"]) for record in first["tracking"]] == [
+        (TARGET, "guardada"),
+    ]
+    assert first["next_cursor"] == TARGET
+    last = access.read_tracking_page(workspace_id="Norte", limit=1, after=first["next_cursor"])
+    assert last == {"tracking": [second], "next_cursor": None}
+
+
+@pytest.mark.parametrize("workspace_id", ["Norte-2", "Norte-Ausente"])
+def test_workspace_access_denies_tracking_before_path_or_storage(
+    workspace_catalogs, monkeypatch, workspace_id,
+):
+    def unexpected_access(*args, **kwargs):
+        pytest.fail("Una solicitud denegada no debe resolver rutas ni abrir SQLite.")
+
+    monkeypatch.setattr(workspace_tracking, "workspace_paths", unexpected_access)
+    monkeypatch.setattr(sqlite3, "connect", unexpected_access)
+    access = WorkspaceHistoryAccess(
+        root=workspace_catalogs,
+        principal_id="operadora",
+        memberships={"operadora": frozenset({"Norte", "Norte-*"})},
+    )
+    with pytest.raises(PermissionError) as denial:
+        access.read_tracking_page(workspace_id=workspace_id, limit=1)
+    assert denial.value.args == ("Acceso al espacio denegado.",)

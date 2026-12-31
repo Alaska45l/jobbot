@@ -100,3 +100,65 @@ def test_workspace_access_denies_tracking_before_path_or_storage(
     with pytest.raises(PermissionError) as denial:
         access.read_tracking_page(workspace_id=workspace_id, limit=1)
     assert denial.value.args == ("Acceso al espacio denegado.",)
+
+
+def test_workspace_access_reads_only_current_state(workspace_catalogs, monkeypatch):
+    catalog = workspace_catalogs / "Norte" / "jobbot.db"
+    with workspace_paths(workspace_catalogs, "Norte"):
+        tracking.save_tracking(TARGET, {
+            "operation_id": "cambiar-estado", "version": 2, "state": "archivada",
+        })
+        tracking.save_tracking("otro-objetivo", {"operation_id": "crear-otro"})
+    with sqlite3.connect(catalog) as conn:
+        conn.execute("UPDATE jobbot_tracking_history SET snapshot='ilegible'")
+        conn.execute("UPDATE jobbot_tracking SET data='ilegible' WHERE target_id=?", ("otro-objetivo",))
+
+    connect = sqlite3.connect
+
+    def authorize(action, table, *_):
+        if action == sqlite3.SQLITE_READ and table in {"jobbot_profile", "jobbot_tracking_history"}:
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    def restricted_connection(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        conn.set_authorizer(authorize)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", restricted_connection)
+    access = WorkspaceHistoryAccess(
+        root=workspace_catalogs, principal_id="operadora",
+        memberships={"operadora": frozenset({"Norte", "Norte-2"})},
+    )
+    assert access.read_tracking_state(workspace_id="Norte", target_id=TARGET) == "archivada"
+    assert access.read_tracking_state(workspace_id="Norte-2", target_id=TARGET) == "revisada"
+    assert access.read_tracking_state(workspace_id="Norte", target_id="ausente") is None
+
+
+def test_workspace_access_reads_missing_state_without_creating_catalog(tmp_path):
+    workspace = tmp_path / "Vacio"
+    workspace.mkdir()
+    access = WorkspaceHistoryAccess(
+        root=tmp_path, principal_id="operadora", memberships={"operadora": frozenset({"Vacio"})},
+    )
+    assert access.read_tracking_state(workspace_id="Vacio", target_id=TARGET) is None
+    assert list(workspace.iterdir()) == []
+
+
+@pytest.mark.parametrize("workspace_id", ["Norte-2", "Norte-Ausente"])
+def test_workspace_access_denies_state_before_path_or_storage(
+    workspace_catalogs, monkeypatch, workspace_id,
+):
+    def unexpected_access(*args, **kwargs):
+        pytest.fail("Una solicitud denegada no debe resolver rutas ni abrir SQLite.")
+
+    monkeypatch.setattr(workspace_tracking, "workspace_paths", unexpected_access)
+    monkeypatch.setattr(sqlite3, "connect", unexpected_access)
+    access = WorkspaceHistoryAccess(
+        root=workspace_catalogs,
+        principal_id="operadora",
+        memberships={"operadora": frozenset({"Norte"})},
+    )
+    with pytest.raises(PermissionError) as denial:
+        access.read_tracking_state(workspace_id=workspace_id, target_id=TARGET)
+    assert denial.value.args == ("Acceso al espacio denegado.",)

@@ -1,4 +1,4 @@
-"""Experimental authorization for paginated tracking and history.
+"""Experimental authorization for workspace tracking reads.
 
 Trusted application code constructs a reader with a local root, an already
 established principal and an exact principal-to-workspace membership map.
@@ -10,11 +10,15 @@ not authenticate callers or protect direct calls to internal storage APIs.
 from collections.abc import Mapping
 from pathlib import Path
 
-from .workspace_tracking import read_workspace_tracking_history_page, read_workspace_tracking_page
+from .workspace_tracking import (
+    read_workspace_tracking_history_page,
+    read_workspace_tracking_page,
+    read_workspace_tracking_state,
+)
 
 
 class WorkspaceHistoryAccess:
-    """Apply one workspace membership policy to both paginated reads."""
+    """Apply one workspace membership policy to tracking reads."""
 
     def __init__(
         self,
@@ -30,6 +34,13 @@ class WorkspaceHistoryAccess:
     def _require_workspace(self, workspace_id: str) -> None:
         if not isinstance(workspace_id, str) or workspace_id not in self._allowed_workspaces:
             raise PermissionError("Acceso al espacio denegado.")
+
+    def read_tracking_state(self, *, workspace_id: str, target_id: str) -> str | None:
+        """Read the target's current state after checking workspace membership."""
+        self._require_workspace(workspace_id)
+        return read_workspace_tracking_state(
+            root=self._root, workspace_id=workspace_id, target_id=target_id,
+        )
 
     def read_tracking_page(
         self, *, workspace_id: str, limit: int, after: str | None = None,

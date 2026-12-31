@@ -25,6 +25,13 @@ def read_workspace_tracking_target(*, root: Path, workspace_id: str, target_id: 
         return tracking.read_tracking_target_snapshot(target_id)
 
 
+def read_workspace_tracking_state(*, root: Path, workspace_id: str, target_id: str) -> str | None:
+    """Read the current state of one target in a trusted workspace."""
+    _require_target(target_id)
+    with workspace_paths(root, workspace_id):
+        return tracking.read_tracking_state(target_id)
+
+
 def read_workspace_tracking_page(
     *, root: Path, workspace_id: str, limit: int, after: str | None = None,
 ) -> dict:

@@ -217,6 +217,18 @@ def read_tracking_target_snapshot(target_id: str) -> dict:
         return {"tracking": json.loads(row[0]), "history": _read_history(conn, target_id)}
 
 
+def read_tracking_state(target_id: str) -> str | None:
+    """Read only the current state of one target."""
+    with _reader(None, table="jobbot_tracking", snapshot=True) as conn:
+        if conn is None:
+            return None
+        row = conn.execute(
+            "SELECT json_extract(data, '$.state') FROM jobbot_tracking WHERE target_id=?",
+            (target_id,),
+        ).fetchone()
+        return row[0] if row is not None else None
+
+
 def read_tracking_page(*, limit: int, after: str | None = None) -> dict:
     """Read a bounded page in target_id order with an exclusive cursor."""
     if type(limit) is not int or not 1 <= limit <= 100:

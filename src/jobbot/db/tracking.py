@@ -87,10 +87,15 @@ def init_tracking(conn: sqlite3.Connection) -> None:
 
 
 def _path(db_path: Path | None) -> Path:
+    from ..search import _WORKSPACE_PATHS, paths
+
+    if (scoped := _WORKSPACE_PATHS.get()) is not None:
+        catalog = scoped[1]
+        if db_path is not None and Path(db_path) != catalog:
+            raise ValueError("La ruta de seguimiento debe pertenecer al espacio activo.")
+        return catalog
     if db_path is not None:
         return db_path
-    from ..search import paths
-
     return paths()[1]
 
 

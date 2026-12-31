@@ -28,7 +28,8 @@ def copiar(origen, destino):
 
 
 ORIGINS = "JOBBOT_PUBLIC_ORIGINS_FILE"
-FUENTES = ("JOBBOT_SEARCH_SOURCES", "ATICMA_FILE", "JOBBOT_WEB_SITES", ORIGINS)
+PERIODIC = "JOBBOT_PUBLIC_ORIGINS_PERIODIC"
+FUENTES = ("JOBBOT_SEARCH_SOURCES", "ATICMA_FILE", "JOBBOT_WEB_SITES", ORIGINS, PERIODIC)
 
 
 def configurar_fuentes():
@@ -44,11 +45,25 @@ def configurar_fuentes():
             if key in {"ATICMA_FILE", ORIGINS} and value:
                 value = str(folder / Path(value).expanduser())
             os.environ[key] = value
+    local_verification = False
+    if ORIGINS not in os.environ:
+        try:
+            with (HOME / "verificar-origenes").open("rb") as option:
+                local_verification = option.read(4) in {b"1", b"1\n", b"1\r\n"}
+        except FileNotFoundError:
+            pass
+        if local_verification:
+            os.environ[ORIGINS] = str(HOME / "origenes-jb003.json")
+
     selected = os.environ.get("JOBBOT_SEARCH_SOURCES")
     allowed = None if selected is None else {s.strip().lower() for s in selected.split(",")}
     sources = ["cit"]
     # El catálogo personal sólo consulta la lista explícita, sin ampliar sitios.
     os.environ["JOBBOT_WEB_DISCOVERY"] = "0"
+    if local_verification:
+        # El cotejo periódico lee las entradas verify sin habilitar fuentes de importación.
+        os.environ["JOBBOT_SEARCH_SOURCES"] = "cit"
+        return
     if os.getenv(ORIGINS):
         from jobbot.scraper.public_origins import load_origins
 
@@ -69,6 +84,7 @@ def configurar_fuentes():
 def configurar():
     from dotenv import dotenv_values
     configurar_fuentes()
+    periodic = bool(os.getenv(ORIGINS)) and os.getenv(PERIODIC, "1") == "1"
     config = dotenv_values(SOURCE / ".env", interpolate=False)
     for key in ("SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SENDER_NAME", "GITHUB_USER"):
         if config.get(key):
@@ -82,7 +98,7 @@ def configurar():
         JOBBOT_CANDIDATE_FILE=str(SOURCE / ".jobbot/candidato.json"),
         JOBBOT_CANDIDATE_PHOTO=str(SOURCE / "cvs/perfil.webp"),
         JOBBOT_MANUAL_SINGLE_ATTEMPT="1",
-        JOBBOT_PUBLIC_ORIGINS_PERIODIC="1" if os.getenv(ORIGINS) else "0",
+        JOBBOT_PUBLIC_ORIGINS_PERIODIC="1" if periodic else "0",
     )
 
 

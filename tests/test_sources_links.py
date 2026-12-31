@@ -152,3 +152,101 @@ def test_personal_sources(tmp_path, monkeypatch):
     monkeypatch.setenv("JOBBOT_SEARCH_SOURCES", "cit")
     setup()
     assert os.environ["JOBBOT_SEARCH_SOURCES"] == "cit"
+
+
+@pytest.mark.parametrize(
+    "option, env_origin, dotenv_origin, periodic, expected_origin, expected_periodic",
+    [
+        pytest.param(None, None, None, None, None, "0", id="json-solo"),
+        pytest.param("0", None, None, None, None, "0", id="opcion-apagada"),
+        pytest.param("1", None, None, None, "local", "1", id="cotejo-local"),
+        pytest.param("1", "", "explicit", None, "", "0", id="entorno-vacio"),
+        pytest.param("1", "explicit", "", None, "explicit", "1", id="entorno-prevalece"),
+        pytest.param("1", None, "explicit", None, "explicit", "1", id="dotenv-prevalece"),
+        pytest.param("1", None, "", None, "", "0", id="dotenv-vacio"),
+        pytest.param("1", None, None, "0", "local", "0", id="periodicidad-apagada"),
+    ],
+)
+def test_personal_sources_cold_start(
+    tmp_path, monkeypatch, option, env_origin, dotenv_origin, periodic, expected_origin, expected_periodic,
+):
+    import asyncio
+    import json
+    import os
+    import runpy
+    import subprocess
+    import sys
+    from pathlib import Path
+    from unittest.mock import AsyncMock, Mock
+
+    launcher = Path(__file__).resolve().parents[1] / "iniciar-personal.py"
+    home = tmp_path / ".jobbot" / "personal"
+    live = home / "activa"
+    live.mkdir(parents=True)
+    explicit = tmp_path / "explicit.json"
+    approved = {"source": "Web", "url": "https://importar.example", "evidence": "https://importar.example",
+                "approved": True}
+    explicit.write_text(json.dumps([approved]))
+    local = home / "origenes-jb003.json"
+    local.write_text(json.dumps([
+        {"source": "Web", "url": "https://cotejo.example", "evidence": "https://cotejo.example",
+         "blocked": "Importación bloqueada", "verify": True},
+        approved,
+    ]))
+    if option is not None:
+        (home / "verificar-origenes").write_text(option + "\n")
+    origin_key = "JOBBOT_PUBLIC_ORIGINS_FILE"
+    periodic_key = "JOBBOT_PUBLIC_ORIGINS_PERIODIC"
+    values = {"local": str(local), "explicit": str(explicit), "": "", None: None}
+    if dotenv_origin is not None:
+        relative = explicit.name if dotenv_origin else ""
+        (tmp_path / ".env").write_text(f"{origin_key}={relative}\n")
+
+    parent_env = {"PYTHON_DOTENV_DISABLED": "1", "JOBBOT_SEARCH_SOURCES": "Web,ATICMA"}
+    if env_origin is not None:
+        parent_env[origin_key] = values[env_origin]
+    if periodic is not None:
+        parent_env[periodic_key] = periodic
+    monkeypatch.setattr(os, "environ", parent_env)
+    monkeypatch.setattr(os, "umask", Mock())
+    monkeypatch.chdir(tmp_path)
+    launch = Mock(return_value=0)
+    monkeypatch.setattr(subprocess, "call", launch)
+    monkeypatch.setattr(sys, "argv", [str(launcher), "--iniciar"])
+    main = runpy.run_path(str(launcher))["main"]
+    main.__globals__["ROOT"] = tmp_path
+    assert main() == 0
+    command = launch.call_args.args[0]
+    assert command[0] == "systemd-run"
+    assert command[-1] == "--servir"
+
+    # La unidad nueva recibe sólo las variables que le pasa el lanzador.
+    child_env = {"PYTHON_DOTENV_DISABLED": "1"}
+    for arg in command:
+        if arg.startswith("--setenv="):
+            key = arg.removeprefix("--setenv=")
+            child_env[key] = parent_env[key]
+    monkeypatch.setattr(os, "environ", child_env)
+    monkeypatch.setattr(sys, "argv", [str(launcher), command[-1]])
+    execv = Mock()
+    monkeypatch.setattr(os, "execv", execv)
+    with sqlite3.connect(live / "jobbot.db"):
+        pass
+    Store(live / "jobbot-cit.db").init()
+    main = runpy.run_path(str(launcher))["main"]
+    main.__globals__.update(ROOT=tmp_path, SOURCE=tmp_path / "upstream", HOME=home, LIVE=live)
+    main()
+    execv.assert_called_once()
+    assert child_env.get(origin_key) == values[expected_origin]
+    assert child_env[periodic_key] == expected_periodic
+    assert search_refresh.enabled() == (["CIT", "Web"] if expected_origin == "explicit" else ["CIT"])
+    if expected_origin == "local" and expected_periodic == "1":
+        verify = AsyncMock()
+        import_origins = AsyncMock()
+        monkeypatch.setattr(search_refresh, "_verify_links", verify)
+        monkeypatch.setattr(search_refresh, "_refresh_origins", import_origins)
+        asyncio.run(search_refresh.refresh(periodic=True))
+        assert [origin.url for origin in verify.call_args.args[2]] == ["https://cotejo.example/"]
+        with pytest.raises(ValueError, match="Fuente deshabilitada"):
+            asyncio.run(search_refresh.refresh(only="Web"))
+        import_origins.assert_not_awaited()

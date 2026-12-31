@@ -201,6 +201,19 @@ def read_tracking_snapshot(target_id: str) -> dict:
         }
 
 
+def read_tracking_target_snapshot(target_id: str) -> dict:
+    """Read a single tracking record and its history from one SQLite snapshot."""
+    with _reader(None, table="jobbot_tracking", snapshot=True) as conn:
+        if conn is None:
+            return {"tracking": None, "history": []}
+        row = conn.execute(
+            "SELECT data FROM jobbot_tracking WHERE target_id=?", (target_id,),
+        ).fetchone()
+        if row is None:
+            return {"tracking": None, "history": []}
+        return {"tracking": json.loads(row[0]), "history": _read_history(conn, target_id)}
+
+
 def _text(value, limit: int) -> str:
     if not isinstance(value, str) or len(value) > limit or any(
         not (char.isprintable() or char in "\n\t") for char in value

@@ -177,3 +177,70 @@ def test_workspace_tracking_reads_one_snapshot_during_wal_commit(tmp_path, monke
     second = read_workspace(**query)
     assert second["tracking"] == [other, committed[0]]
     assert [event["state"] for event in second["history"]] == ["guardada", "revisada"]
+
+
+def read_workspace_target(**kwargs):
+    from jobbot.workspace_tracking import read_workspace_tracking_target
+
+    return read_workspace_tracking_target(**kwargs)
+
+
+def test_workspace_target_reads_only_the_requested_record(tmp_path):
+    workspace_id = "Espacio"
+    seed(tmp_path, workspace_id, "Batán", "guardada")
+    target_id = "vac-d'abril"
+    with workspace_paths(tmp_path, workspace_id):
+        record = tracking.save_tracking(target_id, {"operation_id": "literal", "state": "revisada"})
+        expected_history = tracking.history(target_id)
+        catalog = paths()[1]
+    with closing(sqlite3.connect(catalog)) as conn, conn:
+        conn.execute("UPDATE jobbot_profile SET data='invalid'")
+        conn.execute("UPDATE jobbot_tracking SET data='invalid' WHERE target_id=?", ("otra-vacante",))
+        conn.execute(
+            "UPDATE jobbot_tracking_history SET snapshot='invalid' WHERE target_id=?", ("otra-vacante",),
+        )
+
+    query = {"root": tmp_path, "workspace_id": workspace_id}
+    assert read_workspace_target(**query, target_id=target_id) == {
+        "tracking": record,
+        "history": expected_history,
+    }
+    assert read_workspace_target(**query, target_id="ausente") == {"tracking": None, "history": []}
+
+
+def test_workspace_target_does_not_create_missing_catalog(tmp_path, personal_catalog):
+    empty = tmp_path / "Vacio"
+    empty.mkdir()
+
+    assert read_workspace_target(root=tmp_path, workspace_id="Vacio", target_id=TARGET) == {
+        "tracking": None,
+        "history": [],
+    }
+    assert not list(empty.iterdir())
+    assert not personal_catalog.exists()
+
+
+def test_workspace_target_isolates_concurrent_reads(tmp_path, personal_catalog, monkeypatch):
+    records = {
+        "Norte": seed(tmp_path, "Norte", "Batán", "guardada")[2],
+        "Sur": seed(tmp_path, "Sur", "Miramar", "revisada")[2],
+    }
+    barrier = Barrier(2, timeout=5)
+    read_history = tracking._read_history
+
+    def concurrent_history(conn, target_id):
+        assert conn.in_transaction
+        barrier.wait()
+        return read_history(conn, target_id)
+
+    monkeypatch.setattr(tracking, "_read_history", concurrent_history)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = {
+            name: executor.submit(read_workspace_target, root=tmp_path, workspace_id=name, target_id=TARGET)
+            for name in records
+        }
+        for name, future in futures.items():
+            result = future.result()
+            assert result["tracking"] == records[name]
+            assert [event["state"] for event in result["history"]] == [records[name]["state"]]
+    assert not personal_catalog.exists()

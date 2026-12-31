@@ -6,10 +6,20 @@ from .db import tracking
 from .search import workspace_paths
 
 
-def read_workspace_tracking(*, root: Path, workspace_id: str, target_id: str) -> dict:
-    """Read the workspace profile, tracked records and one target's history."""
+def _require_target(target_id: str) -> None:
     if not isinstance(target_id, str) or not target_id.strip():
         raise ValueError("El identificador de objetivo es obligatorio.")
 
+
+def read_workspace_tracking(*, root: Path, workspace_id: str, target_id: str) -> dict:
+    """Read the workspace profile, tracked records and one target's history."""
+    _require_target(target_id)
     with workspace_paths(root, workspace_id):
         return tracking.read_tracking_snapshot(target_id)
+
+
+def read_workspace_tracking_target(*, root: Path, workspace_id: str, target_id: str) -> dict:
+    """Read one target and its history, returning None and [] if absent."""
+    _require_target(target_id)
+    with workspace_paths(root, workspace_id):
+        return tracking.read_tracking_target_snapshot(target_id)

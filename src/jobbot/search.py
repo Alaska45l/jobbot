@@ -73,14 +73,17 @@ def day(value):
         return ""
 
 
-def schedule(value):
+def schedule(value, *, structured=False):
     value = fold(text(value))
-    for pattern, label in (
-        (r"parcial|part[ _-]?time|media jornada", "Parcial"),
-        (r"complet[ao]|full[ _-]?time", "Completa"),
-        (r"rotativ", "Rotativa"),
+    context = r"\b(?:jornada|turnos?|horarios?)\s*:?\s*(?:de\s+)?"
+    for name, explicit, label in (
+        (r"parcial", r"\b(?:part[ _-]?time|media jornada)\b", "Parcial"),
+        (r"complet[oa]", r"\bfull[ _-]?time\b", "Completa"),
+        (r"rotativ[oa]s?", "", "Rotativa"),
     ):
-        if re.search(pattern, value):
+        if structured and re.fullmatch(name, value):
+            return label
+        if re.search(context + name + r"\b", value) or (explicit and re.search(explicit, value)):
             return label
     return ""
 
@@ -158,6 +161,7 @@ def listing(source, data, *, company="", city="", detected="", url=""):
         or data.get("perfil_cv")
     )
     requirements = strings(data.get("requirements") or data.get("requisitos"))
+    shift = data.get("shift") or data.get("jornada") or data.get("employmentType")
     return {
         "source": source,
         "employer": text(data.get("employer") or company),
@@ -169,12 +173,7 @@ def listing(source, data, *, company="", city="", detected="", url=""):
         ),
         "reference": reference,
         "location": place,
-        "shift": schedule(
-            data.get("shift")
-            or data.get("jornada")
-            or data.get("employmentType")
-            or evidence
-        ),
+        "shift": schedule(shift, structured=True) if shift else schedule(evidence),
         "modality": text(data.get("modalidad") or data.get("modality")),
         "profiles": profiles,
         "channels": list(dict.fromkeys(channels)),
@@ -945,6 +944,10 @@ def _search_impl(
     from .search_refresh import cached, configured, enabled
 
     extra, states = cached(cache)
+    for item in extra:
+        if item["source"] == "CIT":
+            # CIT has no structured shift, so cached values can be derived again.
+            item["shift"] = schedule(item["evidence"])
     selected = enabled()
     if states.get("Actualización"):
         source_warnings.append("No se pudo leer la caché local de fuentes.")

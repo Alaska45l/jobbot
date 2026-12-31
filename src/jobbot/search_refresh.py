@@ -25,6 +25,9 @@ def enabled():
     return [name for name in SOURCES if name.lower() in {s.strip() for s in selected}]
 
 
+_FIELD_PROVENANCE = ("shift_provenance", "until_provenance")
+
+
 def _decode_items(source, payload):
     items = json.loads(payload)
     if source not in SOURCES or not isinstance(items, list):
@@ -33,6 +36,8 @@ def _decode_items(source, payload):
     required = template.keys() - _EXTRA_FIELDS
     allowed_extra = {"fingerprint", "original_roles", "cit_text", "verified"} if source == "CIT" else set()
     if source != "CIT":
+        # Legacy observations have no field provenance. Keep it absent if retained.
+        required.difference_update(_FIELD_PROVENANCE)
         allowed_extra = {"origin_url", "company_url"}
     for item in items:
         if (
@@ -41,6 +46,10 @@ def _decode_items(source, payload):
         ):
             raise ValueError
         for key, expected in template.items():
+            if key in _FIELD_PROVENANCE:
+                if key in item and item[key] not in ("explicit", "inferred", "unknown"):
+                    raise ValueError
+                continue
             value = item.setdefault(key, expected)
             if isinstance(expected, list):
                 if not isinstance(value, list) or any(
@@ -195,6 +204,10 @@ def cached(path):
                     state["local_error"] = state["error"] = "No se pudo leer la copia local de esta fuente."
                     state["status"] = "error"
                     continue
+                if source != "CIT":
+                    for item in decoded:
+                        for key in _FIELD_PROVENANCE:
+                            item.setdefault(key, "unknown")
                 entries.extend(decoded)
                 vacancies = sum(1 for item in decoded if item.get("role"))
                 companies = len(decoded) - vacancies

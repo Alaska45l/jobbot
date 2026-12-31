@@ -225,6 +225,15 @@ def listing(source, data, *, company="", city="", detected="", url=""):
     )
     requirements = strings(data.get("requirements") or data.get("requisitos"))
     shift = data.get("shift") or data.get("jornada") or data.get("employmentType")
+    normalized_shift = schedule(shift, structured=True) if shift else schedule(evidence)
+    explicit_until = day(data.get("validThrough") or data.get("vence") or data.get("expires"))
+    until = explicit_until or explicit_expiration(raw_evidence)
+    provenance = {}
+    if source in {"Web", "ATICMA"}:
+        provenance = {
+            "shift_provenance": ("explicit" if shift else "inferred") if normalized_shift else "unknown",
+            "until_provenance": "explicit" if explicit_until else ("inferred" if until else "unknown"),
+        }
     return {
         "source": source,
         "employer": text(data.get("employer") or company),
@@ -236,7 +245,7 @@ def listing(source, data, *, company="", city="", detected="", url=""):
         ),
         "reference": reference,
         "location": place,
-        "shift": schedule(shift, structured=True) if shift else schedule(evidence),
+        "shift": normalized_shift,
         "modality": text(data.get("modalidad") or data.get("modality")),
         "profiles": profiles,
         "channels": list(dict.fromkeys(channels)),
@@ -255,10 +264,9 @@ def listing(source, data, *, company="", city="", detected="", url=""):
             data.get("published") or data.get("datePosted") or data.get("publicado")
         ),
         "detected": day(data.get("discovered") or detected),
-        "until": day(
-            data.get("validThrough") or data.get("vence") or data.get("expires")
-        ) or explicit_expiration(raw_evidence),
+        "until": until,
         "status": fold(text(data.get("estado") or data.get("status"))),
+        **provenance,
     }
 
 

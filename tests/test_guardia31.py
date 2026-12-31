@@ -68,6 +68,28 @@ def test_jb014_preserves_explicit_schedules(data, expected):
     assert listing("CIT", data)["shift"] == expected
 
 
+@pytest.mark.parametrize(
+    ("source", "data", "expected"),
+    [
+        ("CIT", {"text": "Secundario incompleto. Jornada laboral completa."}, "Completa"),
+        ("Web", {"jornada": "Tiempo parcial", "text": "Jornada completa."}, "Parcial"),
+    ],
+)
+def test_jb014_restores_work_schedule_in_filter_and_affinity(stores, source, data, expected):
+    cit, cache = stores
+    _, catalog, _ = paths()
+    save_profile({"shifts": [expected]}, db_path=catalog)
+    if source == "CIT":
+        add_cit(cit, data["text"])
+    else:
+        item = listing(source, {"role": "Cajera", "employer": "Comercio ficticio", **data})
+        save(cache, source, [item], "")
+
+    item, = search(city="", shift=expected)["items"]
+    reason = next(reason for reason in item["reasons"] if reason["criterion"] == "jornada")
+    assert reason["status"] == "cumplido"
+
+
 @pytest.mark.parametrize("cached", [False, True], ids=["base-cit", "cache-cit"])
 @pytest.mark.parametrize(
     ("evidence", "deadline"),
@@ -106,6 +128,10 @@ def test_jb015_hide_expired_keeps_deadline_day(stores, evidence, deadline, cache
         "Se publicó el 25/12/2026. Entrevistas el 27/12/2026.",
         "No vence el 27/12/2026.",
         "El certificado de manipulación vence el 27/12/2026.",
+        "El certificado que exige la oferta vence el 27/12/2026.",
+        "Vence el 2026-12-27-99.",
+        "Vence el 27/12/2026/99.",
+        "Vence el 2026-12-27-99. Postulaciones hasta el 20/12/2026.",
     ],
 )
 def test_jb015_leaves_invalid_conflicting_or_unrelated_dates_unknown(stores, evidence):
@@ -129,3 +155,29 @@ def test_jb015_leaves_invalid_conflicting_or_unrelated_dates_unknown(stores, evi
 )
 def test_jb015_preserves_explicit_dates(data, expected):
     assert listing("Web", data)["until"] == expected
+
+
+@pytest.mark.parametrize(
+    ("original", "expected"),
+    [
+        (None, "2026-12-27"),
+        ("Enviar CV\nVence el 26/12/2026", "2026-12-26"),
+        ("Enviar CV\nVence el 2026-12-27-99", ""),
+        ("Enviar CV\nVence el 27/12/2026 o el 28/12/2026", ""),
+    ],
+    ids=["sin-original", "original-valido", "original-invalido", "original-ambiguo"],
+)
+def test_jb015_historical_cit_deadline_fallback(stores, original, expected):
+    _, cache = stores
+    item = listing("CIT", {
+        "role": "Cajera", "employer": "Comercio ficticio", "text": "Enviar CV Vence 27/12/2026",
+    })
+    item["until"] = "2026-12-27"
+    if original is not None:
+        item["cit_text"] = original
+    save(cache, "CIT", [item], "")
+
+    item, = search(city="", today=date(2026, 12, 27))["items"]
+    assert item["until"] == expected
+    visible = search(city="", today=date(2026, 12, 28), hide_expired=True)["items"]
+    assert bool(visible) is (not expected)

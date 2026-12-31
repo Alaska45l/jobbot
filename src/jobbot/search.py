@@ -116,13 +116,16 @@ def day(value):
 
 def schedule(value, *, structured=False):
     value = fold(text(value))
-    context = r"\b(?:jornada|turnos?|horarios?)\s*:?\s*(?:de\s+)?"
+    context = (
+        r"\b(?:jornada(?: laboral)?|turnos?|horarios?)\s*:?\s*(?:de\s+)?"
+        r"(?:a tiempo |tiempo )?"
+    )
     for name, explicit, label in (
         (r"parcial", r"\b(?:part[ _-]?time|media jornada)\b", "Parcial"),
         (r"complet[oa]", r"\bfull[ _-]?time\b", "Completa"),
         (r"rotativ[oa]s?", "", "Rotativa"),
     ):
-        if structured and re.fullmatch(name, value):
+        if structured and re.fullmatch(r"(?:(?:a )?tiempo )?" + name, value):
             return label
         if re.search(context + name + r"\b", value) or (explicit and re.search(explicit, value)):
             return label
@@ -147,23 +150,25 @@ def experience_months(value, requirements, evidence):
     return next(iter(observed)) if len(observed) == 1 else None
 
 
-def explicit_expiration(evidence):
+def explicit_expiration(evidence, *, fallback=""):
     date_pattern = r"(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{4})"
     if not isinstance(evidence, str):
         return ""
     evidence = "\n".join(fold(text(line)) for line in evidence.splitlines())[:4000]
     dates = set()
-    # Bare closing labels must start a clause or name the vacancy as their subject.
+    # Anchor the label and its optional subject to the start of the clause.
     closing_label = (
-        r"(?:(?:^|(?<=[.!?;,\n]))\s*|\b(?:aviso|oferta|vacante|convocatoria)\s+)"
-        r"(?:vence|vigente hasta)|\bpostulaciones hasta"
+        r"(?:^|(?<=[.!?;,\n]))\s*"
+        r"(?:(?:(?:el|la|este|esta) )?(?:aviso|oferta|vacante|convocatoria) +)?"
+        r"(?:vence|vigente hasta|postulaciones hasta)"
     )
     for match in re.finditer(
         rf"(?:{closing_label})(?:\s*:\s*|\s+)(?:el\s+)?(?P<date>{date_pattern})\b"
+        r"(?P<suffix>[-/](?=\w))?"
         rf"(?P<alternative>\s*(?:(?:o|y|a|al)\s+|[-–—/]\s*)(?:el\s+)?{date_pattern}\b)?",
         evidence,
     ):
-        if match["alternative"]:
+        if match["suffix"] or match["alternative"]:
             return ""
         stamp = match["date"]
         if "/" in stamp:
@@ -173,6 +178,8 @@ def explicit_expiration(evidence):
         if not normalized:
             return ""
         dates.add(normalized)
+    if not dates:
+        return fallback
     return next(iter(dates)) if len(dates) == 1 else ""
 
 
@@ -1010,7 +1017,11 @@ def _search_impl(
         if item["source"] == "CIT":
             # CIT has no structured shift or deadline. Reparse cached evidence.
             item["shift"] = schedule(item["evidence"])
-            item["until"] = explicit_expiration(item.get("cit_text") or item["evidence"])
+            if original := item.get("cit_text"):
+                item["until"] = explicit_expiration(original)
+            else:
+                # Older rows can lose the line break that marks a closing label.
+                item["until"] = explicit_expiration(item["evidence"], fallback=item["until"])
     selected = enabled()
     if states.get("Actualización"):
         source_warnings.append("No se pudo leer la caché local de fuentes.")

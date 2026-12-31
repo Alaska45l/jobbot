@@ -31,3 +31,12 @@ def read_workspace_tracking_page(
     """Read a page and return its next cursor, or None at the end."""
     with workspace_paths(root, workspace_id):
         return tracking.read_tracking_page(limit=limit, after=after)
+
+
+def read_workspace_tracking_history_page(
+    *, root: Path, workspace_id: str, target_id: str, limit: int, after: int | None = None,
+) -> dict:
+    """Read one target's history page and return its next cursor, or None at the end."""
+    _require_target(target_id)
+    with workspace_paths(root, workspace_id):
+        return tracking.read_tracking_history_page(target_id, limit=limit, after=after)

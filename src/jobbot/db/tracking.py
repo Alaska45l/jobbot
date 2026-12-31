@@ -173,12 +173,15 @@ def list_tracking(*, db_path: Path | None = None) -> list[dict]:
         return _read_tracking(conn)
 
 
+def _history_event(created_at: str, operation_id: str, snapshot: str) -> dict:
+    return dict(json.loads(snapshot), created_at=created_at, operation_id=operation_id)
+
+
 def _read_history(conn: sqlite3.Connection | None, target_id: str) -> list[dict]:
     if conn is None:
         return []
     return [
-        dict(json.loads(snapshot), created_at=created_at, operation_id=operation_id)
-        for created_at, operation_id, snapshot in conn.execute(
+        _history_event(*row) for row in conn.execute(
             """SELECT created_at, operation_id, snapshot FROM jobbot_tracking_history
                WHERE target_id=? ORDER BY id""",
             (target_id,),
@@ -237,6 +240,36 @@ def read_tracking_page(*, limit: int, after: str | None = None) -> dict:
             ).fetchall()
         return {
             "tracking": [json.loads(row[1]) for row in rows[:limit]],
+            "next_cursor": rows[limit - 1][0] if len(rows) > limit else None,
+        }
+
+
+def read_tracking_history_page(
+    target_id: str, *, limit: int, after: int | None = None,
+) -> dict:
+    """Read history in ascending row ID order with an exclusive cursor."""
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError("El límite del historial debe ser un entero entre 1 y 100.")
+    if after is not None and (type(after) is not int or not -(2**63) <= after < 2**63):
+        raise ValueError("El cursor del historial debe ser un entero de 64 bits.")
+
+    with _reader(None, table="jobbot_tracking_history", snapshot=True) as conn:
+        if conn is None:
+            return {"history": [], "next_cursor": None}
+        if after is None:
+            rows = conn.execute(
+                """SELECT id, created_at, operation_id, snapshot FROM jobbot_tracking_history
+                   WHERE target_id = ? ORDER BY id LIMIT ?""",
+                (target_id, limit + 1),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """SELECT id, created_at, operation_id, snapshot FROM jobbot_tracking_history
+                   WHERE target_id = ? AND id > ? ORDER BY id LIMIT ?""",
+                (target_id, after, limit + 1),
+            ).fetchall()
+        return {
+            "history": [_history_event(*row[1:]) for row in rows[:limit]],
             "next_cursor": rows[limit - 1][0] if len(rows) > limit else None,
         }
 

@@ -6,8 +6,9 @@ import inspect
 import json
 import sqlite3
 import sys
+from pathlib import Path
 
-from .search import CITY, FILTERS, UNKNOWN, search
+from .search import CITY, FILTERS, UNKNOWN, search, workspace_paths
 
 _SORTS = ("date", "score")
 
@@ -45,6 +46,36 @@ def _run_search(args):
         )
         data = {**data, "items": items}
     return data
+
+
+def search_workspace(
+    *,
+    root: Path,
+    workspace_id: str,
+    q: str = "",
+    city: str = CITY,
+    source: str = "",
+    channel: str = "",
+    shift: str = "",
+    age: str = "",
+    empresas: bool = False,
+    ocultar_vencidas: bool = False,
+    sort: str = "date",
+):
+    """Query a workspace selected by trusted application code."""
+    args = argparse.Namespace(
+        q=q,
+        city=city,
+        source=source,
+        channel=channel,
+        shift=shift,
+        age=age,
+        empresas=empresas,
+        ocultar_vencidas=ocultar_vencidas,
+        sort=sort,
+    )
+    with workspace_paths(root, workspace_id):
+        return _run_search(args)
 
 
 def run(argv):

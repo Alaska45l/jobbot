@@ -6,8 +6,10 @@ import json
 import os
 import re
 import sqlite3
+import stat
 from collections import Counter, defaultdict
-from contextlib import closing
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -28,9 +30,48 @@ FILTERS = {
     "age": ("1", "7", "30", UNKNOWN),
     "channel": ("Formulario", "Correo", "WhatsApp", "Presencial", "Teléfono", UNKNOWN),
 }
+_WORKSPACE_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}")
+_WORKSPACE_PATHS: ContextVar[tuple[Path, Path, Path] | None] = ContextVar(
+    "jobbot_workspace_paths", default=None,
+)
+
+
+@contextmanager
+def workspace_paths(root: Path, workspace_id: str):
+    """Bind an existing workspace under a trusted local root for this context.
+
+    The caller owns the root and selects the workspace. This helper neither
+    provisions directories nor authorizes access.
+    """
+    if not isinstance(workspace_id, str) or not _WORKSPACE_ID.fullmatch(workspace_id):
+        raise ValueError("Identificador de espacio inválido.")
+    if not isinstance(root, Path) or not root.is_absolute():
+        raise ValueError("La raíz del espacio debe ser una ruta absoluta.")
+    folder = root / workspace_id
+    try:
+        if folder.resolve(strict=True) != folder or not folder.is_dir():
+            raise ValueError("El espacio debe ser un directorio local sin enlaces simbólicos.")
+        scoped = (folder / "jobbot-cit.db", folder / "jobbot.db", folder / "jobbot-search.sqlite")
+        for database in scoped:
+            for suffix in ("", "-journal", "-wal", "-shm"):
+                try:
+                    info = database.with_name(database.name + suffix).lstat()
+                except FileNotFoundError:
+                    continue
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise ValueError("Archivo de base inválido en el espacio.")
+    except (OSError, RuntimeError) as exc:
+        raise ValueError("No se pudo validar la ruta del espacio.") from exc
+    token = _WORKSPACE_PATHS.set(scoped)
+    try:
+        yield
+    finally:
+        _WORKSPACE_PATHS.reset(token)
 
 
 def paths():
+    if (scoped := _WORKSPACE_PATHS.get()) is not None:
+        return scoped
     root = Path(__file__).resolve().parents[2]
     folder = root if (root / "pyproject.toml").is_file() else Path.cwd()
     catalog = Path(os.getenv("JOBBOT_DB_PATH") or folder / "jobbot.db").expanduser()
@@ -913,6 +954,12 @@ def _search_impl(
         if daily not in DAILY_VIEWS or date.fromisoformat(published_on).isoformat() != published_on:
             raise ValueError("Resumen diario inválido.")
     cit, catalog, cache = paths()
+    if _WORKSPACE_PATHS.get() is not None:
+        if (cit_path is not None and Path(cit_path) != cit) or (
+            tracking_db is not None and Path(tracking_db) != catalog
+        ):
+            raise ValueError("Las rutas explícitas deben pertenecer al espacio activo.")
+        cit_path, tracking_db = cit, catalog
     rows, warnings = [], []
     discard_available = True
     override_available = True

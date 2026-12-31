@@ -2,9 +2,11 @@
 
 Trusted application code constructs a reader with a local root, an already
 established principal and an exact principal-to-workspace membership map.
-Construct a new reader when membership changes. The request may supply only
-workspace and target identifiers and pagination parameters. This module does
-not authenticate callers or protect direct calls to internal storage APIs.
+The reader keeps the principal and mapping supplied at construction. Each read
+uses the mapping entry at authorization time, so replacing or deleting the entry
+affects subsequent reads. A read already authorized may finish. The request may
+supply only workspace and target identifiers and pagination parameters. This
+module does not authenticate callers or protect direct calls to internal APIs.
 """
 
 from collections.abc import Mapping
@@ -29,11 +31,16 @@ class WorkspaceHistoryAccess:
         memberships: Mapping[str, frozenset[str]],
     ) -> None:
         self._root = root
-        allowed = memberships.get(principal_id) if principal_id else None
-        self._allowed_workspaces = allowed if isinstance(allowed, frozenset) else frozenset()
+        self._principal_id = principal_id
+        self._memberships = memberships
 
     def _require_workspace(self, workspace_id: str) -> None:
-        if not isinstance(workspace_id, str) or workspace_id not in self._allowed_workspaces:
+        allowed = self._memberships.get(self._principal_id) if self._principal_id else None
+        if (
+            not isinstance(workspace_id, str)
+            or not isinstance(allowed, frozenset)
+            or workspace_id not in allowed
+        ):
             raise PermissionError("Acceso al espacio denegado.")
 
     def read_tracking_state(self, *, workspace_id: str, target_id: str) -> str | None:

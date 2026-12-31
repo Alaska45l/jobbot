@@ -230,3 +230,43 @@ def test_workspace_access_denies_state_page_before_path_or_storage(
     with pytest.raises(PermissionError) as denial:
         access.read_tracking_states_page(workspace_id=workspace_id, limit=1)
     assert denial.value.args == ("Acceso al espacio denegado.",)
+
+
+@pytest.mark.parametrize("revocation", ["replace", "delete"])
+@pytest.mark.parametrize(("method", "kwargs"), [
+    ("read_history_page", {"target_id": TARGET, "limit": 1}),
+    ("read_tracking_page", {"limit": 1}),
+    ("read_tracking_states_page", {"limit": 1}),
+    ("read_tracking_state", {"target_id": TARGET}),
+])
+def test_workspace_access_refreshes_membership_between_reads(
+    workspace_catalogs, monkeypatch, method, kwargs, revocation,
+):
+    with workspace_paths(workspace_catalogs, "Norte"):
+        tracking.save_tracking("segundo-propio", {"operation_id": "crear-segundo"})
+    memberships = {"operadora": frozenset({"Norte"}), "otra": frozenset({"Norte"})}
+    access = WorkspaceHistoryAccess(
+        root=workspace_catalogs, principal_id="operadora", memberships=memberships,
+    )
+    read = getattr(access, method)
+    first = read(workspace_id="Norte", **kwargs)
+    if method == "read_tracking_state":
+        assert first == "guardada"
+    else:
+        assert first["next_cursor"] is not None
+        kwargs = {**kwargs, "after": first["next_cursor"]}
+
+    if revocation == "replace":
+        memberships["operadora"] = frozenset({"Norte-2", "Norte-*"})
+    else:
+        del memberships["operadora"]
+
+    def unexpected_access(*args, **kwargs):
+        pytest.fail("Una membresía revocada no debe resolver rutas ni abrir SQLite.")
+
+    monkeypatch.setattr(workspace_tracking, "workspace_paths", unexpected_access)
+    monkeypatch.setattr(sqlite3, "connect", unexpected_access)
+    for workspace_id in ("Norte", "Norte-Ausente"):
+        with pytest.raises(PermissionError) as denial:
+            read(workspace_id=workspace_id, **kwargs)
+        assert denial.value.args == ("Acceso al espacio denegado.",)

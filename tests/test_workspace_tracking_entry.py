@@ -1,10 +1,13 @@
-"""JB-020 coverage for the internal workspace tracking entry point."""
+"""Coverage for the internal workspace tracking entry point."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import sqlite3
 from threading import Barrier
 
 import pytest
 
+from jobbot import search
 from jobbot.db import tracking
 from jobbot.search import paths, workspace_paths
 
@@ -40,13 +43,13 @@ def test_workspace_tracking_isolates_concurrent_reads(tmp_path, personal_catalog
         "Sur": seed(tmp_path, "Sur", "Miramar", "revisada"),
     }
     barrier = Barrier(2, timeout=5)
-    get_profile = tracking.get_profile
+    read_profile = tracking._read_profile
 
     def concurrent_profile(*args, **kwargs):
         barrier.wait()
-        return get_profile(*args, **kwargs)
+        return read_profile(*args, **kwargs)
 
-    monkeypatch.setattr(tracking, "get_profile", concurrent_profile)
+    monkeypatch.setattr(tracking, "_read_profile", concurrent_profile)
     with ThreadPoolExecutor(max_workers=2) as executor:
         futures = {
             name: executor.submit(read_workspace, root=tmp_path, workspace_id=name, target_id=TARGET)
@@ -76,8 +79,7 @@ def test_workspace_tracking_rejects_foreign_paths_before_reading(tmp_path, perso
     def unexpected_read(*args, **kwargs):
         pytest.fail("El espacio inválido no debe iniciar lecturas de seguimiento.")
 
-    for reader in ("get_profile", "list_tracking", "history"):
-        monkeypatch.setattr(tracking, reader, unexpected_read)
+    monkeypatch.setattr(tracking, "read_tracking_snapshot", unexpected_read)
     for name in ("Ajeno", "Catalogo", "../Fuera", "Ausente"):
         with pytest.raises(ValueError):
             read_workspace(root=root, workspace_id=name, target_id=TARGET)
@@ -88,20 +90,26 @@ def test_workspace_tracking_rejects_foreign_paths_before_reading(tmp_path, perso
 def test_workspace_tracking_restores_caller_scope_after_read_error(
     tmp_path, personal_catalog, monkeypatch,
 ):
-    for name in ("Exterior", "Interior"):
-        (tmp_path / name).mkdir()
+    (tmp_path / "Exterior").mkdir()
+    seed(tmp_path, "Interior", "Batán", "guardada")
+    opened = []
 
-    def failing_history(target_id, **kwargs):
+    def failing_history(conn, target_id):
+        assert conn.in_transaction
+        opened.append(conn)
         assert target_id == TARGET
         assert paths()[1] == tmp_path / "Interior" / "jobbot.db"
         raise RuntimeError("Falla sintética")
 
-    monkeypatch.setattr(tracking, "history", failing_history)
+    monkeypatch.setattr(tracking, "_read_history", failing_history)
     with workspace_paths(tmp_path, "Exterior"):
         original = paths()
         with pytest.raises(RuntimeError, match="Falla sintética"):
             read_workspace(root=tmp_path, workspace_id="Interior", target_id=TARGET)
         assert paths() == original
+        assert len(opened) == 1
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            opened[0].execute("SELECT 1")
     assert paths()[1] == personal_catalog
 
 
@@ -136,3 +144,36 @@ def test_workspace_tracking_requires_explicit_root_workspace_and_target(tmp_path
     (tmp_path / "Espacio").mkdir()
     with pytest.raises(ValueError, match="objetivo"):
         read_workspace_tracking(root=tmp_path, workspace_id="Espacio", target_id=" ")
+
+
+def test_workspace_tracking_reads_one_snapshot_during_wal_commit(tmp_path, monkeypatch):
+    workspace_id = "Espacio"
+    profile, other, record = seed(tmp_path, workspace_id, "Batán", "guardada")
+    catalog = tmp_path / workspace_id / "jobbot.db"
+    with closing(sqlite3.connect(catalog)) as conn:
+        assert conn.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+
+    update = {"operation_id": "actualizar", "version": record["version"], "state": "revisada"}
+    committed = []
+    connect = search.connect
+
+    def before_history(statement):
+        if "FROM jobbot_tracking_history" in statement and not committed:
+            committed.append(tracking.save_tracking(TARGET, update))
+
+    def connect_with_interleaving(path):
+        conn = connect(path)
+        conn.set_trace_callback(before_history)
+        return conn
+
+    monkeypatch.setattr(search, "connect", connect_with_interleaving)
+    query = {"root": tmp_path, "workspace_id": workspace_id, "target_id": TARGET}
+    first = read_workspace(**query)
+    assert len(committed) == 1, "El escritor debe confirmar durante la primera lectura."
+    assert first["profile"] == profile
+    assert first["tracking"] == [other, record]
+    assert [event["state"] for event in first["history"]] == ["guardada"]
+
+    second = read_workspace(**query)
+    assert second["tracking"] == [other, committed[0]]
+    assert [event["state"] for event in second["history"]] == ["guardada", "revisada"]

@@ -12,8 +12,4 @@ def read_workspace_tracking(*, root: Path, workspace_id: str, target_id: str) ->
         raise ValueError("El identificador de objetivo es obligatorio.")
 
     with workspace_paths(root, workspace_id):
-        return {
-            "profile": tracking.get_profile(),
-            "tracking": tracking.list_tracking(),
-            "history": tracking.history(target_id),
-        }
+        return tracking.read_tracking_snapshot(target_id)

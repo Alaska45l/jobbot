@@ -113,7 +113,9 @@ def _writer(db_path: Path | None):
 
 
 @contextmanager
-def _reader(db_path: Path | None, *, table: str = "jobbot_profile"):
+def _reader(
+    db_path: Path | None, *, table: str = "jobbot_profile", snapshot: bool = False,
+):
     from ..search import connect
 
     path = _path(db_path)
@@ -121,6 +123,8 @@ def _reader(db_path: Path | None, *, table: str = "jobbot_profile"):
         yield None
         return
     with closing(connect(path)) as conn:
+        if snapshot:
+            conn.execute("BEGIN")
         initialized = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
             (table,),
@@ -132,10 +136,14 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+def _read_profile(conn: sqlite3.Connection | None) -> dict:
+    row = conn.execute("SELECT data FROM jobbot_profile WHERE id=1").fetchone() if conn else None
+    return normalize_profile(json.loads(row[0]) if row else {})
+
+
 def get_profile(*, db_path: Path | None = None) -> dict:
     with _reader(db_path) as conn:
-        row = conn.execute("SELECT data FROM jobbot_profile WHERE id=1").fetchone() if conn else None
-        return normalize_profile(json.loads(row[0]) if row else {})
+        return _read_profile(conn)
 
 
 def save_profile(data: dict, *, db_path: Path | None = None) -> dict:
@@ -150,29 +158,47 @@ def save_profile(data: dict, *, db_path: Path | None = None) -> dict:
     return profile
 
 
+def _read_tracking(conn: sqlite3.Connection | None) -> list[dict]:
+    if conn is None:
+        return []
+    return [
+        json.loads(row[0]) for row in conn.execute(
+            "SELECT data FROM jobbot_tracking ORDER BY target_id"
+        )
+    ]
+
+
 def list_tracking(*, db_path: Path | None = None) -> list[dict]:
     with _reader(db_path) as conn:
-        if conn is None:
-            return []
-        return [
-            json.loads(row[0]) for row in conn.execute(
-                "SELECT data FROM jobbot_tracking ORDER BY target_id"
-            )
-        ]
+        return _read_tracking(conn)
+
+
+def _read_history(conn: sqlite3.Connection | None, target_id: str) -> list[dict]:
+    if conn is None:
+        return []
+    return [
+        dict(json.loads(snapshot), created_at=created_at, operation_id=operation_id)
+        for created_at, operation_id, snapshot in conn.execute(
+            """SELECT created_at, operation_id, snapshot FROM jobbot_tracking_history
+               WHERE target_id=? ORDER BY id""",
+            (target_id,),
+        )
+    ]
 
 
 def history(target_id: str, *, db_path: Path | None = None) -> list[dict]:
     with _reader(db_path) as conn:
-        if conn is None:
-            return []
-        return [
-            dict(json.loads(snapshot), created_at=created_at, operation_id=operation_id)
-            for created_at, operation_id, snapshot in conn.execute(
-                """SELECT created_at, operation_id, snapshot FROM jobbot_tracking_history
-                   WHERE target_id=? ORDER BY id""",
-                (target_id,),
-            )
-        ]
+        return _read_history(conn, target_id)
+
+
+def read_tracking_snapshot(target_id: str) -> dict:
+    """Read profile, tracked records and target history from one SQLite snapshot."""
+    with _reader(None, snapshot=True) as conn:
+        return {
+            "profile": _read_profile(conn),
+            "tracking": _read_tracking(conn),
+            "history": _read_history(conn, target_id),
+        }
 
 
 def _text(value, limit: int) -> str:

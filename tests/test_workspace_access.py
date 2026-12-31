@@ -1,6 +1,8 @@
 """Exercise the experimental authorization boundary with synthetic catalogs."""
 
 import sqlite3
+from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -270,3 +272,60 @@ def test_workspace_access_refreshes_membership_between_reads(
         with pytest.raises(PermissionError) as denial:
             read(workspace_id=workspace_id, **kwargs)
         assert denial.value.args == ("Acceso al espacio denegado.",)
+
+
+@pytest.fixture
+def selection_root(monkeypatch):
+    def unexpected_access(*args, **kwargs):
+        pytest.fail("La selección y la lectura denegada no deben consultar almacenamiento.")
+
+    monkeypatch.setattr(workspace_tracking, "workspace_paths", unexpected_access)
+    monkeypatch.setattr(sqlite3, "connect", unexpected_access)
+    root = Mock(spec=Path)
+    yield root
+    assert root.mock_calls == []
+
+
+def test_workspace_selection_lists_only_valid_memberships(selection_root):
+    long_valid_id = "A" * 64
+    memberships = {
+        "operadora": frozenset({
+            "Norte-2", "Ausente", long_valid_id, "Sur_1",
+            "../Norte", "Norte-*", "_Norte", "Norte\n", "Ámbito", "A" * 65, "", 42,
+        }),
+        "otra": frozenset({"Norte", "Norte-2"}),
+    }
+    own = WorkspaceHistoryAccess(root=selection_root, principal_id="operadora", memberships=memberships)
+    other = WorkspaceHistoryAccess(root=selection_root, principal_id="otra", memberships=memberships)
+
+    assert own.list_workspace_ids() == [long_valid_id, "Ausente", "Norte-2", "Sur_1"]
+    assert other.list_workspace_ids() == ["Norte", "Norte-2"]
+
+
+@pytest.mark.parametrize("principal_id", ["desconocida", None])
+def test_workspace_selection_is_empty_without_known_identity(selection_root, principal_id):
+    access = WorkspaceHistoryAccess(
+        root=selection_root, principal_id=principal_id,
+        memberships={"operadora": frozenset({"Norte"})},
+    )
+    assert access.list_workspace_ids() == []
+
+
+@pytest.mark.parametrize("revocation", ["replace", "delete"])
+def test_workspace_selection_refreshes_and_denies_previous_choice(selection_root, revocation):
+    memberships = {"operadora": frozenset({"Norte"}), "otra": frozenset({"Norte"})}
+    access = WorkspaceHistoryAccess(
+        root=selection_root, principal_id="operadora", memberships=memberships,
+    )
+    selected, = access.list_workspace_ids()
+    assert selected == "Norte"
+
+    if revocation == "replace":
+        memberships["operadora"] = frozenset({"Sur", "Este"})
+        assert access.list_workspace_ids() == ["Este", "Sur"]
+    else:
+        del memberships["operadora"]
+        assert access.list_workspace_ids() == []
+
+    with pytest.raises(PermissionError, match="^Acceso al espacio denegado\\.$"):
+        access.read_tracking_state(workspace_id=selected, target_id=TARGET)

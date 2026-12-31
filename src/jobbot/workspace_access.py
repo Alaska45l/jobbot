@@ -2,9 +2,9 @@
 
 Trusted application code constructs a reader with a local root, an already
 established principal and an exact principal-to-workspace membership map.
-The reader keeps the principal and mapping supplied at construction. Each read
-uses the mapping entry at authorization time, so replacing or deleting the entry
-affects subsequent reads. A read already authorized may finish. The request may
+The reader keeps the principal and mapping supplied at construction. Each operation
+uses the current mapping entry, so replacing or deleting it affects subsequent
+operations. A read already authorized may finish. The request may
 supply only workspace and target identifiers and pagination parameters. This
 module does not authenticate callers or protect direct calls to internal APIs.
 """
@@ -12,6 +12,7 @@ module does not authenticate callers or protect direct calls to internal APIs.
 from collections.abc import Mapping
 from pathlib import Path
 
+from .search import _WORKSPACE_ID
 from .workspace_tracking import (
     read_workspace_tracking_history_page,
     read_workspace_tracking_page,
@@ -34,13 +35,20 @@ class WorkspaceHistoryAccess:
         self._principal_id = principal_id
         self._memberships = memberships
 
-    def _require_workspace(self, workspace_id: str) -> None:
+    def _allowed_workspaces(self) -> frozenset[str]:
         allowed = self._memberships.get(self._principal_id) if self._principal_id else None
-        if (
-            not isinstance(workspace_id, str)
-            or not isinstance(allowed, frozenset)
-            or workspace_id not in allowed
-        ):
+        return allowed if isinstance(allowed, frozenset) else frozenset()
+
+    def list_workspace_ids(self) -> list[str]:
+        """List valid current memberships without checking storage existence."""
+        return sorted(
+            workspace_id
+            for workspace_id in self._allowed_workspaces()
+            if isinstance(workspace_id, str) and _WORKSPACE_ID.fullmatch(workspace_id)
+        )
+
+    def _require_workspace(self, workspace_id: str) -> None:
+        if not isinstance(workspace_id, str) or workspace_id not in self._allowed_workspaces():
             raise PermissionError("Acceso al espacio denegado.")
 
     def read_tracking_state(self, *, workspace_id: str, target_id: str) -> str | None:

@@ -6,9 +6,15 @@ from .db import tracking
 from .search import workspace_paths
 
 
+class BlankTargetError(ValueError):
+    """The requested target consists only of whitespace or is empty."""
+
+
 def _require_target(target_id: str) -> None:
-    if not isinstance(target_id, str) or not target_id.strip():
+    if not isinstance(target_id, str):
         raise ValueError("El identificador de objetivo es obligatorio.")
+    if not target_id.strip():
+        raise BlankTargetError("El identificador de objetivo es obligatorio.")
 
 
 def read_workspace_tracking(*, root: Path, workspace_id: str, target_id: str) -> dict:

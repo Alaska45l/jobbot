@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 
 from .db.tracking import STATES
 from .workspace_access import WorkspaceHistoryAccess
+from .workspace_tracking import BlankTargetError
 
 
 PRINCIPAL_SCOPE_KEY = "jobbot.trusted_principal_id"
@@ -39,6 +40,10 @@ def create_workspace_read_app(
         except PermissionError:
             return JSONResponse(
                 {"detail": "Acceso al espacio denegado."}, status_code=403, headers=headers,
+            )
+        except BlankTargetError:
+            return JSONResponse(
+                {"detail": "Objetivo inválido."}, status_code=400, headers=headers,
             )
         except Exception:
             # Keep storage paths, values and exception details out of HTTP responses.

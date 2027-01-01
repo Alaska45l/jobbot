@@ -15,6 +15,10 @@ from .utils.domain import normalize_http_url, url_publicada
 _busy = threading.Lock()
 
 
+class OcrUnavailableError(RuntimeError):
+    """Faltan Tesseract o los modelos requeridos para leer imágenes CIT."""
+
+
 def enabled():
     selected = os.getenv("JOBBOT_SEARCH_SOURCES", "").lower().split(",")
     return [name for name in SOURCES if name.lower() in {s.strip() for s in selected}]
@@ -73,6 +77,7 @@ class Feed:
         self.notices = {}
         self.entries = []
         self.detected = datetime.now(ZONE).isoformat()
+        self.saw_images = False
 
     def cursor(self):
         return None
@@ -81,6 +86,8 @@ class Feed:
         pass
 
     def begin_post(self, post):
+        if post.images:
+            self.saw_images = True
         return True
 
     def known(self, fingerprint):
@@ -183,10 +190,19 @@ def enrich(score, documents, today):
 
 async def collect(source):
     if source == "CIT":
+        from .cit.ocr import check_ocr
         from .cit.service import sync
 
         sink = Feed()
-        await asyncio.to_thread(sync, sink)
+        try:
+            await asyncio.to_thread(sync, sink)
+        except RuntimeError:
+            if sink.saw_images:
+                try:
+                    await asyncio.to_thread(check_ocr)
+                except OSError as exc:
+                    raise OcrUnavailableError() from exc
+            raise
         return sink.entries
     from .scoring.engine import analizar_empresa, scoring_to_dict
     from .scraper.engine import obtener_sitio
@@ -262,7 +278,7 @@ def save(path, source, entries, error):
         )
 
 
-async def refresh(only=None):
+async def refresh(only=None, *, cit_path=None):
     sources = enabled()
     if only:
         if only not in sources:
@@ -274,9 +290,12 @@ async def refresh(only=None):
         raise ValueError("Ya hay una actualización en curso.")
     try:
         cit, catalog, path = paths()
+        protected = {cit.resolve(), catalog.resolve()}
+        if cit_path is not None:
+            protected.add(cit_path.resolve())
         if (
             path.is_symlink()
-            or path.resolve() in (cit.resolve(), catalog.resolve())
+            or path.resolve() in protected
             or (path.exists() and (not path.is_file() or path.stat().st_nlink != 1))
         ):
             raise ValueError("Ruta de caché no válida.")
@@ -293,6 +312,11 @@ async def refresh(only=None):
             else:
                 try:
                     entries = await collect(source)
+                except OcrUnavailableError:
+                    error = (
+                        "Falta Tesseract con los idiomas spa y eng. "
+                        "Se conserva la última lectura disponible."
+                    )
                 except Exception:  # noqa: BLE001 - isolate provider failures and discard raw diagnostics
                     error = (
                         "Falló la consulta. Se conserva la última lectura disponible."

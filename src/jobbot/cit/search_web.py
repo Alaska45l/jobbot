@@ -104,7 +104,7 @@ def install_search(app, views, *, cit_path=None, sections=None):
         ):
             raise HTTPException(403)
         try:
-            await refresh(fields.get("only", [None])[0])
+            await refresh(fields.get("only", [None])[0] or None, cit_path=cit_path)
         except (ValueError, sqlite3.Error, OSError) as exc:
             raise HTTPException(
                 409, "No se pudo actualizar. La búsqueda local sigue disponible."

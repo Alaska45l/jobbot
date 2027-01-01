@@ -453,3 +453,126 @@ def test_cit_navigation_and_bound_store(sample, monkeypatch):
         ))
     with TestClient(create_search_app(), base_url=ORIGIN) as client:
         assert 'href="/historial"' not in client.get("/buscar").text
+
+
+def test_search_links_to_cit_application_and_shows_status_without_leaking_outbox(
+    sample, monkeypatch
+):
+    from jobbot.cit.store import Store
+    from jobbot.cit.web import create_app
+
+    cit_db = sample[0].with_name("cit_flow.db")
+    store = Store(cit_db)
+    store.init()
+    now = 1750000000000000
+    with store.connect() as db:
+        db.execute(
+            "INSERT INTO cit_posts(id,url,published,updated,ready) VALUES('p1','https://cit.example/p1',?,?,1)",
+            (now, now),
+        )
+        db.execute(
+            """INSERT INTO cit_notices(
+                id,fingerprint,text,role,employer,profile,email,phone,whatsapp,
+                address,subject,evidence,reason,actionable,physical_only,phone_only,
+                section_override,discarded,email_hint,historical,discovered
+            ) VALUES(1,'fp1','Buscamos Cajera','Cajera','Costa Demo','CV_Caja_Reposicion',
+                'privado@example.invalid','',0,'','','','',1,0,0,NULL,0,'',0,?)""",
+            (now,),
+        )
+        db.execute(
+            "INSERT INTO cit_post_notices(post_id,notice_id,image_url) VALUES('p1',1,'')"
+        )
+        db.execute(
+            """INSERT INTO cit_outbox(
+                notice_id,token,status,mode,created,next_attempt,dedupe_key,recipient,
+                sender,profile,subject,body,filename,pdf,message_id,detail,attempts
+            ) VALUES(1,'tok-secreto','pendiente','manual',1,1,'k1','privado@example.invalid',
+                'remitente@example.invalid','CV_Caja_Reposicion','Asunto privado',
+                'Cuerpo secreto','CV.pdf',NULL,'<m1@example.invalid>','',0)"""
+        )
+
+    monkeypatch.setenv("CIT_DB_PATH", str(cit_db))
+    cli = json.loads(
+        subprocess.check_output(
+            [sys.executable, "-m", "jobbot", "search", "costa", "--json"],
+            text=True,
+        )
+    )
+    assert len(cli["items"]) == 1
+    assert cli["items"][0]["notice_id"] == 1
+    assert cli["items"][0]["application_status"] == "pendiente"
+    raw_cli = json.dumps(cli)
+    for secret in ("tok-secreto", "Cuerpo secreto", "Asunto privado", "remitente@example.invalid"):
+        assert secret not in raw_cli
+
+    app = create_app(store, frozenset(), port=8766, start_workers=False)
+    with TestClient(app, base_url=ORIGIN) as client:
+        page = client.get("/buscar?q=costa")
+        assert page.status_code == 200
+        assert page.context["rows"] == cli["items"]
+        assert 'href="/avisos/1"' in page.text
+        assert "Postulación · En cola" in page.text
+        for secret in ("tok-secreto", "Cuerpo secreto", "Asunto privado", "remitente@example.invalid"):
+            assert secret not in page.text
+        detail = client.get("/avisos/1")
+        assert detail.status_code == 200
+        assert "Costa Demo" in detail.text
+
+    with TestClient(create_search_app(), base_url=ORIGIN) as client:
+        standalone = client.get("/buscar?q=cajera")
+        assert 'href="/avisos/1"' not in standalone.text
+        assert "Postulación · En cola" not in standalone.text
+
+
+def test_refresh_reports_missing_ocr_and_protects_bound_cit_path(sample, monkeypatch):
+    from jobbot.cit import ocr, service
+
+    monkeypatch.setenv("JOBBOT_SEARCH_SOURCES", "cit")
+    # Save a valid snapshot first so we confirm it survives the OCR failure.
+    search_refresh.save(
+        sample[2],
+        "CIT",
+        [
+            search_refresh.listing(
+                "CIT",
+                {"title": "Cajera previa", "employer": "Faro", "location": CITY},
+            )
+        ],
+        "",
+    )
+
+    def fail_sync(sink):
+        sink.saw_images = True
+        raise RuntimeError("1 entradas CIT pendientes de reintento")
+
+    def fail_ocr():
+        raise EnvironmentError("missing spa traineddata")
+
+    monkeypatch.setattr(service, "sync", fail_sync)
+    monkeypatch.setattr(ocr, "check_ocr", fail_ocr)
+    asyncio.run(search_refresh.refresh("CIT"))
+    state = search()["states"]["CIT"]
+    assert state["stamp"]
+    assert "Tesseract" in state["error"] and "spa y eng" in state["error"]
+    assert "missing spa" not in state["error"]
+    assert any(r["role"] == "Cajera previa" for r in search("cajera")["items"])
+
+    with pytest.raises(ValueError, match="Ruta de caché no válida"):
+        asyncio.run(search_refresh.refresh("CIT", cit_path=sample[2]))
+
+
+def test_multi_source_buttons_and_empty_companies_link(sample, monkeypatch):
+    monkeypatch.setenv("JOBBOT_SEARCH_SOURCES", "cit,web,aticma")
+    with TestClient(create_search_app(), base_url=ORIGIN) as client:
+        page = client.get("/buscar?section=companies&q=inexistente")
+        assert page.status_code == 200
+        for source in ("CIT", "Web", "ATICMA"):
+            assert f'name="only" value="{source}"' in page.text
+        assert 'href="/buscar?section=companies&amp;city="' in page.text
+        assert "Ver todas las empresas →" in page.text
+
+    monkeypatch.setenv("JOBBOT_SEARCH_SOURCES", "cit")
+    with TestClient(create_search_app(), base_url=ORIGIN) as client:
+        single = client.get("/buscar")
+        assert 'name="only"' not in single.text
+        assert "↻ Actualizar fuentes" in single.text

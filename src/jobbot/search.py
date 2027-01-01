@@ -215,8 +215,17 @@ def local_cit(path):
         links = defaultdict(list)
         if linked:
             for row in db.execute("""SELECT n.notice_id, p.published, p.url
-                FROM cit_post_notices n JOIN cit_posts p ON p.id=n.post_id WHERE p.ready=1 ORDER BY p.published DESC"""):
+                FROM cit_post_notices n JOIN cit_posts p ON p.id=n.post_id WHERE p.ready=1 ORDER BY p.published DESC, p.id"""):
                 links[row[0]].append((row[1], row[2]))
+        outbox = {}
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='cit_outbox'"
+        ).fetchone():
+            for notice_id, status in db.execute(
+                "SELECT notice_id, status FROM cit_outbox"
+            ):
+                if isinstance(notice_id, int) and isinstance(status, str):
+                    outbox[notice_id] = text(status)
         for row in db.execute(f"SELECT {names} FROM cit_notices ORDER BY id"):
             record = dict(row)
             if (
@@ -233,6 +242,9 @@ def local_cit(path):
                 item["other_urls"] = [
                     normalize_http_url(u) for _, u in posts[1:] if normalize_http_url(u)
                 ]
+                if isinstance(record.get("id"), int):
+                    item["notice_id"] = record["id"]
+                    item["application_status"] = outbox.get(record["id"], "")
                 yield item
 
 
@@ -310,6 +322,24 @@ def consolidate(rows, today):
                 for k in ("role", "employer", "location", "shift", "reference")
             }
         )
+        app_rank = (
+            "aceptado",
+            "enviando",
+            "pendiente",
+            "incierto",
+            "borrador",
+            "rechazado",
+            "obsoleto",
+        )
+        cit_origins = [o for o in origins if o.get("notice_id") is not None]
+        app_status = next(
+            (s for s in app_rank if any(o.get("application_status") == s for o in cit_origins)),
+            "",
+        )
+        primary_notice = next(
+            (o["notice_id"] for o in cit_origins if app_status and o.get("application_status") == app_status),
+            cit_origins[0]["notice_id"] if cit_origins else None,
+        )
         group.update(
             sources=values("source"),
             channels=choices("channels") or [UNKNOWN],
@@ -320,6 +350,8 @@ def consolidate(rows, today):
             status=status,
             review=group["review"] or status == "Revisar",
             days=(today - date.fromisoformat(published)).days if published else None,
+            notice_id=primary_notice,
+            application_status=app_status,
         )
     return groups
 

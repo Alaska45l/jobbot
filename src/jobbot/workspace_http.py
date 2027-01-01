@@ -7,7 +7,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from .db.tracking import STATES
-from .workspace_access import WorkspaceHistoryAccess
+from .workspace_access import WorkspaceAccessDenied, WorkspaceHistoryAccess
 from .workspace_tracking import BlankTargetError
 
 
@@ -37,7 +37,7 @@ def create_workspace_read_app(
             state = access.read_tracking_state(workspace_id=workspace_id, target_id=target_id)
             if state is not None and state not in STATES:
                 raise ValueError("Estado de seguimiento inválido.")
-        except PermissionError:
+        except WorkspaceAccessDenied:
             return JSONResponse(
                 {"detail": "Acceso al espacio denegado."}, status_code=403, headers=headers,
             )

@@ -25,6 +25,10 @@ def _is_valid_workspace_id(workspace_id: object) -> bool:
     return isinstance(workspace_id, str) and _WORKSPACE_ID.fullmatch(workspace_id) is not None
 
 
+class WorkspaceAccessDenied(PermissionError):
+    """The workspace membership policy explicitly denied access."""
+
+
 class WorkspaceHistoryAccess:
     """Apply one workspace membership policy to tracking reads."""
 
@@ -53,7 +57,7 @@ class WorkspaceHistoryAccess:
 
     def _require_workspace(self, workspace_id: str) -> None:
         if not _is_valid_workspace_id(workspace_id) or workspace_id not in self._allowed_workspaces():
-            raise PermissionError("Acceso al espacio denegado.")
+            raise WorkspaceAccessDenied("Acceso al espacio denegado.")
 
     def read_tracking_state(self, *, workspace_id: str, target_id: str) -> str | None:
         """Read the target's current state after checking workspace membership."""

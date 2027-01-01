@@ -27,9 +27,11 @@ def create_workspace_read_app(
     @app.get("/workspaces/{workspace_id}/targets/{target_id}/state")
     def read_state(request: Request, workspace_id: str, target_id: str) -> JSONResponse:
         principal = request.scope.get(PRINCIPAL_SCOPE_KEY)
+        if not isinstance(principal, str) or not principal.strip():
+            principal = None
         access = WorkspaceHistoryAccess(
             root=root,
-            principal_id=principal if isinstance(principal, str) else None,
+            principal_id=principal,
             memberships=memberships,
         )
         headers = {"Cache-Control": "no-store"}
